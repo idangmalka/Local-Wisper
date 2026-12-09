@@ -209,3 +209,99 @@ class Brain:
             user += ("\n\nThe meeting is still going on and this is the transcript so far. "
                      "Write the notes as they stand now; they will be rewritten as the meeting continues.")
         return self._call(NOTES_SYSTEM, user, effort="medium", timeout=300.0)
+
+    # --- questions about meetings ---
+
+    def _converse(self, system: str, messages: list[dict], effort: str = "medium",
+                  timeout: float = 300.0) -> str | None:
+        """Like _call, but for a whole conversation, and streamed: requests that carry many
+        meetings can take longer than a plain request is allowed to wait."""
+        self.last_error = None
+        try:
+            with self._get_client().with_options(timeout=timeout).messages.stream(
+                model=self._cfg.claude_model,
+                max_tokens=32000,
+                output_config={"effort": effort},
+                system=system,
+                messages=messages,
+            ) as stream:
+                response = stream.get_final_message()
+        except Exception as exc:  # noqa: BLE001 - mapped to a message for the window
+            self.last_error = _api_error(exc)
+        else:
+            if response.stop_reason in ("refusal", "max_tokens"):
+                self.last_error = f"Claude stopped early ({response.stop_reason})"
+            else:
+                text = "".join(b.text for b in response.content if b.type == "text").strip()
+                if text:
+                    return text
+                self.last_error = "Claude returned no text"
+        log.warning(self.last_error)
+        return None
+
+    def ask_meeting(self, meeting: str, question: str, thread: list[tuple[str, str]] = ()) -> str | None:
+        """Answer a question about one meeting; thread holds earlier (question, answer) pairs."""
+        turns = [*thread, (question, "")]
+        messages = []
+        for i, (asked, answered) in enumerate(turns):
+            content = f"<question>\n{asked}\n</question>"
+            if i == 0:
+                content = f"<meeting>\n{meeting}\n</meeting>\n\n{content}"
+            messages.append({"role": "user", "content": content})
+            if answered:
+                messages.append({"role": "assistant", "content": answered})
+        return self._converse(MEETING_QA_SYSTEM, messages)
+
+    def ask_meetings(self, meetings: str, question: str, note: str = "") -> str | None:
+        """Answer a question across many meetings (already wrapped in <meeting> tags).
+        The reply ends with a "SOURCES: ..." line naming the meetings it drew on."""
+        user = "\n\n".join(part for part in (meetings, note, f"<question>\n{question}\n</question>") if part)
+        return self._converse(MEETINGS_QA_SYSTEM, [{"role": "user", "content": user}], timeout=600.0)
+
+
+def _api_error(exc: Exception) -> str:
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "Claude rejected the API key"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Claude rate limit reached"
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Claude API error {exc.status_code}: {exc.message}"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "Could not reach the Claude API"
+    if isinstance(exc, (anthropic.AnthropicError, TypeError)):  # TypeError: no credentials
+        return "No Claude API key found (set ANTHROPIC_API_KEY in .env)"
+    log.exception("Unexpected error from Claude")
+    return f"Claude call failed: {exc}"
+
+
+_QA_COMMON = """\
+Transcript lines marked "Me" came from the recorder's own microphone; lines marked "Others" \
+are everyone they heard through their speakers, with no further speaker separation. The \
+speech recognition makes mistakes, especially with names and jargon, so read for the \
+intended meaning.
+
+Answer only from what the meetings contain, never from general knowledge or guesses. If \
+they do not contain the answer, say so plainly in one sentence, then give whatever they do \
+say that comes closest, if anything. Keep answers short: a sentence or two, or a few "- " \
+bullets. Use **bold** sparingly; no tables, links or headings. Answer in the language of the \
+question."""
+
+MEETING_QA_SYSTEM = f"""\
+You answer questions about one recorded meeting for the person who recorded it. The first \
+message holds the meeting in <meeting> tags: the notes written from it, if any, and the \
+machine transcript with a time stamp on every line. Each question is in <question> tags.
+
+{_QA_COMMON} When a specific moment matters, give its time (HH:MM)."""
+
+MEETINGS_QA_SYSTEM = f"""\
+You answer questions across the user's recorded meetings. Each meeting is in a <meeting> \
+tag carrying its number, title and start time, newest first, and holds the notes written \
+from it, if any, and the machine transcript. The question is in <question> tags.
+
+{_QA_COMMON} Cite each meeting you rely on by its title and start time, for example \
+"(Budget review, Tue 2026-12-08 14:00)". When meetings disagree or a plan changed over time, \
+say which meeting is the latest word.
+
+End your reply with one last line of the form "SOURCES: 3, 7" listing the numbers of the \
+meetings your answer drew on, or "SOURCES: none". That line is removed before the user sees \
+the answer."""

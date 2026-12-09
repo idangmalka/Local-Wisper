@@ -34,6 +34,7 @@ class Config:
     live_preview: bool = True
     meeting_folder: str = ""
     meeting_mute_echo: bool = True
+    meeting_auto_detect: bool = True
 
 
 def load_env() -> None:
@@ -80,4 +81,5 @@ def load_config() -> Config:
         live_preview=app.get("live_preview", d.live_preview),
         meeting_folder=raw.get("meeting", {}).get("folder", d.meeting_folder),
         meeting_mute_echo=raw.get("meeting", {}).get("mute_mic_while_others_speak", d.meeting_mute_echo),
+        meeting_auto_detect=raw.get("meeting", {}).get("auto_detect", d.meeting_auto_detect),
     )

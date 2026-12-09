@@ -22,6 +22,7 @@ from . import context, dictionary, keys
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
+from .detect import Call, MeetingDetector
 from .hub import Hub
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
@@ -59,6 +60,9 @@ class App:
         self._target: context.ForegroundApp | None = None  # the app in front when recording started
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
+        self.detector = MeetingDetector(self._call_started, self._call_ended) if cfg.meeting_auto_detect else None
+        self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
+        self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
         self._lock = threading.RLock()  # guards starting/stopping recordings and meetings
         self._manual = False  # the current recording was started by clicking the pill
@@ -178,6 +182,11 @@ class App:
                 self.hub.open()
             elif action == "stop_meeting":
                 self.stop_meeting()
+            elif action == "take_notes":
+                self._take_notes()
+            elif action == "dismiss_offer":
+                self._offered_call = None
+                self.overlay.clear_offer()
 
     def _preview(self, recording_id: int) -> None:
         """While the key is held, keep re-transcribing what has been said and show it."""
@@ -343,6 +352,7 @@ class App:
         self.last_meeting_id = path.name if path else ""
         was_open = self.hub.is_open
         self.meeting = None
+        self._auto_call = None
         self.overlay.set_meeting(None)
         self.tray.update_menu()
         self._notify(message)
@@ -353,6 +363,33 @@ class App:
         folder = notes_folder(self.cfg)
         folder.mkdir(parents=True, exist_ok=True)
         os.startfile(folder)
+
+    # --- call detection (detector thread or pill clicks) ---
+
+    def _call_started(self, call: Call) -> None:
+        if self.meeting is not None:
+            return
+        self._offered_call = call
+        self.overlay.offer(call.app)
+        self._beep(660)
+
+    def _take_notes(self) -> None:
+        call, self._offered_call = self._offered_call, None
+        self.overlay.clear_offer()
+        if self.start_meeting():
+            self._auto_call = call
+            self.hub.open()
+
+    def _call_ended(self, call: Call) -> None:
+        if self._offered_call is call:
+            self._offered_call = None
+            self.overlay.clear_offer()
+        with self._lock:
+            if self._auto_call is not call or not self._meeting_recording():
+                return
+            self._auto_call = None
+            self.stop_meeting()
+        self._notify(f"The {call.app} call ended, so the recording stopped. Writing the notes now.")
 
     # --- tray ---
 
@@ -395,6 +432,8 @@ class App:
         if self.cfg.use_selection and self.cfg.claude_enabled:
             context.warm_up()
         self.hotkey.start()
+        if self.detector is not None:
+            self.detector.start()
         log.info("Local Wisper running: dictate=%s ask=+%s model=%s",
                  self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model)
         self.overlay.run()  # Tk main loop; returns on Quit

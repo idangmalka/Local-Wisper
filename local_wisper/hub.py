@@ -25,6 +25,7 @@ from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
 from .meeting import list_meetings, load_meeting
+from .meeting_qa import ask_all, ask_one
 
 if TYPE_CHECKING:
     from .app import App
@@ -34,6 +35,13 @@ log = logging.getLogger(__name__)
 _PAGE = Path(__file__).with_name("hub.html")
 _PORT = 13377
 _MAX_BODY = 256 * 1024
+
+
+class _Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second server bind a port that is already in use, so a
+    # second instance would silently share 13377 instead of falling back to a free port.
+    allow_reuse_address = False
+    daemon_threads = True
 _EDGE = [Path(os.environ.get(var, "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
          for var in ("ProgramFiles(x86)", "ProgramFiles")]
 
@@ -86,9 +94,9 @@ class Hub:
     def start(self) -> None:
         handler = self._make_handler()
         try:
-            self._server = ThreadingHTTPServer(("127.0.0.1", _PORT), handler)
+            self._server = _Server(("127.0.0.1", _PORT), handler)
         except OSError:  # port taken: let the system pick one
-            self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            self._server = _Server(("127.0.0.1", 0), handler)
         self.port = self._server.server_address[1]
         threading.Thread(target=self._server.serve_forever, name="hub", daemon=True).start()
 
@@ -208,6 +216,25 @@ class Hub:
                 return 500, {"error": f"Could not save the dictionary: {exc}"}
         return None
 
+    # --- questions about meetings ---
+
+    def _ask(self, path: str, body: dict) -> tuple[dict, int]:
+        """POST /api/ask/meeting {id, question, thread: [{q, a}]} or /api/ask/all {question}.
+        Blocks until Claude answers; the server is threaded, so polling carries on meanwhile."""
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return {"error": "Type a question first"}, 400
+        cfg = self._app.cfg
+        if path == "/api/ask/all":
+            result = ask_all(cfg, question)
+        else:
+            meeting_id, live = str(body.get("id", "")), self._app.meeting
+            meeting = live.snapshot() if live is not None and live.id == meeting_id else load_meeting(cfg, meeting_id)
+            if meeting is None:
+                return {"error": "Meeting not found"}, 404
+            result = ask_one(cfg, meeting, question, body.get("thread"))
+        return result, 200 if "answer" in result else 502
+
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
         hub = self
 
@@ -292,6 +319,8 @@ class Hub:
                     if meeting:
                         os.startfile(meeting["path"])
                     return self._json({"ok": bool(meeting)})
+                if url.path in ("/api/ask/meeting", "/api/ask/all"):
+                    return self._json(*hub._ask(url.path, body if isinstance(body, dict) else {}))
                 self._json({"error": "not found"}, 404)
 
         return Handler
