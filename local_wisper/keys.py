@@ -82,21 +82,37 @@ user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int
 user32.SendInput.restype = wintypes.UINT
 
 
-def send_keys(*events: tuple[int, bool]) -> None:
-    """Inject key events; each event is (virtual-key code, is_down)."""
+user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+user32.MapVirtualKeyW.restype = wintypes.UINT
+VK_LCONTROL = 0xA2
+
+
+def send_keys(*events: tuple[int, bool], gap: float = 0.0) -> None:
+    """Inject key events; each event is (virtual-key code, is_down). Each carries its hardware scan
+    code too: remote-desktop clients (Jump Desktop, RDP, ...) forward scan codes and drop keys
+    without one. With `gap`, events are sent one at a time that many seconds apart."""
     inputs = (_INPUT * len(events))()
     for slot, (vk, is_down) in zip(inputs, events):
         slot.type = 1  # INPUT_KEYBOARD
-        slot.ki = _KEYBDINPUT(vk, 0, 0 if is_down else 0x0002, 0, 0)
-    user32.SendInput(len(events), inputs, ctypes.sizeof(_INPUT))
+        scan = user32.MapVirtualKeyW(vk, 0)  # MAPVK_VK_TO_VSC
+        slot.ki = _KEYBDINPUT(vk, scan, 0 if is_down else 0x0002, 0, 0)
+    if not gap:
+        user32.SendInput(len(events), inputs, ctypes.sizeof(_INPUT))
+        return
+    for i in range(len(events)):
+        user32.SendInput(1, ctypes.byref(inputs[i]), ctypes.sizeof(_INPUT))
+        time.sleep(gap)
 
 
-def send_paste() -> None:
-    send_keys((VK_CONTROL, True), (VK_V, True), (VK_V, False), (VK_CONTROL, False))
+def send_paste(remote: bool = False) -> None:
+    """Ctrl+V with the left Ctrl key (a real key, unlike the generic VK_CONTROL). Remote-desktop
+    clients get the keys spaced out so Ctrl is registered on the other side before V."""
+    send_keys((VK_LCONTROL, True), (VK_V, True), (VK_V, False), (VK_LCONTROL, False),
+              gap=0.03 if remote else 0.0)
 
 
 def send_copy() -> None:
-    send_keys((VK_CONTROL, True), (VK_C, True), (VK_C, False), (VK_CONTROL, False))
+    send_keys((VK_LCONTROL, True), (VK_C, True), (VK_C, False), (VK_LCONTROL, False))
 
 
 def wait_for_modifiers_released(timeout: float = 3.0) -> bool:

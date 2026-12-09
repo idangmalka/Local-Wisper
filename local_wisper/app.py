@@ -338,7 +338,7 @@ class App:
                 previous = None
         pyperclip.copy(text)
         time.sleep(REMOTE_SYNC_SECONDS if remote else 0.05)
-        keys.send_paste()
+        keys.send_paste(remote=remote)
         if not previous:
             return
         if remote:
