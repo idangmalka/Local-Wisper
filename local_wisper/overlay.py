@@ -9,6 +9,7 @@ live on the main thread; other threads call the public methods, which only enque
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import queue
 import threading
@@ -18,6 +19,8 @@ from typing import Callable
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .config import DATA_DIR
 
 try:
     from bidi.algorithm import get_display as _bidi
@@ -42,6 +45,8 @@ _W, _H = 620, 210  # window size in logical pixels; content is anchored to the b
 _MARGIN = -8  # window offset above the taskbar; the shadow padding adds 22 on top, so the pill floats 14 up
 _SHADOW_PAD = 22
 _MAX_LINES = 3
+_POSITION_FILE = DATA_DIR / "pill.json"  # where the user dragged the pill to
+_DRAG_START = 4  # pixels the mouse must move with the button down before a press becomes a drag
 _PAD, _GAP = 8, 4  # padding inside the pill and between its segments
 
 # --- win32 ------------------------------------------------------------------
@@ -107,6 +112,10 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HANDLE
 user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.SetCapture.argtypes = [wintypes.HWND]
 user32.LoadCursorW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 user32.LoadCursorW.restype = wintypes.HANDLE
 user32.SetCursor.argtypes = [wintypes.HANDLE]
@@ -122,13 +131,31 @@ gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
 gdi32.SelectObject.restype = wintypes.HANDLE
 
 
-def _work_area() -> tuple[int, int, int, int]:
-    """Work area (excludes the taskbar) of the monitor showing the focused window."""
+def _work_area(point: tuple[int, int] | None = None) -> tuple[int, int, int, int]:
+    """Work area (excludes the taskbar) of the monitor with `point` (nearest one), or of the
+    monitor showing the focused window."""
     info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
-    monitor = user32.MonitorFromWindow(user32.GetForegroundWindow(), 1)  # falls back to primary
+    if point is not None:
+        monitor = user32.MonitorFromPoint(wintypes.POINT(*point), 2)  # MONITOR_DEFAULTTONEAREST
+    else:
+        monitor = user32.MonitorFromWindow(user32.GetForegroundWindow(), 1)  # falls back to primary
     user32.GetMonitorInfoW(monitor, ctypes.byref(info))
     r = info.rcWork
     return r.left, r.top, r.right, r.bottom
+
+
+def _cursor() -> tuple[int, int]:
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
+def _load_position() -> tuple[int, int] | None:
+    try:
+        data = json.loads(_POSITION_FILE.read_text(encoding="utf-8"))
+        return int(data["x"]), int(data["y"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _font(name: str, size: float) -> ImageFont.FreeTypeFont:
@@ -152,6 +179,9 @@ class Overlay:
         self._on_action = on_action
         self._mouse: tuple[int, int] | None = None  # position inside the window while hovering
         self._tracking = False
+        self._press: tuple[int, int, int, int] | None = None  # cursor and window origin at mouse-down
+        self._dragging = False
+        self._anchor = _load_position()  # pill's bottom centre on screen, if the user moved it
         self._manual = False  # recording was started by clicking, so show cancel/stop buttons
         self._view: tuple[str, str] = ("idle", "")
         self._q: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
@@ -237,6 +267,15 @@ class Overlay:
     def clear_offer(self) -> None:
         self._q.put(lambda: setattr(self, "_offer", ""))
 
+    def reset_position(self) -> None:
+        """Put the pill back at the bottom centre of the screen."""
+        def apply() -> None:
+            self._anchor = None
+            _POSITION_FILE.unlink(missing_ok=True)
+            self._place()
+            self._last_key = None  # redraw at the new place
+        self._q.put(apply)
+
     def quit(self) -> None:
         self._q.put(lambda: setattr(self, "_quit", True))
 
@@ -254,6 +293,7 @@ class Overlay:
     def _create_window(self) -> None:
         self._wndproc = _WNDPROC(self._on_message)
         self._hand = user32.LoadCursorW(None, 32649)  # IDC_HAND
+        self._move_cursor = user32.LoadCursorW(None, 32646)  # IDC_SIZEALL
         instance = kernel32.GetModuleHandleW(None)
         cls = _WNDCLASSW(lpfnWndProc=self._wndproc, hInstance=instance, lpszClassName="LocalWisperOverlay")
         user32.RegisterClassW(ctypes.byref(cls))
@@ -274,8 +314,23 @@ class Overlay:
         self._place()
 
     def _place(self) -> None:
-        left, _top, right, bottom = _work_area()
-        self._origin = (left + (right - left - self._w) // 2, bottom - self._h - round(_MARGIN * self._s))
+        if self._anchor is None:
+            left, _top, right, bottom = _work_area()
+            self._origin = (left + (right - left - self._w) // 2, bottom - self._h - round(_MARGIN * self._s))
+        else:
+            self._origin = self._clamp(self._anchor[0] - self._w // 2, self._anchor[1] - self._h)
+
+    def _clamp(self, x: int, y: int) -> tuple[int, int]:
+        """Keep the pill on the monitor it is over: its centre inside the work area, and the
+        window (which holds the live-text card above the pill) below the top edge."""
+        left, top, right, bottom = _work_area((x + self._w // 2, y + self._h))
+        x = min(max(x, left - self._w // 2 + 40), right - self._w // 2 - 40)
+        y = min(max(y, top), bottom - self._h - round(_MARGIN * self._s))
+        return x, y
+
+    def _move(self, origin: tuple[int, int]) -> None:
+        self._origin = origin
+        user32.SetWindowPos(self._hwnd, None, origin[0], origin[1], 0, 0, 0x1 | 0x4 | 0x10)  # no size/z-order/activate
 
     def _present(self, frame: Image.Image) -> None:
         rgba = np.asarray(frame, dtype=np.uint8)
@@ -400,6 +455,14 @@ class Overlay:
     def _on_message(self, hwnd, msg, wparam, lparam):
         if msg == 0x0200:  # WM_MOUSEMOVE
             self._mouse = (ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+            if self._press is not None:
+                cx, cy = _cursor()
+                dx, dy = cx - self._press[0], cy - self._press[1]
+                if not self._dragging and max(abs(dx), abs(dy)) >= _DRAG_START * self._s:
+                    self._dragging = True
+                if self._dragging:
+                    self._move(self._clamp(self._press[2] + dx, self._press[3] + dy))
+                return 0
             if not self._tracking:
                 self._tracking = True
                 track = _TRACKMOUSEEVENT(ctypes.sizeof(_TRACKMOUSEEVENT), 0x2, hwnd, 0)  # TME_LEAVE
@@ -408,17 +471,40 @@ class Overlay:
         if msg == 0x02A3:  # WM_MOUSELEAVE
             self._mouse, self._tracking = None, False
             return 0
+        if msg == 0x0201:  # WM_LBUTTONDOWN: maybe the start of a drag
+            if self._hovering() or self._hit():
+                self._press = (*_cursor(), *self._origin)
+                self._dragging = False
+                user32.SetCapture(hwnd)
+            return 0
         if msg == 0x0202:  # WM_LBUTTONUP
+            dragged, self._press, self._dragging = self._dragging, None, False
+            user32.ReleaseCapture()
+            if dragged:
+                self._save_position()
+                return 0
             action = self._hit()
             if action:
                 threading.Thread(target=self._on_action, args=(action,), daemon=True).start()
             return 0
+        if msg == 0x001F:  # WM_CANCELMODE
+            self._press, self._dragging = None, False
         if msg == 0x0021:  # WM_MOUSEACTIVATE: a click must never take focus from the app being typed into
             return 3  # MA_NOACTIVATE
+        if msg == 0x0020 and self._dragging:  # WM_SETCURSOR while dragging: the move cursor
+            user32.SetCursor(self._move_cursor)
+            return 1
         if msg == 0x0020 and self._hit():  # WM_SETCURSOR
             user32.SetCursor(self._hand)
             return 1
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _save_position(self) -> None:
+        self._anchor = (self._origin[0] + self._w // 2, self._origin[1] + self._h)
+        try:
+            _POSITION_FILE.write_text(json.dumps({"x": self._anchor[0], "y": self._anchor[1]}), encoding="utf-8")
+        except OSError:
+            pass  # the position just is not remembered
 
     # --- frame loop ---
 

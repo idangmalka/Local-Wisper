@@ -94,6 +94,7 @@ class App:
                 pystray.MenuItem("Open meeting notes folder", self._open_notes_folder),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Copy last result", self._copy_last),
+                pystray.MenuItem("Reset pill position", lambda: self.overlay.reset_position()),
                 pystray.MenuItem("Settings", lambda: self.hub.open("settings")),
                 pystray.MenuItem("Open config.toml", lambda: os.startfile(PROJECT_DIR / "config.toml")),
                 pystray.MenuItem("Open log", lambda: os.startfile(LOG_FILE)),

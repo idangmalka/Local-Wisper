@@ -47,6 +47,9 @@ Hover the pill and it opens into two buttons:
 
 Clicking the pill never takes focus away from the app you are typing in.
 
+**Move the pill** by dragging it anywhere; it stays there after restarts. Tray menu >
+**Reset pill position** puts it back at the bottom centre.
+
 ## Meetings and the Local Wisper window
 
 Start a meeting from the pill, the tray menu or the window's **Start meeting** button. Your
