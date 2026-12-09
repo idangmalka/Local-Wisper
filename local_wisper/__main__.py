@@ -89,6 +89,8 @@ def main() -> int:
     file_cmd = sub.add_parser("file")
     file_cmd.add_argument("path", type=Path)
     file_cmd.add_argument("--ask", action="store_true")
+    # Set by the settings page's restart: wait for the previous instance to exit.
+    parser.add_argument("--restarted", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     cfg = load_config()
@@ -100,7 +102,7 @@ def main() -> int:
 
     from .app import App, already_running
 
-    if already_running():
+    if already_running(wait=20.0 if args.restarted else 0.0):
         logging.getLogger(__name__).info("Already running; exiting")
         return 0
     App(cfg).run()

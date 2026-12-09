@@ -1,4 +1,5 @@
-# Local Wisper settings. Restart the app (tray icon > Quit, then start it again) after editing.
+# Local Wisper settings. Easiest to change in the window (tray icon > Settings), which restarts
+# the app for you. After editing this file by hand, restart the app (tray icon > Quit, then start it again).
 
 [hotkey]
 # Hold these keys to record; release to transcribe and paste at the cursor.

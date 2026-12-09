@@ -11,6 +11,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LocalWisper"
 LOG_FILE = DATA_DIR / "local-wisper.log"
 HISTORY_FILE = DATA_DIR / "history.jsonl"
+ENV_FILE_KEYS: set[str] = set()  # variables load_env() took from .env (dropped again on restart)
 
 
 @dataclass(frozen=True)
@@ -44,8 +45,10 @@ def load_env() -> None:
             continue
         key, _, value = line.partition("=")
         value = value.strip().strip("\"'")
-        if value:
-            os.environ.setdefault(key.strip(), value)
+        key = key.strip()
+        if value and key not in os.environ:
+            os.environ[key] = value
+            ENV_FILE_KEYS.add(key)
 
 
 def load_config() -> Config:

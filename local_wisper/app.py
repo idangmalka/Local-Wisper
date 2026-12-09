@@ -79,7 +79,8 @@ class App:
                 pystray.MenuItem("Open meeting notes folder", self._open_notes_folder),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Copy last result", self._copy_last),
-                pystray.MenuItem("Open settings", lambda: os.startfile(PROJECT_DIR / "config.toml")),
+                pystray.MenuItem("Settings", lambda: self.hub.open("settings")),
+                pystray.MenuItem("Open config.toml", lambda: os.startfile(PROJECT_DIR / "config.toml")),
                 pystray.MenuItem("Open log", lambda: os.startfile(LOG_FILE)),
                 pystray.MenuItem("Quit", self._quit),
             ),
@@ -340,6 +341,22 @@ class App:
         self.tray.stop()
         self.overlay.quit()
 
+    def restart(self) -> str | None:
+        """Start a fresh copy (which waits for this one to exit) and quit. Returns an error, or None."""
+        from .settings import spawn_replacement
+
+        with self._lock:
+            if self.meeting is not None:
+                return "A meeting is being recorded. Stop the meeting first, then save again."
+            try:
+                spawn_replacement()
+            except OSError as exc:
+                log.exception("Could not restart")
+                return f"Could not restart: {exc}"
+        log.info("Restarting to apply new settings")
+        threading.Timer(0.5, self._quit).start()  # let the HTTP reply go out first
+        return None
+
     def run(self) -> None:
         self._tray_state("working")
         self.overlay.working("Loading speech model")
@@ -352,12 +369,26 @@ class App:
         self.overlay.run()  # Tk main loop; returns on Quit
 
 
-def already_running() -> bool:
-    """True if another instance holds the app mutex (kept alive for this process's lifetime)."""
+def already_running(wait: float = 0.0, name: str = "LocalWisperSingleInstance") -> bool:
+    """True if another instance holds the app mutex (kept alive for this process's lifetime).
+
+    With `wait`, keep trying for that many seconds: after a restart the old instance
+    is still shutting down for a moment.
+    """
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     global _mutex
-    _mutex = kernel32.CreateMutexW(None, False, "LocalWisperSingleInstance")
-    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    deadline = time.monotonic() + wait
+    while True:
+        _mutex = kernel32.CreateMutexW(None, False, name)
+        if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+            return False
+        kernel32.CloseHandle(_mutex)  # our handle would keep the mutex alive for the old instance
+        _mutex = None
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.2)
 
 
 _mutex = None

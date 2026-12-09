@@ -92,6 +92,82 @@
   .card button:hover { color: var(--text); }
   .welcome { margin: auto; text-align: center; color: var(--muted); max-width: 380px; padding: 30px; }
   .welcome h1 { color: var(--text); font-size: 22px; margin: 0 0 8px; }
+
+  /* --- Settings and Dictionary pages --- */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .page { flex: 1; min-height: 0; overflow-y: auto; padding: 0 30px 26px; display: flex; flex-direction: column; gap: 18px; }
+  .page > section { flex: none; }
+  .rows { padding: 0 20px 6px; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 300px); gap: 8px 24px; align-items: center;
+         padding: 13px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row.wide { grid-template-columns: minmax(0, 1fr); }
+  .row label.name, .row .name { font-weight: 600; display: block; }
+  .row .help { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+  .ctl { justify-self: end; width: 100%; display: flex; justify-content: flex-end; }
+  input[type=text], input[type=password], select, textarea {
+    font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 9px; padding: 7px 10px; width: 100%; }
+  textarea { resize: vertical; min-height: 84px; line-height: 1.45; }
+  input:hover, select:hover, textarea:hover { border-color: var(--muted); }
+  input[aria-invalid=true] { border-color: var(--red); }
+  .err { color: var(--red); font-size: 13px; margin: 4px 0 0; grid-column: 1 / -1; justify-self: end; text-align: right; }
+  .err:empty { display: none; }
+  .switch { appearance: none; -webkit-appearance: none; width: 40px; height: 24px; border-radius: 12px; margin: 0;
+            background: var(--line); position: relative; cursor: pointer; transition: background .15s; flex: none; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+                   background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::after { transform: translateX(16px); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; padding: 2px; background: var(--bg); gap: 2px; }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .seg span { display: block; padding: 5px 12px; border-radius: 8px; font-size: 14px; }
+  .seg input:checked + span { background: var(--panel); box-shadow: var(--shadow); font-weight: 600; }
+  .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .engines { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 20px 4px; }
+  .engine { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: block; cursor: pointer; }
+  .engine input { position: absolute; top: 14px; right: 14px; accent-color: var(--accent); }
+  .engine b { display: block; }
+  .engine small { color: var(--muted); font-size: 13px; display: block; }
+  .engine .speed { color: var(--text); font-weight: 600; font-size: 13px; margin-top: 6px; }
+  .engine:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .engine .now { font-size: 11.5px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+  .actions { display: flex; gap: 10px; align-items: center; padding: 10px 20px 16px; flex-wrap: wrap; }
+  .actions .msg { color: var(--muted); font-size: 13.5px; }
+  .msg.bad { color: var(--red); }
+  .msg.good { color: #1f9d55; }
+  .primary.small { padding: 7px 14px; font-size: 14px; }
+  .ghost:disabled, .primary:disabled { opacity: .55; cursor: default; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; border-radius: 999px; padding: 2px 10px; }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.ok { color: #1f9d55; background: rgba(31,157,85,.12); }
+  .pill.no { color: var(--red); background: rgba(229,72,77,.12); }
+  .keyrow { display: flex; gap: 8px; width: 100%; }
+  .keyrow button, .savebar button, .addline button { flex: none; white-space: nowrap; }
+  #settingsPage, .dict { color-scheme: light; }
+  @media (prefers-color-scheme: dark) { #settingsPage, .dict { color-scheme: dark; } }
+  .savebar { position: sticky; bottom: 0; margin: 0 -30px -26px; padding: 12px 30px; background: var(--bg);
+             border-top: 1px solid var(--line); display: flex; align-items: center; gap: 12px; z-index: 1; }
+  .savebar .msg { flex: 1; color: var(--muted); font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 20px 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 2px; background: var(--accent-soft); color: var(--text);
+          border-radius: 999px; padding: 3px 4px 3px 12px; font-size: 14px; }
+  .chip button { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); font-size: 15px; line-height: 1; }
+  .chip button:hover { background: var(--hover); color: var(--text); }
+  .addline { display: flex; gap: 8px; padding: 8px 20px 18px; }
+  .snip { border-top: 1px solid var(--line); padding: 12px 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+  .snip:first-child { border-top: 0; }
+  .snip b { font-weight: 600; }
+  .snip .out { grid-column: 1; white-space: pre-wrap; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .snip .btns { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 4px; align-items: flex-start; }
+  .snip .btns button { color: var(--muted); font-size: 13px; padding: 3px 8px; border-radius: 7px; }
+  .snip .btns button:hover { color: var(--text); background: var(--hover); }
+  .snipform { display: grid; gap: 8px; padding: 14px 20px 18px; border-top: 1px solid var(--line); }
+  .snipform label { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .dict { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 18px; padding: 0 30px 26px; }
+  @media (max-width: 900px) { .dict { grid-template-columns: 1fr; overflow-y: auto; } .row { grid-template-columns: 1fr; } .ctl { justify-content: flex-start; } }
 </style>
 </head>
 <body>
@@ -99,16 +175,24 @@
   <div class="brand"><i></i>Local Wisper</div>
   <button class="primary" id="toggle">Start meeting</button>
   <nav id="nav"></nav>
-  <div class="foot"><button class="item" id="historyBtn"><b>Dictation history</b><small>Everything pasted by the hotkey</small></button></div>
+  <div class="foot"><button class="item" id="historyBtn"><b>Dictation history</b><small>Everything pasted by the hotkey</small></button>
+    <button class="item" id="dictionaryBtn" data-page="dictionary"><b>Dictionary</b><small>Names, jargon and snippets</small></button>
+    <button class="item" id="settingsBtn" data-page="settings"><b>Settings</b><small>Hotkey, Claude, speech engine</small></button></div>
 </aside>
 <main id="main"></main>
 
 <script>
 const TOKEN = "__TOKEN__";
 const $ = (sel) => document.querySelector(sel);
-const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const reloadIfStale = (r) => { if (r.status === 403) { location.reload(); throw new Error("stale token"); } return r; };  // the app restarted with a new token
 const api = (path, method = "GET") =>
-  fetch(path, { method, headers: { "X-Token": TOKEN } }).then((r) => r.json());
+  fetch(path, { method, headers: { "X-Token": TOKEN } }).then(reloadIfStale).then((r) => r.json());
+// POST a JSON body; resolves to { status, data } so pages can show the server's error messages.
+const send = (path, body) =>
+  fetch(path, { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+    .then(reloadIfStale).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({ error: `HTTP ${r.status}` })) }));
+const PAGES = ["history", "settings", "dictionary"];
 
 let state = { live: null, meetings: [] };
 let liveEntries = [];       // transcript of the meeting being recorded
@@ -163,6 +247,8 @@ function renderNav() {
   }
   $("#nav").innerHTML = html;
   $("#historyBtn").classList.toggle("on", selected === "history");
+  $("#settingsBtn").classList.toggle("on", selected === "settings");
+  $("#dictionaryBtn").classList.toggle("on", selected === "dictionary");
   const toggle = $("#toggle");
   toggle.textContent = !state.live ? "Start meeting" : state.live.status === "writing" ? "Writing notes…" : "Stop and write notes";
   toggle.classList.toggle("stop", !!state.live && state.live.status === "recording");
@@ -232,6 +318,8 @@ function renderMain(fresh) {
   if (!selected && state.meetings.length) selected = state.meetings[0].id;
   if (selected === "live") return renderLive(fresh);
   if (selected === "history") { if (shown !== "history") renderHistory(); return; }
+  if (selected === "settings") { if (shown !== "settings") renderSettings(); return; }
+  if (selected === "dictionary") { if (shown !== "dictionary") renderDictionary(); return; }
   if (selected) { if (shown !== selected) renderMeeting(selected); return; }
   if (shown !== "welcome") {
     shown = "welcome";
@@ -245,7 +333,7 @@ async function poll() {
     const next = await api(`/api/state?since=${since}`);
     let fresh = [];
     if (next.live) {
-      if (next.live.id !== liveId) { liveId = next.live.id; liveEntries = []; if (selected !== "history") selected = "live"; shown = null; }
+      if (next.live.id !== liveId) { liveId = next.live.id; liveEntries = []; if (!PAGES.includes(selected)) { selected = "live"; shown = null; } }
       fresh = next.live.entries;
       liveEntries.push(...fresh);
     } else if (liveId) { liveId = null; liveEntries = []; }
@@ -258,6 +346,312 @@ async function poll() {
 
 $("#nav").onclick = (ev) => { const b = ev.target.closest(".item"); if (b) { selected = b.dataset.id; renderNav(); renderMain([]); } };
 $("#historyBtn").onclick = () => { selected = "history"; renderNav(); renderMain([]); };
+for (const b of document.querySelectorAll("[data-page]")) b.onclick = () => { selected = b.dataset.page; renderNav(); renderMain([]); };
+window.addEventListener("hashchange", () => {
+  const target = decodeURIComponent(location.hash.slice(1));
+  if (target && target !== selected) { selected = target; renderNav(); renderMain([]); }
+});
+
+// --- Settings page ---
+
+const FORM = [
+  { group: "Dictation", rows: [
+    { id: "dictate", label: "Dictate hotkey", type: "keys", help: "Hold these keys, speak, release. Join keys with +, e.g. ctrl+win." },
+    { id: "ask_modifier", label: "Ask Claude modifier", type: "keys", help: "Also hold this key to send what you say to Claude as a request. Empty turns ask mode off." },
+    { id: "language", label: "Language", type: "text", list: ["auto", "en", "he", "de", "fr", "es", "it", "pt", "nl", "ru", "ar", "ja", "zh"],
+      help: "“auto” detects the language of each recording, or force one with a code such as en or he." },
+    { id: "sounds", label: "Sounds", type: "bool", help: "Short beeps when recording starts and stops." },
+    { id: "keep_mic_open", label: "Keep the microphone open", type: "bool", help: "The first word is never clipped, but Windows shows the mic-in-use indicator all the time." },
+    { id: "restore_clipboard", label: "Restore the clipboard", type: "bool", help: "Put back what you had copied after pasting the text." },
+    { id: "overlay", label: "Floating pill", type: "seg", options: [["always", "Always"], ["active", "While active"], ["off", "Off"]],
+      help: "The pill at the bottom of the screen: always, only while recording or working, or never." },
+    { id: "live_preview", label: "Live preview", type: "bool", help: "Show the words in the pill while you are still speaking." },
+  ] },
+  { group: "Claude", rows: [
+    { id: "claude_enabled", label: "Polish with Claude", type: "bool", help: "Off pastes the raw Whisper text and runs fully offline." },
+    { id: "claude_model", label: "Model", type: "text", list: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], help: "Haiku is the fastest and cheapest." },
+    { id: "use_selection", label: "Use selected text", type: "bool", help: "When text is selected in the app you are typing in, Claude can use it as context." },
+    { id: "app_aware", label: "Adapt to the app", type: "bool", help: "Tell Claude which app you are typing in, so the tone and format fit (chat, email, code)." },
+    { id: "ask_uses_clipboard", label: "Ask mode reads the clipboard", type: "bool", help: "Send the copied text along with a request (“reply to this”). The clipboard can hold secrets." },
+  ] },
+  { group: "Meetings", rows: [
+    { id: "meeting_folder", label: "Notes folder", type: "text", placeholder: "Documents\\Meeting Notes", help: "Where meeting notes are saved. Empty uses Documents\\Meeting Notes." },
+    { id: "mute_mic_while_others_speak", label: "Mute the mic while others speak", type: "bool", help: "Avoids transcribing the other side twice through the speakers. Turn off with headphones." },
+    { id: "auto_detect", label: "Detect meetings", type: "bool", help: "Offer to take notes when a call starts in Teams, Zoom, Meet and similar apps." },
+  ] },
+];
+
+let settingsData = null;   // last GET /api/settings
+const formValues = () => {
+  const v = {};
+  for (const g of FORM) for (const r of g.rows) {
+    if (r.type === "bool") v[r.id] = $(`#f-${r.id}`).checked;
+    else if (r.type === "seg") v[r.id] = (document.querySelector(`input[name="f-${r.id}"]:checked`) || {}).value || "";
+    else v[r.id] = $(`#f-${r.id}`).value;
+  }
+  return v;
+};
+
+function control(r, value) {
+  const ids = `id="f-${r.id}" aria-describedby="h-${r.id} e-${r.id}"`;
+  if (r.type === "bool") return `<input type="checkbox" role="switch" class="switch" ${ids}${value ? " checked" : ""}>`;
+  if (r.type === "seg") return `<div class="seg" role="radiogroup" aria-labelledby="l-${r.id}" aria-describedby="h-${r.id}">${r.options.map(([val, text]) =>
+      `<label><input type="radio" name="f-${r.id}" value="${esc(val)}"${val === value ? " checked" : ""}><span>${esc(text)}</span></label>`).join("")}</div>`;
+  const list = r.list ? ` list="dl-${r.id}"` : "";
+  return `<input type="text" ${ids}${list} value="${esc(value)}" spellcheck="false" autocomplete="off"${r.placeholder ? ` placeholder="${esc(r.placeholder)}"` : ""}>` +
+    (r.list ? `<datalist id="dl-${r.id}">${r.list.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>` : "");
+}
+
+function settingsRows(values) {
+  return FORM.map((g) => `<section><h2>${esc(g.group)}</h2><div class="rows">${g.rows.map((r) => `<div class="row">
+      <div>${r.type === "seg" ? `<span class="name" id="l-${r.id}">${esc(r.label)}</span>` : `<label class="name" for="f-${r.id}" id="l-${r.id}">${esc(r.label)}</label>`}
+        <p class="help" id="h-${r.id}">${esc(r.help)}</p></div>
+      <div class="ctl">${control(r, values[r.id])}</div><p class="err" id="e-${r.id}" role="alert"></p></div>`).join("")}</div></section>`).join("");
+}
+
+// Client-side check of hotkey names; the server checks everything again.
+function checkKeys(id, value) {
+  const parts = value.toLowerCase().replace(/\s/g, "").split("+").filter(Boolean);
+  const bad = parts.find((p) => !settingsData.keyNames.includes(p));
+  if (bad) return `Unknown key “${bad}”. Use: ${settingsData.keyNames.slice(0, 9).join(", ")}, f1–f24.`;
+  if (new Set(parts).size !== parts.length) return "A key is listed twice.";
+  if (id === "dictate" && !parts.length) return "Choose at least one key.";
+  return "";
+}
+
+function showErrors(errors) {
+  for (const g of FORM) for (const r of g.rows) {
+    const msg = errors[r.id] || "";
+    $(`#e-${r.id}`).textContent = msg;
+    const input = $(`#f-${r.id}`);
+    if (input) input.setAttribute("aria-invalid", msg ? "true" : "false");
+  }
+}
+
+async function renderSettings() {
+  shown = "settings";
+  const data = await api("/api/settings");
+  if (shown !== "settings") return;
+  settingsData = data;
+  let restarted = false;
+  try { restarted = sessionStorage.getItem("lw-restarted") === "1"; sessionStorage.removeItem("lw-restarted"); } catch (e) { /* storage blocked */ }
+  const key = data.apiKey;
+  $("#main").innerHTML = `<header><div class="grow"><h1>Settings</h1><p>Saved to config.toml. Local Wisper restarts to apply them.</p></div></header>
+    <div class="page" id="settingsPage">
+      ${settingsRows(data.values)}
+      <section><h2>Speech engine <span id="engineNow"></span></h2>
+        <p class="help" style="margin:0 20px 12px;color:var(--muted);font-size:13.5px">Where Whisper runs. This is a Lemonade setting, shared with every app that uses Lemonade, and applies without restarting.</p>
+        <div class="engines" role="radiogroup" aria-label="Speech engine">
+          <label class="engine"><input type="radio" name="engine" value="vulkan"><b>GPU</b><small>Radeon graphics (Vulkan)</small><div class="speed">About 0.6 s per dictation</div><span class="now" id="now-vulkan"></span></label>
+          <label class="engine"><input type="radio" name="engine" value="npu"><b>NPU</b><small>Lower power, leaves the GPU free</small><div class="speed">About 3.6 s per dictation</div><span class="now" id="now-npu"></span></label>
+        </div>
+        <div class="actions"><button class="primary small" id="engineApply" disabled>Switch engine</button><span class="msg" id="engineMsg" role="status">Checking Lemonade…</span></div>
+      </section>
+      <section><h2>Claude API key <span><span class="pill ${key.configured ? "ok" : "no"}" id="keyPill">${key.configured ? "Configured" : "Not configured"}</span></span></h2>
+        <div class="rows"><div class="row wide"><div><label class="name" for="apiKey">Replace the key</label>
+          <p class="help" id="h-apiKey">${key.source === "environment" ? "The key comes from a Windows environment variable, which takes precedence over .env." : "Stored in the project’s .env file. The key is never shown here."}</p></div>
+          <div class="keyrow"><input type="password" id="apiKey" aria-describedby="h-apiKey keyMsg" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+          <button class="primary small" id="keySave">Save key</button><button class="ghost" id="keyTest">Test</button></div></div></div>
+        <div class="actions" style="padding-top:0"><span class="msg" id="keyMsg" role="status"></span></div>
+      </section>
+      <div class="savebar"><span class="msg" id="saveMsg" role="status"></span><button class="ghost" id="revert" disabled>Undo changes</button><button class="primary small" id="save" disabled>Save and restart</button></div>
+    </div>`;
+
+  const saveMsg = $("#saveMsg");
+  if (restarted) { saveMsg.textContent = "Settings saved and applied."; saveMsg.className = "msg good"; }
+  else if (data.meeting) saveMsg.textContent = "A meeting is being recorded. Stop it before saving.";
+  const original = JSON.stringify(formValues());
+  const refresh = () => {
+    const dirty = JSON.stringify(formValues()) !== original;
+    $("#save").disabled = !dirty; $("#revert").disabled = !dirty;
+    if (dirty && saveMsg.className !== "msg bad") { saveMsg.textContent = "Unsaved changes"; saveMsg.className = "msg"; }
+  };
+  const page = $("#settingsPage");
+  page.addEventListener("input", (ev) => {
+    const id = (ev.target.id || "").slice(2);
+    if (id === "dictate" || id === "ask_modifier") {
+      const msg = checkKeys(id, ev.target.value);
+      $(`#e-${id}`).textContent = msg; ev.target.setAttribute("aria-invalid", msg ? "true" : "false");
+    }
+    if (ev.target.name !== "engine" && ev.target.id !== "apiKey") refresh();
+  });
+  page.addEventListener("change", refresh);
+  $("#revert").onclick = () => { shown = null; renderMain([]); };
+  $("#save").onclick = async () => {
+    $("#save").disabled = true;
+    saveMsg.textContent = "Saving…"; saveMsg.className = "msg";
+    const { status, data: res } = await send("/api/settings", { values: formValues() });
+    showErrors(res.errors || {});
+    if (status !== 200) {
+      saveMsg.textContent = res.error || "Could not save."; saveMsg.className = "msg bad"; $("#save").disabled = false;
+      const first = Object.keys(res.errors || {})[0];
+      if (first && $(`#f-${first}`)) $(`#f-${first}`).focus();
+      return;
+    }
+    if (!res.restarting) { saveMsg.textContent = "Nothing changed."; return; }
+    restarting(saveMsg);
+  };
+
+  // Speech engine (Lemonade)
+  const engineMsg = $("#engineMsg");
+  const showEngine = (res) => {
+    const current = res.backend;
+    for (const b of ["vulkan", "npu"]) $(`#now-${b}`).textContent = current === b ? "In use" : "";
+    const radio = document.querySelector(`input[name="engine"][value="${current}"]`);
+    if (radio) radio.checked = true;
+    if (res.error) { engineMsg.textContent = res.error; engineMsg.className = "msg bad"; }
+    else if (current === "vulkan" || current === "npu") { engineMsg.textContent = ""; engineMsg.className = "msg"; }
+    else { engineMsg.textContent = `Lemonade is set to “${current || "unknown"}”. Pick GPU or NPU to choose explicitly.`; engineMsg.className = "msg"; }
+    page.dataset.engine = current || "";
+    $("#engineApply").disabled = true;
+  };
+  api("/api/engine").then((res) => { if (shown === "settings") showEngine(res); }).catch(() => {});
+  for (const r of document.querySelectorAll('input[name="engine"]')) r.onchange = () => {
+    $("#engineApply").disabled = r.value === page.dataset.engine;
+    $("#engineApply").textContent = r.value === "npu" ? "Switch to NPU" : "Switch to GPU";
+  };
+  $("#engineApply").onclick = async () => {
+    const choice = (document.querySelector('input[name="engine"]:checked') || {}).value;
+    $("#engineApply").disabled = true;
+    engineMsg.textContent = "Switching…"; engineMsg.className = "msg";
+    const { status, data: res } = await send("/api/engine", { backend: choice });
+    if (status !== 200) { engineMsg.textContent = res.error || "Could not switch."; engineMsg.className = "msg bad"; $("#engineApply").disabled = false; return; }
+    showEngine(res);
+    engineMsg.textContent = "Switched. The next dictation loads the model, so it takes a little longer."; engineMsg.className = "msg good";
+  };
+
+  // API key
+  const keyMsg = $("#keyMsg");
+  $("#keySave").onclick = async () => {
+    const input = $("#apiKey");
+    keyMsg.textContent = "Saving…"; keyMsg.className = "msg";
+    const { status, data: res } = await send("/api/apikey", { key: input.value });
+    if (status !== 200) { keyMsg.textContent = res.error || "Could not save."; keyMsg.className = "msg bad"; input.setAttribute("aria-invalid", "true"); input.focus(); return; }
+    input.value = ""; input.setAttribute("aria-invalid", "false");
+    restarting(keyMsg);
+  };
+  $("#apiKey").onkeydown = (ev) => { if (ev.key === "Enter") $("#keySave").click(); };
+  $("#keyTest").onclick = async () => {
+    $("#keyTest").disabled = true;
+    keyMsg.textContent = "Asking Claude…"; keyMsg.className = "msg";
+    const { data: res } = await send("/api/apikey/test", {});
+    keyMsg.textContent = res.ok ? "The key works." : `Failed: ${res.error}`;
+    keyMsg.className = res.ok ? "msg good" : "msg bad";
+    $("#keyTest").disabled = false;
+  };
+}
+
+// The app is restarting: poll() keeps retrying; the new instance has a new token, so the
+// first answer is a 403 and the page reloads itself, back on the settings page.
+function restarting(msgEl) {
+  msgEl.textContent = "Saved, restarting…"; msgEl.className = "msg";
+  for (const b of document.querySelectorAll("#settingsPage button, #settingsPage input")) b.disabled = true;
+  history.replaceState(null, "", "#settings");
+  try { sessionStorage.setItem("lw-restarted", "1"); } catch (e) { /* storage blocked */ }
+}
+
+// --- Dictionary page ---
+
+let dict = { words: [], snippets: [] };
+let editing = -1;   // index of the snippet in the form, -1 = adding
+
+async function saveDict(next, msgEl) {
+  const { status, data } = await send("/api/dictionary", next);
+  if (status !== 200) { msgEl.textContent = data.error || "Could not save."; msgEl.className = "msg bad"; return false; }
+  dict = data;
+  msgEl.textContent = "Saved. Used from the next dictation."; msgEl.className = "msg good";
+  return true;
+}
+
+function renderWords() {
+  $("#chips").innerHTML = dict.words.length ? dict.words.map((w, i) =>
+    `<span class="chip" dir="auto">${esc(w)}<button data-i="${i}" aria-label="Remove ${esc(w)}" title="Remove">×</button></span>`).join("")
+    : `<div class="empty" style="padding:14px 0">No words yet.</div>`;
+  $("#wordCount").textContent = dict.words.length ? `${dict.words.length}` : "";
+}
+
+function renderSnippets() {
+  $("#snips").innerHTML = dict.snippets.length ? dict.snippets.map((s, i) => `<div class="snip">
+      <b dir="auto">“${esc(s.trigger)}”</b><div class="out" dir="auto">${esc(s.text)}</div>
+      <div class="btns"><button data-edit="${i}" aria-label="Edit ${esc(s.trigger)}">Edit</button><button data-del="${i}" aria-label="Delete ${esc(s.trigger)}">Delete</button></div></div>`).join("")
+    : `<div class="empty" style="padding:14px 0">No snippets yet. Say the trigger phrase while dictating and the text is inserted instead.</div>`;
+  $("#snipCount").textContent = dict.snippets.length ? `${dict.snippets.length}` : "";
+  $("#snipFormTitle").textContent = editing >= 0 ? "Edit snippet" : "Add a snippet";
+  $("#snipAdd").textContent = editing >= 0 ? "Save snippet" : "Add snippet";
+  $("#snipCancel").hidden = editing < 0;
+}
+
+async function renderDictionary() {
+  shown = "dictionary";
+  const data = await api("/api/dictionary");
+  if (shown !== "dictionary") return;
+  dict = data; editing = -1;
+  $("#main").innerHTML = `<header><div class="grow"><h1>Dictionary</h1><p>Stored only on this computer. Changes apply from the next dictation.</p></div></header>
+    <div class="dict">
+      <section><h2>Words <span id="wordCount"></span></h2>
+        <p class="help" style="margin:0 20px 8px;color:var(--muted);font-size:13.5px">Names and jargon Whisper and Claude should spell correctly.</p>
+        <div class="scroll" style="padding:0"><div class="chips" id="chips"></div></div>
+        <form class="addline" id="wordForm"><label class="sr" for="wordInput">New word</label>
+          <input type="text" id="wordInput" placeholder="Add a name or term" maxlength="80" autocomplete="off" aria-describedby="wordMsg">
+          <button class="primary small" type="submit">Add</button></form>
+        <div class="actions" style="padding-top:0"><span class="msg" id="wordMsg" role="status"></span></div>
+      </section>
+      <section><h2>Snippets <span id="snipCount"></span></h2>
+        <p class="help" style="margin:0 20px 8px;color:var(--muted);font-size:13.5px">Say the trigger phrase and the text is inserted.</p>
+        <div class="scroll" id="snips"></div>
+        <form class="snipform" id="snipForm"><b id="snipFormTitle" style="font-size:14px">Add a snippet</b>
+          <label for="snipTrigger">Trigger phrase</label><input type="text" id="snipTrigger" maxlength="80" placeholder="my address" autocomplete="off">
+          <label for="snipText">Text to insert</label><textarea id="snipText" maxlength="4000" placeholder="Can be several lines"></textarea>
+          <div style="display:flex;gap:8px;align-items:center"><button class="primary small" type="submit" id="snipAdd">Add snippet</button>
+            <button class="ghost" type="button" id="snipCancel" hidden>Cancel</button><span class="msg" id="snipMsg" role="status"></span></div></form>
+      </section>
+    </div>`;
+  renderWords(); renderSnippets();
+
+  $("#wordForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const input = $("#wordInput"), word = input.value.trim().replace(/\s+/g, " ");
+    if (!word) return;
+    if (dict.words.some((w) => w.toLowerCase() === word.toLowerCase())) { $("#wordMsg").textContent = `“${word}” is already in the list.`; $("#wordMsg").className = "msg bad"; return; }
+    if (await saveDict({ ...dict, words: [...dict.words, word] }, $("#wordMsg"))) { input.value = ""; renderWords(); }
+    input.focus();
+  };
+  $("#chips").onclick = async (ev) => {
+    const i = ev.target.dataset.i;
+    if (i === undefined) return;
+    if (await saveDict({ ...dict, words: dict.words.filter((_, j) => j !== +i) }, $("#wordMsg"))) {
+      renderWords();
+      const next = document.querySelector(`#chips button[data-i="${Math.min(+i, dict.words.length - 1)}"]`);
+      (next || $("#wordInput")).focus();
+    }
+  };
+  $("#snips").onclick = async (ev) => {
+    const e = ev.target.dataset.edit, d = ev.target.dataset.del;
+    if (e !== undefined) {
+      editing = +e; $("#snipTrigger").value = dict.snippets[editing].trigger; $("#snipText").value = dict.snippets[editing].text;
+      renderSnippets(); $("#snipTrigger").focus();
+    } else if (d !== undefined) {
+      const name = dict.snippets[+d].trigger;
+      if (!confirm(`Delete the snippet “${name}”?`)) return;
+      if (await saveDict({ ...dict, snippets: dict.snippets.filter((_, j) => j !== +d) }, $("#snipMsg"))) {
+        if (editing === +d) { editing = -1; $("#snipForm").reset(); } else if (editing > +d) editing--;
+        renderSnippets();
+      }
+    }
+  };
+  $("#snipCancel").onclick = () => { editing = -1; $("#snipForm").reset(); $("#snipMsg").textContent = ""; renderSnippets(); };
+  $("#snipForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const trigger = $("#snipTrigger").value.trim().replace(/\s+/g, " "), text = $("#snipText").value;
+    const msg = $("#snipMsg");
+    if (!trigger || !text.trim()) { msg.textContent = "Fill in both the trigger and the text."; msg.className = "msg bad"; (trigger ? $("#snipText") : $("#snipTrigger")).focus(); return; }
+    const clash = dict.snippets.findIndex((s, j) => j !== editing && s.trigger.toLowerCase() === trigger.toLowerCase());
+    if (clash >= 0) { msg.textContent = `“${trigger}” is already a trigger.`; msg.className = "msg bad"; $("#snipTrigger").focus(); return; }
+    const snippets = [...dict.snippets];
+    if (editing >= 0) snippets[editing] = { trigger, text }; else snippets.push({ trigger, text });
+    if (await saveDict({ ...dict, snippets }, msg)) { editing = -1; $("#snipForm").reset(); renderSnippets(); $("#snipTrigger").focus(); }
+  };
+}
 $("#toggle").onclick = async () => {
   $("#toggle").disabled = true;
   await api(state.live ? "/api/meeting/stop" : "/api/meeting/start", "POST");

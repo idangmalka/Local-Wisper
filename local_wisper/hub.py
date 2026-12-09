@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
+from . import dictionary, settings
+from .brain import Brain
 from .config import HISTORY_FILE
+from .keys import KEY_NAMES
 from .meeting import list_meetings, load_meeting
 
 if TYPE_CHECKING:
@@ -30,8 +33,46 @@ log = logging.getLogger(__name__)
 
 _PAGE = Path(__file__).with_name("hub.html")
 _PORT = 13377
+_MAX_BODY = 256 * 1024
 _EDGE = [Path(os.environ.get(var, "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
          for var in ("ProgramFiles(x86)", "ProgramFiles")]
+
+
+def _check_dictionary(data: object) -> str | None:
+    """Explain what is wrong with a dictionary from the page, instead of silently dropping it."""
+    if not isinstance(data, dict) or not isinstance(data.get("words"), list) \
+            or not isinstance(data.get("snippets"), list):
+        return 'Expected {"words": [...], "snippets": [...]}.'
+    words, snippets = data["words"], data["snippets"]
+    if len(words) > dictionary.MAX_WORDS:
+        return f"At most {dictionary.MAX_WORDS} words."
+    if len(snippets) > dictionary.MAX_SNIPPETS:
+        return f"At most {dictionary.MAX_SNIPPETS} snippets."
+    seen = set()
+    for word in words:
+        if not isinstance(word, str) or not word.strip():
+            return "Words must be non-empty text."
+        if len(" ".join(word.split())) > 80:
+            return f"{word[:40]!r}… is longer than 80 characters."
+        if word.strip().lower() in seen:
+            return f"{word.strip()!r} is listed twice."
+        seen.add(word.strip().lower())
+    seen = set()
+    for item in snippets:
+        if not isinstance(item, dict) or not isinstance(item.get("trigger"), str) \
+                or not isinstance(item.get("text"), str):
+            return "Each snippet needs a trigger and a text."
+        trigger = " ".join(item["trigger"].split())
+        if not trigger or not item["text"].strip():
+            return "Each snippet needs a trigger and a text."
+        if len(trigger) > 80:
+            return f"The trigger {trigger[:40]!r}… is longer than 80 characters."
+        if len(item["text"]) > 4000:
+            return f"The text for {trigger!r} is longer than 4000 characters."
+        if trigger.lower() in seen:
+            return f"The trigger {trigger!r} is used twice."
+        seen.add(trigger.lower())
+    return None
 
 
 class Hub:
@@ -95,6 +136,78 @@ class Hub:
                 continue
         return items[::-1]
 
+    # --- settings and dictionary pages ---
+
+    def _settings_api(self, method: str, path: str, body) -> tuple[int, dict] | None:
+        """Endpoints of the Settings and Dictionary pages; None if `path` is not one of them."""
+        if method == "GET" and path == "/api/settings":
+            return 200, {"values": settings.read_values(), "keyNames": list(KEY_NAMES),
+                         "overlayModes": list(settings.OVERLAY_MODES),
+                         "apiKey": settings.api_key_status(), "meeting": self._app.meeting is not None}
+        if method == "POST" and path == "/api/settings":
+            values, errors = settings.validate(body.get("values") if isinstance(body, dict) else None)
+            if errors:
+                return 400, {"error": "Some settings need fixing.", "errors": errors}
+            if self._app.meeting is not None:
+                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save."}
+            try:
+                changed = settings.write_values(values)
+            except (OSError, ValueError) as exc:
+                log.exception("Could not save config.toml")
+                return 500, {"error": f"Could not save config.toml: {exc}"}
+            if not changed:
+                return 200, {"ok": True, "restarting": False}
+            error = self._app.restart()
+            if error:
+                return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
+            return 200, {"ok": True, "restarting": True}
+        if method == "POST" and path == "/api/apikey":
+            key = body.get("key") if isinstance(body, dict) else None
+            problem = settings.validate_api_key(key)
+            if problem:
+                return 400, {"error": problem}
+            if self._app.meeting is not None:
+                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save the key."}
+            try:
+                settings.write_api_key(key)
+            except OSError as exc:
+                return 500, {"error": f"Could not write .env: {exc}"}
+            error = self._app.restart()
+            if error:
+                return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
+            return 200, {"ok": True, "restarting": True, "apiKey": settings.api_key_status()}
+        if method == "POST" and path == "/api/apikey/test":
+            brain = Brain(self._app.cfg)
+            reply = brain.ask("Reply with the single word: ready")
+            return 200, {"ok": bool(reply), "error": "" if reply else (brain.last_error or "No reply")}
+        if method == "GET" and path == "/api/engine":
+            try:
+                return 200, {"backend": settings.get_backend()}
+            except settings.EngineError as exc:
+                return 200, {"backend": None, "error": str(exc)}
+        if method == "POST" and path == "/api/engine":
+            backend = body.get("backend") if isinstance(body, dict) else None
+            if backend not in settings.BACKENDS:
+                return 400, {"error": f"Choose one of: {', '.join(settings.BACKENDS)}."}
+            if self._app.meeting is not None:
+                return 409, {"error": "A meeting is being recorded. Stop the meeting first."}
+            try:
+                settings.set_backend(backend)
+                return 200, {"ok": True, "backend": settings.get_backend()}
+            except settings.EngineError as exc:
+                return 500, {"error": str(exc)}
+        if method == "GET" and path == "/api/dictionary":
+            return 200, dictionary.load()
+        if method == "POST" and path == "/api/dictionary":
+            problem = _check_dictionary(body)
+            if problem:
+                return 400, {"error": problem}
+            try:
+                return 200, dictionary.save(body)
+            except OSError as exc:
+                return 500, {"error": f"Could not save the dictionary: {exc}"}
+        return None
+
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
         hub = self
 
@@ -137,12 +250,38 @@ class Hub:
                     return self._json(meeting or {"error": "not found"}, 200 if meeting else 404)
                 if url.path == "/api/history":
                     return self._json(hub._history())
+                handled = hub._settings_api("GET", url.path, None)
+                if handled:
+                    return self._json(handled[1], handled[0])
                 self._json({"error": "not found"}, 404)
+
+            def _body(self):
+                """The JSON request body, or raises ValueError with a message for the page."""
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    raise ValueError("Bad Content-Length.") from None
+                if length > _MAX_BODY:
+                    raise ValueError("Request too large.")
+                if length <= 0:
+                    return None
+                try:
+                    return json.loads(self.rfile.read(length).decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raise ValueError("Request body is not valid JSON.") from None
 
             def do_POST(self) -> None:
                 if not self._authorised():
                     return self._json({"error": "forbidden"}, 403)
                 url = urlparse(self.path)
+                try:
+                    body = self._body()
+                except ValueError as exc:
+                    self.close_connection = True  # an unread body must not be parsed as the next request
+                    return self._json({"error": str(exc)}, 413 if "large" in str(exc) else 400)
+                handled = hub._settings_api("POST", url.path, body)
+                if handled:
+                    return self._json(handled[1], handled[0])
                 if url.path == "/api/meeting/start":
                     return self._json({"ok": hub._app.start_meeting()})
                 if url.path == "/api/meeting/stop":

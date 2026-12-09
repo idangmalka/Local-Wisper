@@ -63,6 +63,18 @@ uv run local-wisper check        # verify Lemonade, the model, the mic and the A
 The Claude API key lives in `.env` (`ANTHROPIC_API_KEY=...`). Settings are in `config.toml`.
 Log and history of everything pasted: `%LOCALAPPDATA%\LocalWisper`.
 
+## Settings and Dictionary
+
+The window has a **Settings** page (also in the tray menu) for the hotkey, language, overlay,
+Claude options, meetings, the speech engine and the API key. Saving writes `config.toml`
+(comments are kept) and restarts Local Wisper so the change takes effect; it refuses while a
+meeting is recording. A new API key is written to `.env` and is never shown again, only
+"configured" or "not configured"; **Test** makes one short Claude call.
+
+The **Dictionary** page holds words Whisper and Claude should spell correctly and snippets
+(say a trigger phrase, get the stored text). It is saved in
+`%LOCALAPPDATA%\LocalWisper\dictionary.json` and applies from the next dictation, no restart.
+
 ## GPU or NPU
 
 Measured on this machine (Ryzen AI MAX+ 388), Whisper-Large-v3-Turbo per dictation:
@@ -72,7 +84,8 @@ Measured on this machine (Ryzen AI MAX+ 388), Whisper-Large-v3-Turbo per dictati
 | Radeon 8060S (Vulkan) | about 0.6 s |
 | NPU | about 3.6 s |
 
-It is set to the GPU. To move Whisper to the NPU (slower, but leaves the GPU free and uses less power):
+It is set to the GPU. Switch under Settings > Speech engine, or from a terminal. To move Whisper
+to the NPU (slower, but leaves the GPU free and uses less power):
 
 ```powershell
 lemonade config set whispercpp.backend=npu

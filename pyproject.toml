@@ -13,6 +13,7 @@ dependencies = [
     "python-bidi>=0.6.12",
     "soundcard>=0.4.6",
     "sounddevice>=0.5",
+    "tomlkit>=0.15.3",
 ]
 
 [project.scripts]
