@@ -59,6 +59,21 @@ NO_COPY_PROCESSES = frozenset(name.lower() for name in (
     "zed.exe", "devenv.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe",
     "clion64.exe", "goland64.exe", "phpstorm64.exe", "rustrover64.exe", "datagrip64.exe", "studio64.exe",
 ))
+# Remote-desktop clients: they copy the local clipboard to the remote computer in the background,
+# so pasting has to wait for that, and the remote clipboard comes back late, so Ctrl+C is not
+# used to read a selection either (it would return stale text).
+REMOTE_PROCESSES = frozenset(name.lower() for name in (
+    "JumpClient.exe", "JumpDesktop.exe", "mstsc.exe", "msrdc.exe", "Windows365.exe", "AnyDesk.exe",
+    "TeamViewer.exe", "parsecd.exe", "rustdesk.exe", "vncviewer.exe", "tvnviewer.exe", "RemoteDesktopManager.exe",
+    "Splashtop Business.exe", "SRDesktop.exe", "chrome_remote_desktop_host.exe", "Royal TS.exe", "mRemoteNG.exe",
+))
+NO_COPY_PROCESSES = NO_COPY_PROCESSES | REMOTE_PROCESSES
+
+
+def is_remote(app: "ForegroundApp | None") -> bool:
+    return app is not None and app.exe.lower() in REMOTE_PROCESSES
+
+
 NO_COPY_WINDOW_CLASSES = frozenset({
     "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "mintty", "VirtualConsoleClass", "PuTTY",
 })
@@ -163,7 +178,7 @@ def copy_fallback_allowed(app: ForegroundApp) -> tuple[bool, str]:
     if not app.exe:
         return False, "the foreground process could not be identified"
     if app.exe.lower() in NO_COPY_PROCESSES:
-        return False, f"{app.exe} is a terminal or code editor"
+        return False, f"{app.exe} is a {'remote desktop' if is_remote(app) else 'terminal or code editor'}"
     if app.window_class in NO_COPY_WINDOW_CLASSES:
         return False, f"window class {app.window_class} is a terminal"
     if app.pid == os.getpid():

@@ -32,6 +32,8 @@ log = logging.getLogger(__name__)
 
 MIN_SECONDS = 0.35
 TAP_SECONDS = 0.3  # a hotkey press shorter than this is a tap, not a hold
+REMOTE_SYNC_SECONDS = 0.6  # remote desktop: time for the clipboard to reach the other computer
+REMOTE_RESTORE_SECONDS = 4.0  # ...and for the remote app to read it, before the old clipboard returns
 DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dictation on (hands-free)
 MAX_CLIPBOARD_CHARS = 50_000
 MAX_SELECTION_CHARS = 20_000
@@ -313,7 +315,7 @@ class App:
 
         done = time.monotonic()
         self.last_text = result
-        self._paste(result)
+        self._paste(result, remote=context.is_remote(target))
         mode = "edit" if selection else "ask" if ask else "dictate"
         log.info("%s in %s: %.1fs audio, whisper %.2fs, claude %.2fs", mode, app_name or "unknown app",
                  samples.size / SAMPLE_RATE, heard - started, done - heard)
@@ -323,7 +325,10 @@ class App:
                                  "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
         return True
 
-    def _paste(self, text: str) -> None:
+    def _paste(self, text: str, remote: bool = False) -> None:
+        """Paste via the clipboard. Remote-desktop windows (Jump Desktop, RDP, AnyDesk...) sync the
+        clipboard to the other computer in the background, so wait for that before Ctrl+V and keep
+        the text on the clipboard longer before restoring the old contents."""
         keys.wait_for_modifiers_released()
         previous = None
         if self.cfg.restore_clipboard:
@@ -332,11 +337,22 @@ class App:
             except pyperclip.PyperclipException:
                 previous = None
         pyperclip.copy(text)
-        time.sleep(0.05)
+        time.sleep(REMOTE_SYNC_SECONDS if remote else 0.05)
         keys.send_paste()
-        if previous:
-            time.sleep(0.4)  # let the target app read the clipboard first
-            pyperclip.copy(previous)
+        if not previous:
+            return
+        if remote:
+            # Restore later without blocking the next dictation; skip it if something else was copied meanwhile.
+            def restore() -> None:
+                try:
+                    if pyperclip.paste() == text:
+                        pyperclip.copy(previous)
+                except pyperclip.PyperclipException:
+                    pass
+            threading.Timer(REMOTE_RESTORE_SECONDS, restore).start()
+            return
+        time.sleep(0.4)  # let the target app read the clipboard first
+        pyperclip.copy(previous)
 
     # --- meeting notes ---
 
