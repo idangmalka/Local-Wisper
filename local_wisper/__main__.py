@@ -4,6 +4,8 @@
   local-wisper check           verify Lemonade, the speech model, the microphone and Claude
   local-wisper file X.wav      run a 16 kHz WAV through the pipeline and print the result
   local-wisper file X.wav --ask    same, but treat the speech as a request to Claude
+  local-wisper file X.wav --selection TEXT    treat the speech as an instruction to edit TEXT
+  local-wisper file X.wav --app NAME          pretend app NAME is in focus ("Slack", "Microsoft Outlook")
 """
 
 from __future__ import annotations
@@ -63,7 +65,8 @@ def _check(cfg) -> int:
     return 0 if ok else 1
 
 
-def _file(cfg, path: Path, ask: bool) -> int:
+def _file(cfg, path: Path, ask: bool, app: str, selection: str) -> int:
+    from . import dictionary
     from .brain import Brain
     from .stt import Transcriber
 
@@ -74,7 +77,11 @@ def _file(cfg, path: Path, ask: bool) -> int:
     heard = time.monotonic()
     print(f"heard   ({heard - started:.2f}s): {transcript}")
     brain = Brain(cfg)
-    result = brain.ask(transcript) if ask else brain.clean(transcript)
+    if ask or selection:
+        result = brain.ask(transcript, selection=selection, app=app)
+    else:
+        entries = dictionary.load()
+        result = brain.clean(transcript, app, entries["words"], entries["snippets"])
     if brain.last_error:
         print(f"claude  FAILED: {brain.last_error}")
     print(f"result  ({time.monotonic() - heard:.2f}s): {result}")
@@ -89,6 +96,8 @@ def main() -> int:
     file_cmd = sub.add_parser("file")
     file_cmd.add_argument("path", type=Path)
     file_cmd.add_argument("--ask", action="store_true")
+    file_cmd.add_argument("--app", default="", help='pretend this app is in focus, e.g. "Slack"')
+    file_cmd.add_argument("--selection", default="", help="pretend this text is selected (implies --ask)")
     # Set by the settings page's restart: wait for the previous instance to exit.
     parser.add_argument("--restarted", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -98,7 +107,7 @@ def main() -> int:
     if args.command == "check":
         return _check(cfg)
     if args.command == "file":
-        return _file(cfg, args.path, args.ask)
+        return _file(cfg, args.path, args.ask, args.app, args.selection)
 
     from .app import App, already_running
 

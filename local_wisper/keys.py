@@ -26,7 +26,7 @@ KEY_NAMES: dict[str, tuple[int, ...]] = {
     **{f"f{n}": (0x6F + n,) for n in range(1, 25)},
 }
 
-VK_CONTROL, VK_V = 0x11, 0x56
+VK_CONTROL, VK_C, VK_V = 0x11, 0x43, 0x56
 VK_MASK = 0xE8  # unassigned key: tapping it stops a lone Win release opening Start
 # Never treated as "another key was pressed": mouse buttons, generic and
 # left/right modifier codes, and the mask key.
@@ -95,12 +95,19 @@ def send_paste() -> None:
     send_keys((VK_CONTROL, True), (VK_V, True), (VK_V, False), (VK_CONTROL, False))
 
 
-def wait_for_modifiers_released(timeout: float = 3.0) -> None:
-    """Wait until Ctrl/Alt/Shift/Win are physically up, so Ctrl+V arrives clean."""
+def send_copy() -> None:
+    send_keys((VK_CONTROL, True), (VK_C, True), (VK_C, False), (VK_CONTROL, False))
+
+
+def wait_for_modifiers_released(timeout: float = 3.0) -> bool:
+    """Wait until Ctrl/Alt/Shift/Win are physically up, so Ctrl+V arrives clean. False on timeout."""
     modifiers = (0x10, 0x11, 0x12, 0x5B, 0x5C)
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and any(_down(vk) for vk in modifiers):
+    while any(_down(vk) for vk in modifiers):
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.01)
+    return True
 
 
 # --- push-to-talk ------------------------------------------------------------
