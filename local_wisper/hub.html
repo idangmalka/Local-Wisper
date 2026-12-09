@@ -463,6 +463,8 @@ const FORM = [
     { id: "ask_modifier", label: "Ask Claude modifier", type: "keys", help: "Also hold this key to send what you say to Claude as a request. Empty turns ask mode off." },
     { id: "language", label: "Language", type: "text", list: ["auto", "en", "he", "de", "fr", "es", "it", "pt", "nl", "ru", "ar", "ja", "zh"],
       help: "“auto” detects the language of each recording, or force one with a code such as en or he." },
+    { id: "hebrew_model", label: "Hebrew model", type: "text", list: ["Whisper-Large-v3-Turbo-ivrit"],
+      help: "Hebrew speech is re-transcribed with this model (ivrit.ai, about half the errors). Empty turns it off." },
     { id: "sounds", label: "Sounds", type: "bool", help: "Short beeps when recording starts and stops." },
     { id: "keep_mic_open", label: "Keep the microphone open", type: "bool", help: "The first word is never clipped, but Windows shows the mic-in-use indicator all the time." },
     { id: "restore_clipboard", label: "Restore the clipboard", type: "bool", help: "Put back what you had copied after pasting the text." },
@@ -481,6 +483,11 @@ const FORM = [
     { id: "meeting_folder", label: "Notes folder", type: "text", placeholder: "Documents\\Meeting Notes", help: "Where meeting notes are saved. Empty uses Documents\\Meeting Notes." },
     { id: "mute_mic_while_others_speak", label: "Mute the mic while others speak", type: "bool", help: "Avoids transcribing the other side twice through the speakers. Turn off with headphones." },
     { id: "auto_detect", label: "Detect meetings", type: "bool", help: "Offer to take notes when a call starts in Teams, Zoom, Meet and similar apps." },
+    { id: "meeting_speakers", label: "Label speakers", type: "bool", help: "Tell the other side's voices apart as Speaker 1, Speaker 2… Runs offline on the CPU." },
+    { id: "meeting_language", label: "Meeting language", type: "text", list: ["", "auto", "en", "he"], placeholder: "Same as dictation",
+      help: "Empty uses the dictation language. Forcing a language is faster and more accurate." },
+    { id: "meeting_engine", label: "Meeting engine", type: "seg", options: [["gpu", "GPU"], ["npu", "NPU"]],
+      help: "NPU frees the GPU and saves power, but is slower and English-only; Hebrew meetings stay on the GPU." },
   ] },
 ];
 

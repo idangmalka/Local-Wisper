@@ -35,6 +35,11 @@ class Config:
     meeting_folder: str = ""
     meeting_mute_echo: bool = True
     meeting_auto_detect: bool = True
+    hebrew_model: str = "Whisper-Large-v3-Turbo-ivrit"
+    meeting_engine: str = "gpu"  # "gpu" or "npu"
+    npu_model: str = "Whisper-Large-v3-Turbo-NPU"
+    meeting_language: str = ""  # empty = same as [speech] language
+    meeting_speakers: bool = True
 
 
 def load_env() -> None:
@@ -82,4 +87,9 @@ def load_config() -> Config:
         meeting_folder=raw.get("meeting", {}).get("folder", d.meeting_folder),
         meeting_mute_echo=raw.get("meeting", {}).get("mute_mic_while_others_speak", d.meeting_mute_echo),
         meeting_auto_detect=raw.get("meeting", {}).get("auto_detect", d.meeting_auto_detect),
+        hebrew_model=speech.get("hebrew_model", d.hebrew_model),
+        meeting_engine=raw.get("meeting", {}).get("engine", d.meeting_engine),
+        npu_model=raw.get("meeting", {}).get("npu_model", d.npu_model),
+        meeting_language=raw.get("meeting", {}).get("language", d.meeting_language),
+        meeting_speakers=raw.get("meeting", {}).get("speakers", d.meeting_speakers),
     )

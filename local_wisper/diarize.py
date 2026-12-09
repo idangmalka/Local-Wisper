@@ -34,7 +34,8 @@ MODELS = {  # file name -> SHA-256 (from the release's checksum.txt)
 }
 DEFAULT_MODEL = "nemo_en_titanet_small.onnx"
 # Cosine similarity at or above which a chunk is the same voice as an existing speaker.
-# Tuned with scripts/diarize_eval.py on Windows TTS voices and real speakers: lower merges similar\n# voices, higher splits one real voice into several speakers.
+# Tuned with scripts/diarize_eval.py on Windows TTS voices and real speakers: lower merges similar
+# voices, higher splits one real voice into several speakers.
 DEFAULT_THRESHOLD = 0.5
 
 
@@ -54,12 +55,23 @@ def ensure_model(name: str = DEFAULT_MODEL, folder: Path | None = None) -> Path:
     tmp = path.with_suffix(".part")
     digest = hashlib.sha256()
     log.info("Downloading speaker model %s", name)
-    with httpx.stream("GET", _RELEASE + name, follow_redirects=True, timeout=60) as resp:
-        resp.raise_for_status()
-        with tmp.open("wb") as fh:
-            for block in resp.iter_bytes(1 << 20):
-                digest.update(block)
-                fh.write(block)
+    # IPv4 only: IPv6 connections stall or get reset on some networks (same as the Claude client).
+    transport = httpx.HTTPTransport(local_address="0.0.0.0", retries=3)
+    with httpx.Client(transport=transport, follow_redirects=True, timeout=60) as client:
+        for attempt in range(3):
+            digest = hashlib.sha256()
+            try:
+                with client.stream("GET", _RELEASE + name) as resp:
+                    resp.raise_for_status()
+                    with tmp.open("wb") as fh:
+                        for block in resp.iter_bytes(1 << 20):
+                            digest.update(block)
+                            fh.write(block)
+                break
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+                log.warning("Speaker model download interrupted, retrying")
     if digest.hexdigest() != MODELS.get(name):
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"Checksum mismatch for {name}")
@@ -70,6 +82,9 @@ def ensure_model(name: str = DEFAULT_MODEL, folder: Path | None = None) -> Path:
 def _voiced(samples: np.ndarray, frame: int = 480) -> np.ndarray:
     """Drop pauses (30 ms frames well below the chunk's loud level) so silence does not dilute the voice."""
     x = samples.astype(np.float32) / 32768.0
+    peak = float(np.abs(x).max()) if len(x) else 0.0
+    if peak > 3e-4:
+        x = x * (0.9 / peak)  # quiet calls (low app volume) would otherwise fall under the floor below
     n = len(x) // frame
     if n == 0:
         return x

@@ -196,7 +196,7 @@ class App:
             if samples.size < 0.7 * SAMPLE_RATE or is_silent(samples):
                 continue
             try:
-                text = self.stt.transcribe(samples)
+                text = self.stt.transcribe(samples, quick=True)
             except SpeechError:
                 return
             if self._recording_id == recording_id and text:

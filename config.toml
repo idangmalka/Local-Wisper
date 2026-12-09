@@ -17,6 +17,10 @@ language = "auto"
 # Names and jargon Whisper should spell correctly, as one comma-separated line.
 # The words in your personal dictionary are added to these automatically.
 vocabulary = ""
+# Recordings detected as Hebrew are transcribed again by this Hebrew-tuned model (ivrit.ai),
+# which makes about half as many mistakes in Hebrew. English stays on the model above.
+# Empty = off.
+hebrew_model = "Whisper-Large-v3-Turbo-ivrit"
 
 [claude]
 # false = paste the raw Whisper text, fully offline.
@@ -55,3 +59,10 @@ mute_mic_while_others_speak = true
 # offer to take notes on the pill. A recording started from that offer stops by itself
 # about 30 seconds after the call stops using the microphone.
 auto_detect = true
+# Label the other side's voices "Speaker 1", "Speaker 2", ... (offline, on the CPU).
+speakers = true
+# Language of meetings: "" = same as [speech] language, or "en", "he", ...
+language = ""
+# "gpu" or "npu". The NPU leaves the GPU free but needs a fixed language (English is used when
+# the language is "auto"), and Hebrew meetings always run on the GPU's Hebrew model.
+engine = "gpu"

@@ -78,8 +78,11 @@ The <clipboard> tags hold text the user copied. Use it when the request refers t
 NOTES_SYSTEM = """\
 You write meeting notes from a machine transcript, for the person who recorded the meeting \
 and will rely on the notes instead of re-reading the transcript. The transcript is inside \
-<transcript> tags. Lines marked "Me" came from the recorder's own microphone; lines marked \
-"Others" are everyone they heard through their speakers, with no further speaker separation. \
+<transcript> tags. Lines marked "Me" came from the recorder's own microphone. Lines marked \
+"Speaker 1", "Speaker 2", ... came through their speakers and were told apart automatically by \
+voice, which can occasionally split one person in two or merge two people; "Others" means the \
+voice could not be identified. Refer to speakers by these labels unless the transcript makes \
+their real name clear. \
 The speech recognition makes mistakes, especially with names and jargon, so read for the \
 intended meaning.
 
@@ -275,8 +278,9 @@ def _api_error(exc: Exception) -> str:
 
 
 _QA_COMMON = """\
-Transcript lines marked "Me" came from the recorder's own microphone; lines marked "Others" \
-are everyone they heard through their speakers, with no further speaker separation. The \
+Transcript lines marked "Me" came from the recorder's own microphone; lines marked "Speaker 1", \
+"Speaker 2", ... came through their speakers and were told apart automatically by voice (not \
+always perfectly), and "Others" means the voice could not be identified. The \
 speech recognition makes mistakes, especially with names and jargon, so read for the \
 intended meaning.
 

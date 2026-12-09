@@ -212,18 +212,52 @@ class MeetingRecorder:
             self._chunks.put(None)
 
         threading.Thread(target=feed_end, daemon=True).start()
+        speakers = self._speaker_tracker()
         while (item := self._chunks.get()) is not None:
             when, label, samples = item
             try:
-                text = self._stt.transcribe(samples)
+                text = self._stt.transcribe_meeting(samples)
             except SpeechError as exc:
                 log.error("Meeting chunk lost: %s", exc)
                 continue
             if text and text.lower().strip(" .!") not in _PHANTOMS:
+                if speakers is not None and label == "Others":
+                    try:
+                        label = speakers.label(samples) or label
+                    except Exception:
+                        log.exception("Speaker labelling failed; keeping \"Others\"")
                 self.entries.append((when, label, text))
                 with self.path.open("a", encoding="utf-8") as fh:  # saved as we go, in case of a crash
                     fh.write(self._line(when, label, text) + "\n\n")
+        if speakers is not None:
+            self._merge_speakers(speakers)
         self._finish()
+
+    def _speaker_tracker(self):
+        """A tracker that tells the voices coming through the speakers apart, or None."""
+        if not self._cfg.meeting_speakers:
+            return None
+        try:
+            from .diarize import SpeakerTracker
+
+            return SpeakerTracker()  # downloads its 40 MB model the first time
+        except Exception:
+            log.exception("Speaker labels are unavailable; the other side stays \"Others\"")
+            return None
+
+    def _merge_speakers(self, speakers) -> None:
+        """Early chunks can split one voice in two; merge those, then number speakers in order of appearance."""
+        try:
+            renames = speakers.merge_similar()
+        except Exception:
+            log.exception("Merging similar speakers failed")
+            renames = {}
+        order: dict[str, str] = {}
+        for i, (when, who, text) in enumerate(sorted(self.entries)):
+            who = renames.get(who, who)
+            if who.startswith("Speaker "):
+                who = order.setdefault(who, f"Speaker {len(order) + 1}")
+            self.entries[i] = (when, who, text)
 
     def _summarise_live(self) -> None:
         """Refresh the rolling summary whenever enough new speech has arrived."""

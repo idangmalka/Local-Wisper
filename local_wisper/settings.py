@@ -28,6 +28,7 @@ FIELDS: list[tuple[str, str, str, type, object]] = [
     ("dictate", "hotkey", "dictate", str, "ctrl+win"),
     ("ask_modifier", "hotkey", "ask_modifier", str, "alt"),
     ("language", "speech", "language", str, "auto"),
+    ("hebrew_model", "speech", "hebrew_model", str, "Whisper-Large-v3-Turbo-ivrit"),
     ("sounds", "app", "sounds", bool, True),
     ("keep_mic_open", "app", "keep_mic_open", bool, False),
     ("restore_clipboard", "app", "restore_clipboard", bool, True),
@@ -41,8 +42,12 @@ FIELDS: list[tuple[str, str, str, type, object]] = [
     ("meeting_folder", "meeting", "folder", str, ""),
     ("mute_mic_while_others_speak", "meeting", "mute_mic_while_others_speak", bool, True),
     ("auto_detect", "meeting", "auto_detect", bool, True),
+    ("meeting_speakers", "meeting", "speakers", bool, True),
+    ("meeting_language", "meeting", "language", str, ""),
+    ("meeting_engine", "meeting", "engine", str, "gpu"),
 ]
 OVERLAY_MODES = ("always", "active", "off")
+MEETING_ENGINES = ("gpu", "npu")
 _LANGUAGE = re.compile(r"^(auto|[a-z]{2,3})$")
 _MODEL = re.compile(r"^[a-z0-9][a-z0-9._-]{1,79}$")
 
@@ -116,6 +121,14 @@ def validate(data: object) -> tuple[dict, dict]:
         values["language"] = values["language"].lower()
         if not _LANGUAGE.match(values["language"]):
             errors["language"] = 'Use "auto" or a language code such as "en" or "he".'
+    if "meeting_language" in values:
+        values["meeting_language"] = values["meeting_language"].lower()
+        if values["meeting_language"] and not _LANGUAGE.match(values["meeting_language"]):
+            errors["meeting_language"] = 'Leave empty, or use "auto" or a code such as "en".'
+    if "meeting_engine" in values and values["meeting_engine"] not in MEETING_ENGINES:
+        errors["meeting_engine"] = f"Choose one of: {', '.join(MEETING_ENGINES)}."
+    if values.get("hebrew_model") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,99}", values["hebrew_model"]):
+        errors["hebrew_model"] = "Use a Lemonade model name, or leave empty to turn it off."
     if "overlay" in values and values["overlay"] not in OVERLAY_MODES:
         errors["overlay"] = f"Choose one of: {', '.join(OVERLAY_MODES)}."
     if "claude_model" in values and not _MODEL.match(values["claude_model"]):

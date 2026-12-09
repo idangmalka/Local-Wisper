@@ -66,6 +66,10 @@ to open it. Meetings are saved as Markdown in `Documents\Meeting Notes`.
 - While the speakers are playing, the microphone is ignored so the other side is not
   transcribed twice. With headphones, set `mute_mic_while_others_speak = false` in
   `config.toml` so you are captured even when you talk over someone.
+- The other side's voices are labelled **Speaker 1**, **Speaker 2**, … by a small offline
+  voice model (NeMo TitaNet, 40 MB, downloaded once into `%LOCALAPPDATA%\LocalWisper\models`,
+  runs on the CPU). Labels are a best guess: two similar voices can share a label. Turn off
+  with `speakers = false` under `[meeting]`.
 - Tell the other participants you are recording.
 - The window is served only to this computer (`127.0.0.1`) and needs a per-run token.
 
@@ -106,17 +110,32 @@ The **Dictionary** page holds words Whisper and Claude should spell correctly an
 (say a trigger phrase, get the stored text). It is saved in
 `%LOCALAPPDATA%\LocalWisper\dictionary.json` and applies from the next dictation, no restart.
 
+## Hebrew
+
+With `language = "auto"`, each dictation is first transcribed by the standard model. If it
+detects Hebrew, the audio is transcribed again by the ivrit.ai Hebrew model
+(`Whisper-Large-v3-Turbo-ivrit`, on the GPU). On a FLEURS test set this halved Hebrew errors
+(word error rate 39.6% → 19.6%) without hurting English (8%). It adds about 1 s to Hebrew
+dictations only. Change or clear the model under Settings > Hebrew model.
+
 ## GPU or NPU
 
-Measured on this machine (Ryzen AI MAX+ 388), Whisper-Large-v3-Turbo per dictation:
+Measured on this machine (Ryzen AI MAX+ 388), Whisper-Large-v3-Turbo per request:
 
 | Backend | Time |
 |---|---|
-| Radeon 8060S (Vulkan) | about 0.6 s |
-| NPU | about 3.6 s |
+| Radeon 8060S (Vulkan) | 0.3–0.6 s |
+| NPU, language fixed | 2.0–2.4 s |
+| NPU, language auto-detected | about 4 s |
 
-It is set to the GPU. Switch under Settings > Speech engine, or from a terminal. To move Whisper
-to the NPU (slower, but leaves the GPU free and uses less power):
+The NPU runs only Whisper's encoder (on a fixed 30-second window); the decoder still runs on
+the CPU, so short dictations do not benefit. It also cannot run the Hebrew model. Dictation
+therefore stays on the GPU. Meetings, where a few seconds of delay do not matter, can use the
+NPU: Settings > Meetings > Meeting engine = NPU (`engine = "npu"` under `[meeting]`). This
+needs a fixed meeting language; with "auto", NPU meetings are transcribed as English, and
+Hebrew meetings always use the GPU. If the NPU fails, that chunk falls back to the GPU.
+
+To move all of Whisper to the NPU instead (Settings > Speech engine, or a terminal):
 
 ```powershell
 lemonade config set whispercpp.backend=npu
