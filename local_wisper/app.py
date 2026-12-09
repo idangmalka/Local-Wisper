@@ -32,7 +32,8 @@ log = logging.getLogger(__name__)
 
 MIN_SECONDS = 0.35
 TAP_SECONDS = 0.3  # a hotkey press shorter than this is a tap, not a hold
-REMOTE_SYNC_SECONDS = 0.6  # remote desktop: time for the clipboard to reach the other computer
+REMOTE_TYPE_MAX_CHARS = 4000  # remote desktop: type text up to this long (about 20 s); paste longer text
+REMOTE_SYNC_SECONDS = 1.5  # remote desktop paste: time for the clipboard to reach the other computer
 REMOTE_RESTORE_SECONDS = 4.0  # ...and for the remote app to read it, before the old clipboard returns
 DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dictation on (hands-free)
 MAX_CLIPBOARD_CHARS = 50_000
@@ -315,7 +316,8 @@ class App:
 
         done = time.monotonic()
         self.last_text = result
-        self._paste(result, remote=context.is_remote(target))
+        if not (context.is_remote(target) and self._type_remote(result, target)):
+            self._paste(result, remote=context.is_remote(target))
         mode = "edit" if selection else "ask" if ask else "dictate"
         log.info("%s in %s: %.1fs audio, whisper %.2fs, claude %.2fs", mode, app_name or "unknown app",
                  samples.size / SAMPLE_RATE, heard - started, done - heard)
@@ -323,6 +325,20 @@ class App:
             fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
                                  "mode": "ask" if ask else "dictate",
                                  "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
+        return True
+
+    def _type_remote(self, text: str, target: context.ForegroundApp) -> bool:
+        """Type the text as keystrokes into a remote-desktop window: the remote computer gets the
+        keys right away, while its copy of the clipboard can lag behind (Jump Desktop pasted the
+        previous clipboard). False if the text cannot be typed on the current keyboard layout."""
+        if len(text) > REMOTE_TYPE_MAX_CHARS:
+            return False
+        groups = keys.keystrokes_for(text, target.hwnd)
+        if groups is None:
+            log.info("Text has characters not on the keyboard layout; pasting into the remote desktop instead")
+            return False
+        keys.wait_for_modifiers_released()
+        keys.type_keys(groups)
         return True
 
     def _paste(self, text: str, remote: bool = False) -> None:

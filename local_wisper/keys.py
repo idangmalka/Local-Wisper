@@ -111,6 +111,41 @@ def send_paste(remote: bool = False) -> None:
               gap=0.03 if remote else 0.0)
 
 
+user32.VkKeyScanExW.argtypes = [wintypes.WCHAR, ctypes.c_void_p]
+user32.VkKeyScanExW.restype = ctypes.c_short
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = ctypes.c_void_p
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+VK_LSHIFT, VK_RETURN = 0xA0, 0x0D
+
+
+def keystrokes_for(text: str, hwnd: int) -> list[list[tuple[int, bool]]] | None:
+    """Key presses that type `text` on the keyboard layout of window `hwnd`, one group per
+    character, or None if a character is not on that layout (or needs Ctrl/AltGr). Newlines become
+    Shift+Enter so chat apps add a line instead of sending the message."""
+    layout = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(hwnd, None))
+    groups = []
+    for ch in text.replace("\r\n", "\n").replace("\t", " "):
+        if ch == "\n":
+            vk, shift = VK_RETURN, True
+        else:
+            code = user32.VkKeyScanExW(ch, layout)
+            if code == -1 or (code >> 8) & 0x6:
+                return None
+            vk, shift = code & 0xFF, bool((code >> 8) & 1)
+        press = [(vk, True), (vk, False)]
+        groups.append([(VK_LSHIFT, True), *press, (VK_LSHIFT, False)] if shift else press)
+    return groups
+
+
+def type_keys(groups: list[list[tuple[int, bool]]], per_char: float = 0.004) -> None:
+    """Type character by character, pausing between them so a remote-desktop link keeps up."""
+    for group in groups:
+        send_keys(*group)
+        time.sleep(per_char)
+
+
 def send_copy() -> None:
     send_keys((VK_LCONTROL, True), (VK_C, True), (VK_C, False), (VK_LCONTROL, False))
 
