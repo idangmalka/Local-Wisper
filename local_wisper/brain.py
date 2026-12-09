@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 
@@ -108,14 +109,24 @@ class Brain:
             )
         return self._client
 
-    def _call(self, system: str, user: str, effort: str = "low", timeout: float = 30.0) -> str | None:
-        """Return Claude's text, or None when the call could not produce a usable answer."""
+    def _call(self, system: str, user: str, effort: str = "low", timeout: float = 30.0,
+              field: str = "") -> str | None:
+        """Return Claude's text, or None when the call could not produce a usable answer.
+
+        With `field`, the reply is constrained to {"<field>": "..."} and that value is returned:
+        used for text that gets pasted, so no preamble or commentary can end up in the document.
+        """
         self.last_error = None
+        output_config: dict = {"effort": effort}
+        if field:
+            output_config["format"] = {"type": "json_schema", "schema": {
+                "type": "object", "properties": {field: {"type": "string"}},
+                "required": [field], "additionalProperties": False}}
         try:
             response = self._get_client().with_options(timeout=timeout).messages.create(
                 model=self._cfg.claude_model,
                 max_tokens=16000,
-                output_config={"effort": effort},
+                output_config=output_config,
                 system=system,
                 messages=[{"role": "user", "content": user}],
             )
@@ -134,6 +145,11 @@ class Brain:
                 self.last_error = f"Claude stopped early ({response.stop_reason})"
             else:
                 text = "".join(b.text for b in response.content if b.type == "text").strip()
+                if field and text:
+                    try:
+                        text = str(json.loads(text)[field]).strip()
+                    except (ValueError, KeyError, TypeError):
+                        text = ""
                 if text:
                     return text
                 self.last_error = "Claude returned no text"
@@ -158,7 +174,7 @@ class Brain:
         if snippet_list:
             parts.append(f"<snippets>\n{snippets.prompt_lines(snippet_list)}\n</snippets>")
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
-        result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts))
+        result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts), field="cleaned_text")
         if result is None:
             return snippets.replace_triggers(transcript, snippet_list)
         return snippets.expand_tokens(result, snippet_list)
@@ -177,7 +193,7 @@ class Brain:
             parts.append(f"<instruction>\n{request}\n</instruction>")
         else:
             parts.append(f"<request>\n{request}\n</request>")
-        result = self._call(system, "\n\n".join(parts))
+        result = self._call(system, "\n\n".join(parts), field="replacement_text" if selection else "text_to_insert")
         if result is not None and selection:
             # Claude's text is stripped; keep the selection's surrounding whitespace (a selected
             # line usually ends with its line break).
