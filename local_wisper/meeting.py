@@ -87,6 +87,49 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
             "notes": "\n".join(body).strip(), "entries": entries, "path": str(path)}
 
 
+_NAME_BAD = re.compile(r"[:*\[\]\r\n\t#_`<>]")
+
+
+def check_speaker_name(name: object) -> str | None:
+    """Error message for a speaker name that cannot be stored in the transcript format, else None."""
+    if not isinstance(name, str) or not name.strip():
+        return "Type a name."
+    if len(name.strip()) > 40:
+        return "Use at most 40 characters."
+    if _NAME_BAD.search(name):
+        return "Use letters, digits, spaces and simple punctuation only."
+    return None
+
+
+def _word(name: str) -> re.Pattern:
+    return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+
+
+def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | None:
+    """Rename a speaker in a saved meeting file (transcript and notes). Returns an error or None."""
+    meeting = load_meeting(cfg, meeting_id)
+    if meeting is None:
+        return "Meeting not found."
+    new = new.strip()
+    if not any(entry["who"] == old for entry in meeting["entries"]):
+        return f"No speaker called {old!r} in this meeting."
+    path = Path(meeting["path"])
+    text = path.read_text(encoding="utf-8")
+    head, sep, transcript = text.partition("## Transcript")
+    lines = []
+    for line in transcript.splitlines():
+        match = _LINE.match(line.strip())
+        if match and match[2] == old:
+            line = f"**[{match[1]}] {new}:** {match[3]}"
+        lines.append(line)
+    if old not in ("Me", "Others"):  # generic words: only the transcript labels are renamed
+        head = _word(old).sub(lambda _m: new, head)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
+    tmp.replace(path)
+    return None
+
+
 def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
     """A meeting (as load_meeting returns it) as text for Claude: notes, then the transcript.
     Past max_chars the end of the transcript is left out."""
@@ -113,6 +156,9 @@ class MeetingRecorder:
         self._finisher: threading.Thread | None = None
         self._others_loud_at = 0.0  # monotonic time system audio was last heard
         self.entries: list[tuple[float, str, str]] = []  # (epoch seconds, who, text); append-only
+        # Names the user gave to labels ("Speaker 1" -> "Dana"). Entries keep the raw label, so
+        # later chunks from the same voice get the name too.
+        self.aliases: dict[str, str] = {}
         self.notes = ""  # rolling summary while recording, final notes afterwards
         self.status = "recording"  # recording | writing
         self.started = datetime.now()
@@ -128,7 +174,7 @@ class MeetingRecorder:
     def snapshot(self) -> dict:
         """The meeting so far, shaped like load_meeting()'s result."""
         title, notes = _split_title(self.notes)
-        entries = [{"clock": f"{datetime.fromtimestamp(when):%H:%M:%S}", "who": who, "text": text}
+        entries = [{"clock": f"{datetime.fromtimestamp(when):%H:%M:%S}", "who": self.display(who), "text": text}
                    for when, who, text in sorted(self.entries)]
         return {"id": self.id, "title": title or "Meeting in progress", "when": self.started.timestamp(),
                 "notes": notes, "entries": entries, "path": str(self.path)}
@@ -198,9 +244,22 @@ class MeetingRecorder:
 
     # --- transcription and notes ---
 
-    @staticmethod
-    def _line(when: float, label: str, text: str) -> str:
-        return f"**[{datetime.fromtimestamp(when):%H:%M:%S}] {label}:** {text}"
+    def display(self, label: str) -> str:
+        return self.aliases.get(label, label)
+
+    def rename(self, old: str, new: str) -> str | None:
+        """Rename the speaker shown as `old`. Returns an error message or None."""
+        if self.status != "recording":
+            return "The notes are being written. Rename the speaker once they are saved."
+        raw = {who for _when, who, _text in self.entries if self.display(who) == old}
+        if not raw:
+            return f"No speaker called {old!r} in this meeting."
+        for label in raw:
+            self.aliases[label] = new.strip()
+        return None
+
+    def _line(self, when: float, label: str, text: str) -> str:
+        return f"**[{datetime.fromtimestamp(when):%H:%M:%S}] {self.display(label)}:** {text}"
 
     def _transcript(self) -> str:
         return "\n\n".join(self._line(*entry) for entry in sorted(self.entries))
@@ -253,11 +312,20 @@ class MeetingRecorder:
             log.exception("Merging similar speakers failed")
             renames = {}
         order: dict[str, str] = {}
-        for i, (when, who, text) in enumerate(sorted(self.entries)):
-            who = renames.get(who, who)
+        final: dict[str, str] = {}  # raw label -> label after merging and renumbering
+        self.entries.sort()
+        for i, (when, raw, text) in enumerate(self.entries):
+            who = renames.get(raw, raw)
             if who.startswith("Speaker "):
                 who = order.setdefault(who, f"Speaker {len(order) + 1}")
+            final[raw] = who
             self.entries[i] = (when, who, text)
+        # Carry the user's names over; a merged voice keeps the name of the speaker it merged into.
+        aliases: dict[str, str] = {}
+        for raw in sorted(final, key=lambda r: renames.get(r, r) != r):
+            if raw in self.aliases:
+                aliases.setdefault(final[raw], self.aliases[raw])
+        self.aliases = aliases
 
     def _summarise_live(self) -> None:
         """Refresh the rolling summary whenever enough new speech has arrived."""

@@ -66,7 +66,12 @@
 
   .line { display: grid; grid-template-columns: 62px 1fr; gap: 10px; padding: 7px 0; }
   .line time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 3px; }
-  .line .who { font-weight: 600; font-size: 13px; color: var(--muted); }
+  .line .who { font: inherit; font-weight: 600; font-size: 13px; color: var(--muted); background: none; border: 0;
+    padding: 0 4px; margin: 0 -4px; border-radius: 4px; cursor: text; }
+  .line .who:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+  .line .rename { font: inherit; font-weight: 600; font-size: 13px; width: 16ch; padding: 1px 6px; border-radius: 5px;
+    border: 1px solid var(--accent); background: transparent; color: inherit; outline: none; }
+  .line .rename.bad { border-color: #d33; }
   .line.me .who { color: var(--accent); }
   .line p { margin: 0; }
   .line.new { animation: rise .35s ease-out; }
@@ -246,10 +251,41 @@ function markdown(md) {
 }
 const titleOf = (md) => { const m = (md || "").match(/^#\s+(.+)$/m); return m ? m[1].trim() : ""; };
 
-function lineHtml(e, fresh) {
+function lineHtml(e, fresh, aliases = {}) {
   const me = e.who === "Me";
+  const name = aliases[e.who] || e.who;
   return `<div class="line${me ? " me" : ""}${fresh ? " new" : ""}" dir="auto"><time>${e.clock || clock(e.when)}</time>
-    <div><div class="who">${esc(e.who)}</div><p dir="auto">${esc(e.text)}</p></div></div>`;
+    <div><button type="button" class="who" data-who="${esc(name)}" title="Click to rename" dir="auto">${esc(name)}</button><p dir="auto">${esc(e.text)}</p></div></div>`;
+}
+
+// Click a speaker name to rename it everywhere in the meeting (transcript and notes).
+function startRename(ev, id) {
+  const btn = ev.target.closest("button.who");
+  if (!btn || btn.parentElement.querySelector(".rename")) return;
+  const old = btn.dataset.who;
+  const input = document.createElement("input");
+  input.className = "rename"; input.value = old; input.maxLength = 40; input.dir = "auto";
+  input.setAttribute("aria-label", `Rename ${old}`);
+  btn.replaceWith(input);
+  input.focus(); input.select();
+  let busy = false;
+  const cancel = () => { if (!busy && input.isConnected) input.replaceWith(btn); };
+  input.onblur = cancel;
+  input.onkeydown = async (k) => {
+    if (k.key === "Escape") return cancel();
+    if (k.key !== "Enter") return;
+    const name = input.value.trim();
+    if (!name || name === old) return cancel();
+    busy = true; input.disabled = true;
+    const r = await send("/api/meeting/rename", { id, from: old, to: name }).catch(() => ({ status: 0, data: { error: "Could not reach Local Wisper." } }));
+    busy = false; input.disabled = false;
+    if (r.status !== 200) { input.classList.add("bad"); input.title = r.data.error || "Could not rename."; input.focus(); return; }
+    if (state.live && state.live.id === id) {
+      const aliases = state.live.aliases = state.live.aliases || {};
+      for (const e of liveEntries) if ((aliases[e.who] || e.who) === old) aliases[e.who] = r.data.name;
+      renderLive([]);
+    } else { shown = null; renderMeeting(id); }
+  };
 }
 
 function renderNav() {
@@ -284,6 +320,7 @@ function meetingShell(title, sub, actions, id) {
           <button class="ghost">Ask</button></form></section>
     </div>`;
   $("#thread").dataset.id = id;
+  $("#transcript").onclick = (ev) => startRename(ev, id);
   renderThread(id);
   $("#askForm").onsubmit = (ev) => {
     ev.preventDefault();
@@ -367,19 +404,28 @@ async function askAll(q) {
 
 function renderLive(fresh) {
   const live = state.live;
+  const aliases = live.aliases || {};
+  const aliasKey = JSON.stringify(aliases);
+  const all = () => liveEntries.map((e) => lineHtml(e, false, aliases)).join("");
   if (shown !== "live") {
     shown = "live";
     meetingShell("Live meeting", "", "", live.id);
-    $("#transcript").innerHTML = liveEntries.map((e) => lineHtml(e, false)).join("");
+    $("#transcript").innerHTML = all();
+    $("#transcript").dataset.aliases = aliasKey;
     $("#transcript").scrollTop = 1e9;
+  } else if ($("#transcript").dataset.aliases !== aliasKey) {   // a speaker was renamed
+    const box = $("#transcript"), top = box.scrollTop;
+    box.innerHTML = all();
+    box.dataset.aliases = aliasKey;
+    box.scrollTop = top;
   } else if (fresh.length) {
     const box = $("#transcript");
     const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 80;   // follow only if at the bottom
-    box.insertAdjacentHTML("beforeend", fresh.map((e) => lineHtml(e, true)).join(""));
+    box.insertAdjacentHTML("beforeend", fresh.map((e) => lineHtml(e, true, aliases)).join(""));
     if (pinned) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
   }
   if (!liveEntries.length) $("#transcript").innerHTML = `<div class="empty">Listening… words appear here a few seconds after they are spoken.</div>`;
-  else if ($("#transcript .empty")) $("#transcript").innerHTML = liveEntries.map((e) => lineHtml(e, false)).join("");
+  else if ($("#transcript .empty")) $("#transcript").innerHTML = all();
   $("#title").textContent = titleOf(live.notes) || "Live meeting";
   $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.started)}`;
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";

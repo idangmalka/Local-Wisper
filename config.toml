@@ -4,10 +4,10 @@
 [hotkey]
 # Hold these keys to record; release to transcribe and paste at the cursor.
 # Key names: ctrl, lctrl, rctrl, win, alt, lalt, ralt, shift, capslock, f1..f24
-dictate = "ctrl+win"
+dictate = "ctrl+alt"
 # Hold this key as well to talk to Claude instead of dictating:
 # what you say is treated as an instruction and Claude's answer is pasted.
-ask_modifier = "alt"
+ask_modifier = "win"
 
 [speech]
 server = "http://localhost:13305/v1"

@@ -24,7 +24,7 @@ from . import dictionary, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
-from .meeting import list_meetings, load_meeting
+from .meeting import check_speaker_name, list_meetings, load_meeting, rename_speaker
 from .meeting_qa import ask_all, ask_one
 
 if TYPE_CHECKING:
@@ -128,6 +128,7 @@ class Hub:
                 "total": since + len(entries),
                 "entries": [{"when": when, "who": who, "text": text} for when, who, text in entries],
                 "notes": meeting.notes,
+                "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),
                 "claude": self._app.cfg.claude_enabled, "lastFinished": self._app.last_meeting_id}
@@ -215,6 +216,25 @@ class Hub:
             except OSError as exc:
                 return 500, {"error": f"Could not save the dictionary: {exc}"}
         return None
+
+    def _rename(self, body) -> tuple[dict, int]:
+        """POST /api/meeting/rename {id, from, to}: rename a speaker in a live or saved meeting."""
+        if not isinstance(body, dict) or not isinstance(body.get("from"), str):
+            return {"error": "Expected {id, from, to}."}, 400
+        meeting_id, old, new = str(body.get("id", "")), body["from"], body.get("to")
+        problem = check_speaker_name(new)
+        if problem:
+            return {"error": problem}, 400
+        live = self._app.meeting
+        if live is not None and live.id == meeting_id:
+            error = live.rename(old, new)
+        else:
+            try:
+                error = rename_speaker(self._app.cfg, meeting_id, old, new)
+            except OSError as exc:
+                log.exception("Could not rename a speaker")
+                error = f"Could not save the meeting file: {exc}"
+        return ({"error": error}, 400) if error else ({"ok": True, "name": new.strip()}, 200)
 
     # --- questions about meetings ---
 
@@ -309,6 +329,8 @@ class Hub:
                 handled = hub._settings_api("POST", url.path, body)
                 if handled:
                     return self._json(handled[1], handled[0])
+                if url.path == "/api/meeting/rename":
+                    return self._json(*hub._rename(body))
                 if url.path == "/api/meeting/start":
                     return self._json({"ok": hub._app.start_meeting()})
                 if url.path == "/api/meeting/stop":

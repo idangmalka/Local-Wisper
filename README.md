@@ -70,6 +70,9 @@ to open it. Meetings are saved as Markdown in `Documents\Meeting Notes`.
   voice model (NeMo TitaNet, 40 MB, downloaded once into `%LOCALAPPDATA%\LocalWisper\models`,
   runs on the CPU). Labels are a best guess: two similar voices can share a label. Turn off
   with `speakers = false` under `[meeting]`.
+- Click any speaker name in the transcript to rename it ("Speaker 1" → "Dana"), live or after
+  the meeting. The whole meeting follows, including later lines from that voice and the saved
+  notes. Giving two speakers the same name merges them.
 - Tell the other participants you are recording.
 - The window is served only to this computer (`127.0.0.1`) and needs a per-run token.
 
