@@ -144,7 +144,8 @@ class Overlay:
         """mode: "always" (small idle pill), "active" (only while in use) or "off".
 
         on_action is called (on its own thread) when a pill button is clicked, with one of
-        "dictate", "stop", "cancel", "meeting", "open_meeting", "stop_meeting".
+        "dictate", "stop", "cancel", "meeting", "open_meeting", "stop_meeting", and for a
+        detected call "take_notes" or "dismiss_offer".
         """
         self._mode = mode
         self._get_level = get_level
@@ -164,6 +165,8 @@ class Overlay:
         self._error_until = 0.0
         self._meeting_started: float | None = None
         self._meeting_writing = False
+        self._offer = ""  # "Zoom call · Take notes?" while a detected call is being offered
+        self._offer_until = 0.0
 
         # Animated values (logical pixels / 0..1), eased toward their targets every frame
         self._pill_w, self._pill_h = 46.0, 9.0
@@ -214,7 +217,21 @@ class Overlay:
     def set_meeting(self, started: float | None, writing: bool = False) -> None:
         def apply() -> None:
             self._meeting_started, self._meeting_writing = started, writing
+            if started is not None:
+                self._offer = ""
         self._q.put(apply)
+
+    def offer(self, app: str, seconds: float = 20.0) -> None:
+        """Offer to take notes for a call that was just detected; it hides itself after a while."""
+        def apply() -> None:
+            if self._state == "idle" and not self._offer:
+                self._place()
+                user32.SetWindowPos(self._hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+            self._offer, self._offer_until = f"{app} call · Take notes?", time.monotonic() + seconds
+        self._q.put(apply)
+
+    def clear_offer(self) -> None:
+        self._q.put(lambda: setattr(self, "_offer", ""))
 
     def quit(self) -> None:
         self._q.put(lambda: setattr(self, "_quit", True))
@@ -288,6 +305,8 @@ class Overlay:
         if self._meeting_started is not None:
             elapsed = int(now - self._meeting_started)
             return ("meeting_menu" if hover else "meeting"), f"{elapsed // 60:02d}:{elapsed % 60:02d}"
+        if self._offer:
+            return "offer", self._offer
         return ("menu" if hover else "idle"), ""
 
     # --- layout ---
@@ -306,6 +325,9 @@ class Overlay:
         if view == "meeting_menu":
             return [("clock", label), ("button", "open_meeting", "", "Open"),
                     ("button", "stop_meeting", "stop", "Stop")]
+        if view == "offer":
+            return [("text", label, _TEXT), ("button", "take_notes", "rec", "Take notes"),
+                    ("button", "dismiss_offer", "x", "")]
         if view == "working":
             return [("dots",), ("text", label, _TEXT)]
         if view == "error":
@@ -407,6 +429,8 @@ class Overlay:
         dt, self._last_frame = min(0.1, now - self._last_frame), now
         if self._state == "error" and now > self._error_until:
             self._set("idle", "dictate")
+        if self._offer and now > self._offer_until and not self._hovering():
+            self._offer = ""
 
         view, label = self._view = self._status(now)
         visible = self._mode != "off" and (view != "idle" or self._mode == "always")

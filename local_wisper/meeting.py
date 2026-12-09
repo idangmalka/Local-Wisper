@@ -87,6 +87,21 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
             "notes": "\n".join(body).strip(), "entries": entries, "path": str(path)}
 
 
+def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
+    """A meeting (as load_meeting returns it) as text for Claude: notes, then the transcript.
+    Past max_chars the end of the transcript is left out."""
+    notes = f"<notes>\n{meeting['notes'] or '(no notes were written)'}\n</notes>\n"
+    lines, size = [], len(notes)
+    for entry in meeting["entries"]:
+        line = f"[{entry['clock']}] {entry['who']}: {entry['text']}"
+        size += len(line) + 1
+        if max_chars is not None and size > max_chars - 200:
+            lines.append("[the rest of the transcript was left out: too long]")
+            break
+        lines.append(line)
+    return notes + "<transcript>\n" + ("\n".join(lines) or "(empty)") + "\n</transcript>"
+
+
 class MeetingRecorder:
     def __init__(self, cfg: Config, stt: Transcriber, brain: Brain,
                  on_done: Callable[[Path | None, str], None]) -> None:
@@ -109,6 +124,14 @@ class MeetingRecorder:
     @property
     def id(self) -> str:
         return self.path.name
+
+    def snapshot(self) -> dict:
+        """The meeting so far, shaped like load_meeting()'s result."""
+        title, notes = _split_title(self.notes)
+        entries = [{"clock": f"{datetime.fromtimestamp(when):%H:%M:%S}", "who": who, "text": text}
+                   for when, who, text in sorted(self.entries)]
+        return {"id": self.id, "title": title or "Meeting in progress", "when": self.started.timestamp(),
+                "notes": notes, "entries": entries, "path": str(self.path)}
 
     def start(self) -> None:
         import soundcard as sc  # imported here: it initialises COM for the importing thread

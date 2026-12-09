@@ -92,12 +92,32 @@
   .card button:hover { color: var(--text); }
   .welcome { margin: auto; text-align: center; color: var(--muted); max-width: 380px; padding: 30px; }
   .welcome h1 { color: var(--text); font-size: 22px; margin: 0 0 8px; }
+
+  /* Questions about meetings */
+  .askbar { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
+  .askbar input, .askall input { flex: 1; min-width: 0; width: 100%; font: inherit; font-size: 14px; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; outline: none; }
+  .askbar input:focus, .askall input:focus { border-color: var(--accent); }
+  .askall { display: flex; }
+  #thread:not(:empty) { border-top: 1px solid var(--line); margin-top: 16px; }
+  .qa { padding: 14px 0 4px; }
+  .qa .q { font-weight: 600; display: flex; gap: 8px; }
+  .qa .q::before { content: "Q"; flex: none; width: 20px; height: 20px; margin-top: 2px; border-radius: 6px; font-size: 11.5px;
+                   display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+  .qa .a { margin: 6px 0 0 28px; }
+  .qa .a.wait { color: var(--muted); }
+  .qa .a.wait::after { content: "…"; animation: pulse 1.2s ease-in-out infinite; }
+  .qa .a.err { color: var(--red); }
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0 28px; }
+  .sources button { background: var(--accent-soft); color: var(--accent); border-radius: 7px; padding: 2px 9px; font-size: 13px; }
+  .sources button:hover { filter: brightness(1.05); text-decoration: underline; }
 </style>
 </head>
 <body>
 <aside>
   <div class="brand"><i></i>Local Wisper</div>
   <button class="primary" id="toggle">Start meeting</button>
+  <form class="askall" id="askAllForm"><input id="askAllInput" placeholder="Ask across all meetings…" autocomplete="off" maxlength="2000"></form>
   <nav id="nav"></nav>
   <div class="foot"><button class="item" id="historyBtn"><b>Dictation history</b><small>Everything pasted by the hotkey</small></button></div>
 </aside>
@@ -169,19 +189,102 @@ function renderNav() {
   toggle.disabled = !!state.live && state.live.status === "writing";
 }
 
-function meetingShell(title, sub, actions) {
+function meetingShell(title, sub, actions, id) {
   $("#main").innerHTML = `<header><div class="grow"><h1 id="title" dir="auto">${esc(title)}</h1><p id="sub">${sub}</p></div>${actions}</header>
     <div class="cols">
       <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
-      <section><h2>Notes <span id="notesState"></span></h2><div class="scroll notes" id="notes" dir="auto"></div></section>
+      <section><h2>Notes <span id="notesState"></span></h2>
+        <div class="scroll" id="notesBox"><div class="notes" id="notes" dir="auto"></div><div id="thread"></div></div>
+        <form class="askbar" id="askForm"><input id="askInput" placeholder="Ask about this meeting…" autocomplete="off" maxlength="2000">
+          <button class="ghost">Ask</button></form></section>
     </div>`;
+  $("#thread").dataset.id = id;
+  renderThread(id);
+  $("#askForm").onsubmit = (ev) => {
+    ev.preventDefault();
+    const q = $("#askInput").value.trim();
+    if (q) { $("#askInput").value = ""; askMeeting(id, q); }
+  };
+}
+
+// --- questions about meetings ---
+
+const post = (path, data) => fetch(path, { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" },
+  body: JSON.stringify(data) }).then((r) => r.json());
+const threads = {};   // meeting id -> [{ q, a, error, pending }], newest last
+const allThread = []; // questions across all meetings: [{ q, a, error, pending, sources }]
+
+function qaHtml(t, waiting) {
+  const answer = t.pending ? `<div class="a wait">${esc(waiting)}</div>`
+    : t.error ? `<div class="a err">${esc(t.error)}</div>`
+    : `<div class="a notes" dir="auto">${markdown(t.a)}</div>`;
+  const sources = t.sources && t.sources.length
+    ? `<div class="sources">${t.sources.map((s) => `<button type="button" data-id="${esc(s.id)}">${esc(s.title)} · ${esc(day(s.when))}</button>`).join("")}</div>` : "";
+  return `<div class="qa"><div class="q" dir="auto">${esc(t.q)}</div>${answer}${sources}</div>`;
+}
+
+function renderThread(id) {
+  const box = $("#thread");
+  if (!box || box.dataset.id !== id) return;
+  box.innerHTML = (threads[id] || []).map((t) => qaHtml(t, "Reading the meeting")).join("");
+  $("#notesBox").scrollTo({ top: $("#notesBox").scrollHeight, behavior: "smooth" });
+}
+
+async function ask(turn, path, data) {
+  try {
+    const r = await post(path, data);
+    if (r.answer) { turn.a = r.answer; turn.sources = r.sources; } else turn.error = r.error || "No answer came back.";
+  } catch (e) { turn.error = "Could not reach Local Wisper."; }
+  turn.pending = false;
+}
+
+async function askMeeting(id, q) {
+  const list = threads[id] = threads[id] || [];
+  const thread = list.filter((t) => t.a).map((t) => ({ q: t.q, a: t.a }));
+  const turn = { q, pending: true };
+  list.push(turn);
+  renderThread(id);
+  await ask(turn, "/api/ask/meeting", { id, question: q, thread });
+  renderThread(id);
+}
+
+function renderAsk() {
+  shown = "ask";
+  if (!$("#allThread")) {
+    $("#main").innerHTML = `<header><div class="grow"><h1>Ask your meetings</h1><p>Answers come only from your saved meeting notes and transcripts.</p></div></header>
+      <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="allBox"><div id="allThread"></div></div>
+        <form class="askbar" id="askMore"><input id="askMoreInput" placeholder="Ask another question…" autocomplete="off" maxlength="2000">
+          <button class="ghost">Ask</button></form></section></div>`;
+    $("#askMore").onsubmit = (ev) => {
+      ev.preventDefault();
+      const q = $("#askMoreInput").value.trim();
+      if (q) { $("#askMoreInput").value = ""; askAll(q); }
+    };
+    $("#allBox").onclick = (ev) => {
+      const b = ev.target.closest(".sources button");
+      if (b) { selected = b.dataset.id; renderNav(); renderMain([]); }
+    };
+  }
+  $("#allThread").innerHTML = allThread.map((t) => qaHtml(t, "Reading your meetings")).join("")
+    || `<div class="empty">Ask anything about your past meetings, like “What did we decide about the launch date?”</div>`;
+  $("#allBox").scrollTo({ top: $("#allBox").scrollHeight, behavior: "smooth" });
+}
+
+async function askAll(q) {
+  const turn = { q, pending: true };
+  allThread.push(turn);
+  selected = "ask";
+  renderNav();
+  renderAsk();
+  await ask(turn, "/api/ask/all", { question: q });
+  if (shown === "ask") renderAsk();
 }
 
 function renderLive(fresh) {
   const live = state.live;
   if (shown !== "live") {
     shown = "live";
-    meetingShell("Live meeting", "", "");
+    meetingShell("Live meeting", "", "", live.id);
     $("#transcript").innerHTML = liveEntries.map((e) => lineHtml(e, false)).join("");
     $("#transcript").scrollTop = 1e9;
   } else if (fresh.length) {
@@ -206,7 +309,7 @@ async function renderMeeting(id) {
   const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`);
   if (shown !== id) return;
   if (m.error) { selected = null; shown = null; return renderMain([]); }
-  meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`);
+  meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
   $("#transcript").innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
   $("#count").textContent = `${m.entries.length} segments`;
   $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
@@ -231,6 +334,7 @@ function renderMain(fresh) {
   if (!selected && state.live) selected = "live";
   if (!selected && state.meetings.length) selected = state.meetings[0].id;
   if (selected === "live") return renderLive(fresh);
+  if (selected === "ask") { if (shown !== "ask") renderAsk(); return; }
   if (selected === "history") { if (shown !== "history") renderHistory(); return; }
   if (selected) { if (shown !== selected) renderMeeting(selected); return; }
   if (shown !== "welcome") {
@@ -245,7 +349,7 @@ async function poll() {
     const next = await api(`/api/state?since=${since}`);
     let fresh = [];
     if (next.live) {
-      if (next.live.id !== liveId) { liveId = next.live.id; liveEntries = []; if (selected !== "history") selected = "live"; shown = null; }
+      if (next.live.id !== liveId) { liveId = next.live.id; liveEntries = []; if (selected !== "history" && selected !== "ask") selected = "live"; shown = null; }
       fresh = next.live.entries;
       liveEntries.push(...fresh);
     } else if (liveId) { liveId = null; liveEntries = []; }
@@ -258,6 +362,11 @@ async function poll() {
 
 $("#nav").onclick = (ev) => { const b = ev.target.closest(".item"); if (b) { selected = b.dataset.id; renderNav(); renderMain([]); } };
 $("#historyBtn").onclick = () => { selected = "history"; renderNav(); renderMain([]); };
+$("#askAllForm").onsubmit = (ev) => {
+  ev.preventDefault();
+  const q = $("#askAllInput").value.trim();
+  if (q) { $("#askAllInput").value = ""; askAll(q); }
+};
 $("#toggle").onclick = async () => {
   $("#toggle").disabled = true;
   await api(state.live ? "/api/meeting/stop" : "/api/meeting/start", "POST");

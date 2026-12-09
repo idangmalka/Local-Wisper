@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .config import HISTORY_FILE
 from .meeting import list_meetings, load_meeting
+from .meeting_qa import ask_all, ask_one
 
 if TYPE_CHECKING:
     from .app import App
@@ -95,6 +96,23 @@ class Hub:
                 continue
         return items[::-1]
 
+    def _ask(self, path: str, body: dict) -> tuple[dict, int]:
+        """POST /api/ask/meeting {id, question, thread: [{q, a}]} or /api/ask/all {question}.
+        Blocks until Claude answers; the server is threaded, so polling carries on meanwhile."""
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return {"error": "Type a question first"}, 400
+        cfg = self._app.cfg
+        if path == "/api/ask/all":
+            result = ask_all(cfg, question)
+        else:
+            meeting_id, live = str(body.get("id", "")), self._app.meeting
+            meeting = live.snapshot() if live is not None and live.id == meeting_id else load_meeting(cfg, meeting_id)
+            if meeting is None:
+                return {"error": "Meeting not found"}, 404
+            result = ask_one(cfg, meeting, question, body.get("thread"))
+        return result, 200 if "answer" in result else 502
+
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
         hub = self
 
@@ -153,6 +171,18 @@ class Hub:
                     if meeting:
                         os.startfile(meeting["path"])
                     return self._json({"ok": bool(meeting)})
+                if url.path in ("/api/ask/meeting", "/api/ask/all"):
+                    return self._json(*hub._ask(url.path, self._ask_body()))
                 self._json({"error": "not found"}, 404)
+
+            def _ask_body(self) -> dict:
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not 0 < length <= 400_000:
+                        return {}
+                    body = json.loads(self.rfile.read(length))
+                except ValueError:
+                    return {}
+                return body if isinstance(body, dict) else {}
 
         return Handler

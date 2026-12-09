@@ -43,3 +43,7 @@ folder = ""
 # transcribed twice. Set to false if you wear headphones: then you are also captured when
 # you talk over someone.
 mute_mic_while_others_speak = true
+# When Zoom, Teams, Webex, Slack, Discord or a browser call starts using the microphone,
+# offer to take notes on the pill. A recording started from that offer stops by itself
+# about 30 seconds after the call stops using the microphone.
+auto_detect = true

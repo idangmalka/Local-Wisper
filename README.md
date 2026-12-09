@@ -29,6 +29,19 @@ and appear in the window a few seconds after they are spoken. A summary appears 
 first minute and is rewritten as the meeting goes on. When you stop, Claude writes the final
 notes (title, summary, key points, decisions, action items).
 
+**Calls are noticed for you.** When Zoom, Teams, Webex, Slack, Discord or a browser call
+(Google Meet and the like) starts using the microphone, the pill offers "Zoom call · Take
+notes?" for 20 seconds. Click **Take notes** to start recording; that recording stops by itself
+about 30 seconds after the call app stops using the microphone, and the notes are written as
+usual. Turn this off with `auto_detect = false` under `[meeting]` in `config.toml`; the list of
+apps is at the top of `local_wisper/detect.py`.
+
+**Ask about your meetings.** Under the notes of any meeting, live or past, type a question
+("what did we decide about the launch date?") to get an answer from that meeting's notes and
+transcript. The box at the top of the sidebar asks across all saved meetings at once (newest
+first, up to about 300,000 characters) and links the meetings the answer came from. Answers say
+so when the transcripts do not contain the answer.
+
 The window also lists past meetings and your dictation history. Double-click the tray icon
 to open it. Meetings are saved as Markdown in `Documents\Meeting Notes`.
 
