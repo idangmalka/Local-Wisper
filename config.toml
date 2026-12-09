@@ -14,6 +14,7 @@ model = "Whisper-Large-v3-Turbo"
 # "auto" detects the language of each recording. Set "en", "he", ... to force one.
 language = "auto"
 # Names and jargon Whisper should spell correctly, as one comma-separated line.
+# The words in your personal dictionary are added to these automatically.
 vocabulary = ""
 
 [claude]
@@ -23,6 +24,12 @@ model = "claude-haiku-5-5"
 # In ask mode, also send the current clipboard text to Claude as context
 # ("reply to this", "summarize this"). Off by default: the clipboard can hold secrets.
 ask_uses_clipboard = false
+# In ask mode, if text is selected, Claude edits it by your instruction ("make this more
+# formal", "translate to English") and the result replaces the selection.
+use_selection = true
+# Tell Claude which app you are typing in (only its name, e.g. "Slack", never the window
+# title) so the style fits: casual in chat, full sentences in email, verbatim in code.
+app_aware = true
 
 [app]
 sounds = true

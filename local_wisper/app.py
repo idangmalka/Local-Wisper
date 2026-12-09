@@ -18,7 +18,7 @@ import pyperclip
 import pystray
 from PIL import Image, ImageDraw
 
-from . import keys
+from . import context, dictionary, keys
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 MIN_SECONDS = 0.35
 MAX_CLIPBOARD_CHARS = 50_000
+MAX_SELECTION_CHARS = 20_000
 PREVIEW_SECONDS = 28  # the live preview re-transcribes at most this much of the tail
 _COLORS = {"idle": "#8a8f98", "recording": "#e5484d", "working": "#f5a524", "error": "#7d1d20"}
 
@@ -54,7 +55,8 @@ class App:
         self.meeting_brain = Brain(cfg)  # separate instance: meeting summaries run alongside dictation
         self.overlay = Overlay(cfg.overlay, lambda: self.recorder.level, self._on_action)
         self.hub = Hub(self)
-        self.jobs: queue.Queue[tuple[np.ndarray, bool]] = queue.Queue()
+        self.jobs: queue.Queue[tuple[np.ndarray, bool, context.ForegroundApp | None]] = queue.Queue()
+        self._target: context.ForegroundApp | None = None  # the app in front when recording started
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
         self.last_text = ""
@@ -122,6 +124,11 @@ class App:
         self._next_id += 1
         self._recording_id = self._next_id
         self._manual = manual
+        try:
+            self._target = context.foreground_app()
+        except Exception:
+            log.warning("Could not identify the app in front", exc_info=True)
+            self._target = None
         self._tray_state("recording")
         self.overlay.recording(manual=manual)
         self._beep(880)
@@ -139,7 +146,7 @@ class App:
         self._beep(660)
         self._tray_state("working")
         self.overlay.working("Asking Claude" if ask else "Transcribing")
-        self.jobs.put((samples, ask))
+        self.jobs.put((samples, ask, self._target))
 
     def _on_start(self) -> None:
         with self._lock:
@@ -195,10 +202,10 @@ class App:
         except SpeechError as exc:
             self._fail(str(exc))
         while True:
-            samples, ask = self.jobs.get()
+            samples, ask, target = self.jobs.get()
             failed = False
             try:
-                failed = not self._process(samples, ask)
+                failed = not self._process(samples, ask, target)
             except Exception as exc:
                 log.exception("Pipeline failed")
                 self._fail(f"Something went wrong: {exc}")
@@ -209,11 +216,29 @@ class App:
                 else:
                     self._idle()
 
-    def _process(self, samples: np.ndarray, ask: bool) -> bool:
+    def _selection(self, target: context.ForegroundApp | None) -> str | None:
+        """Text selected in the app the recording was made for, "" if none; None if it is too long."""
+        if target is None or not self.cfg.use_selection or not self.cfg.claude_enabled:
+            return ""
+        if context.user32.GetForegroundWindow() != target.hwnd:
+            log.info("The window in front changed since recording started; not reading a selection")
+            return ""
+        text = context.selected_text(target, MAX_SELECTION_CHARS)
+        if len(text) > MAX_SELECTION_CHARS:
+            self._fail(f"The selection is too long to edit (more than {MAX_SELECTION_CHARS:,} characters)")
+            return None
+        return text
+
+    def _process(self, samples: np.ndarray, ask: bool, target: context.ForegroundApp | None = None) -> bool:
         """Run one recording through the pipeline. False if an error was shown."""
         if is_silent(samples):
             log.info("Nothing heard; skipped")
             return True
+        # Read the selection now, right after release, before anything else can change it.
+        selection = self._selection(target) if ask else ""
+        if selection is None:
+            return False
+        app_name = target.name if target is not None and self.cfg.app_aware else ""
         started = time.monotonic()
         try:
             self.stt.ensure_server(wait=20.0)
@@ -235,14 +260,17 @@ class App:
                 if len(clipboard) > MAX_CLIPBOARD_CHARS:
                     log.warning("Clipboard is too long to send (%d chars); asking without it", len(clipboard))
                     clipboard = ""
-            result = self.brain.ask(transcript, clipboard)
+            if selection and not self._recording_id:
+                self.overlay.working("Editing selection")
+            result = self.brain.ask(transcript, clipboard, selection, app_name)
             if result is None:
                 self._fail(f"{self.brain.last_error}")
                 return False
         else:
             if self.cfg.claude_enabled and not self._recording_id:
                 self.overlay.working("Polishing")
-            result = self.brain.clean(transcript)
+            entries = dictionary.load()  # read every time, so edits apply without a restart
+            result = self.brain.clean(transcript, app_name, entries["words"], entries["snippets"])
             if self.brain.last_error and not self._warned_brain:
                 self._warned_brain = True
                 self._notify(f"{self.brain.last_error}. Pasting raw transcripts for now.")
@@ -250,8 +278,9 @@ class App:
         done = time.monotonic()
         self.last_text = result
         self._paste(result)
-        log.info("%s: %.1fs audio, whisper %.2fs, claude %.2fs",
-                 "ask" if ask else "dictate", samples.size / SAMPLE_RATE, heard - started, done - heard)
+        mode = "edit" if selection else "ask" if ask else "dictate"
+        log.info("%s in %s: %.1fs audio, whisper %.2fs, claude %.2fs", mode, app_name or "unknown app",
+                 samples.size / SAMPLE_RATE, heard - started, done - heard)
         with HISTORY_FILE.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
                                  "mode": "ask" if ask else "dictate",
@@ -346,6 +375,8 @@ class App:
         self.tray.run_detached()
         self.hub.start()
         threading.Thread(target=self._worker, name="pipeline", daemon=True).start()
+        if self.cfg.use_selection and self.cfg.claude_enabled:
+            context.warm_up()
         self.hotkey.start()
         log.info("Local Wisper running: dictate=%s ask=+%s model=%s",
                  self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model)

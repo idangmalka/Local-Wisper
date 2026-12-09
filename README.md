@@ -6,6 +6,24 @@ Hold a hotkey anywhere in Windows, speak, release: clean text is pasted at the c
 |---|---|
 | `Ctrl+Win` | **Dictate.** Whisper transcribes locally, Claude Haiku removes filler words and fixes punctuation, the text is pasted. |
 | `Ctrl+Win+Alt` | **Ask Claude.** What you say is an instruction ("write a polite decline to this meeting"); Claude's answer is pasted. |
+| `Ctrl+Win+Alt` with text selected | **Edit the selection.** Say "make this more formal", "translate to English" or "fix the grammar"; the result replaces the selection. |
+
+Dictation adapts to the app you are typing in: casual in Slack or Teams, full sentences and
+paragraphs in email, commands and file paths kept verbatim (no trailing period) in code
+editors and terminals. Only the app's name (e.g. "Slack") is sent to Claude, never the window
+title. Turn it off with `app_aware = false` under `[claude]`.
+
+The selection is read through UI Automation, without keystrokes. Where that is not supported
+it is copied with `Ctrl+C` and the clipboard is restored, but never in terminals or code
+editors (where `Ctrl+C` would stop a running program) or when the app cannot be identified.
+Selections over 20,000 characters are refused. Turn it off with `use_selection = false`.
+
+## Personal dictionary
+
+`%LOCALAPPDATA%\LocalWisper\dictionary.json` holds **words** (names and jargon: Whisper is
+primed with them and Claude uses their spelling) and **snippets**: say the trigger phrase
+("my signature") while dictating and the stored text is inserted exactly. Changes apply to
+the next dictation, no restart needed.
 
 A small pill floats at the bottom of the screen. While you hold the hotkey it shows level
 bars and the words as you speak them; the polished text is pasted when you release. Pressing
