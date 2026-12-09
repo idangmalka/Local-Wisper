@@ -1,0 +1,165 @@
+"""Global push-to-talk hotkey (by polling key state, no keyboard hook) and key injection."""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+import time
+from ctypes import wintypes
+from typing import Callable
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
+# Each name maps to the virtual-key codes that count as "that key is down".
+KEY_NAMES: dict[str, tuple[int, ...]] = {
+    "ctrl": (0xA2, 0xA3),
+    "lctrl": (0xA2,),
+    "rctrl": (0xA3,),
+    "win": (0x5B, 0x5C),
+    "alt": (0xA4, 0xA5),
+    "lalt": (0xA4,),
+    "ralt": (0xA5,),
+    "shift": (0xA0, 0xA1),
+    "capslock": (0x14,),
+    **{f"f{n}": (0x6F + n,) for n in range(1, 25)},
+}
+
+VK_CONTROL, VK_V = 0x11, 0x56
+VK_MASK = 0xE8  # unassigned key: tapping it stops a lone Win release opening Start
+# Never treated as "another key was pressed": mouse buttons, generic and
+# left/right modifier codes, and the mask key.
+_IGNORED = {
+    *range(0x00, 0x08), 0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6), VK_MASK, 0xFF,
+}
+
+
+def parse_combo(combo: str) -> list[tuple[int, ...]]:
+    groups = []
+    for name in combo.lower().replace(" ", "").split("+"):
+        if not name:
+            continue
+        if name not in KEY_NAMES:
+            raise ValueError(f"Unknown key {name!r} in hotkey {combo!r}. Known: {', '.join(KEY_NAMES)}")
+        groups.append(KEY_NAMES[name])
+    return groups
+
+
+def _down(vk: int) -> bool:
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def _group_down(group: tuple[int, ...]) -> bool:
+    return any(_down(vk) for vk in group)
+
+
+# --- key injection -----------------------------------------------------------
+
+_ULONG_PTR = ctypes.c_size_t
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+
+def send_keys(*events: tuple[int, bool]) -> None:
+    """Inject key events; each event is (virtual-key code, is_down)."""
+    inputs = (_INPUT * len(events))()
+    for slot, (vk, is_down) in zip(inputs, events):
+        slot.type = 1  # INPUT_KEYBOARD
+        slot.ki = _KEYBDINPUT(vk, 0, 0 if is_down else 0x0002, 0, 0)
+    user32.SendInput(len(events), inputs, ctypes.sizeof(_INPUT))
+
+
+def send_paste() -> None:
+    send_keys((VK_CONTROL, True), (VK_V, True), (VK_V, False), (VK_CONTROL, False))
+
+
+def wait_for_modifiers_released(timeout: float = 3.0) -> None:
+    """Wait until Ctrl/Alt/Shift/Win are physically up, so Ctrl+V arrives clean."""
+    modifiers = (0x10, 0x11, 0x12, 0x5B, 0x5C)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and any(_down(vk) for vk in modifiers):
+        time.sleep(0.01)
+
+
+# --- push-to-talk ------------------------------------------------------------
+
+
+class PushToTalk:
+    """Calls on_start when the combo goes down and on_stop(ask, cancelled) when it ends.
+
+    `ask` is True if the ask modifier was held at any point during the hold.
+    `cancelled` is True if another key was pressed, meaning the user was typing
+    a different shortcut (Ctrl+Win+D, Ctrl+Win+Left, ...).
+    """
+
+    def __init__(self, combo: str, ask_modifier: str,
+                 on_start: Callable[[], None], on_stop: Callable[[bool, bool], None],
+                 on_ask: Callable[[], None] | None = None) -> None:
+        self._on_ask = on_ask
+        self._combo = parse_combo(combo)
+        self._ask = parse_combo(ask_modifier)
+        if not self._combo:
+            raise ValueError("The dictate hotkey is empty.")
+        self._own = {vk for group in self._combo + self._ask for vk in group}
+        self._uses_win = any(vk in (0x5B, 0x5C) for vk in self._own)
+        self._on_start, self._on_stop = on_start, on_stop
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="hotkey", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _other_key_down(self) -> bool:
+        return any(_down(vk) for vk in range(0x08, 0xFF) if vk not in _IGNORED and vk not in self._own)
+
+    def _run(self) -> None:
+        active = ask = False
+        blocked = False  # combo still held after a cancel: wait for release
+        while not self._stop.wait(0.012):
+            held = all(_group_down(g) for g in self._combo)
+            if not active:
+                if not held:
+                    blocked = False
+                elif not blocked:
+                    if self._other_key_down():
+                        blocked = True
+                        continue
+                    active, ask = True, False
+                    if self._uses_win:
+                        send_keys((VK_MASK, True), (VK_MASK, False))
+                    self._on_start()
+                continue
+            if not ask and self._ask and all(_group_down(g) for g in self._ask):
+                ask = True
+                if self._on_ask:
+                    self._on_ask()
+            if self._other_key_down():
+                active, blocked = False, True
+                self._on_stop(ask, True)
+            elif not held:
+                active = False
+                self._on_stop(ask, False)

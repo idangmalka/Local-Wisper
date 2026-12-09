@@ -1,0 +1,87 @@
+# Local Wisper
+
+Hold a hotkey anywhere in Windows, speak, release: clean text is pasted at the cursor.
+
+| Hold | What happens |
+|---|---|
+| `Ctrl+Win` | **Dictate.** Whisper transcribes locally, Claude Haiku removes filler words and fixes punctuation, the text is pasted. |
+| `Ctrl+Win+Alt` | **Ask Claude.** What you say is an instruction ("write a polite decline to this meeting"); Claude's answer is pasted. |
+
+A small pill floats at the bottom of the screen. While you hold the hotkey it shows level
+bars and the words as you speak them; the polished text is pasted when you release. Pressing
+any other key during the hold cancels, so shortcuts like `Ctrl+Win+D` still work.
+
+## Clicking the pill
+
+Hover the pill and it opens into two buttons:
+
+- **Dictate** records hands-free. Click the red stop button (or press the hotkey) to
+  transcribe and paste; click the cross to discard.
+- **Meeting** starts a meeting recording and opens the Local Wisper window.
+
+Clicking the pill never takes focus away from the app you are typing in.
+
+## Meetings and the Local Wisper window
+
+Start a meeting from the pill, the tray menu or the window's **Start meeting** button. Your
+microphone ("Me") and whatever plays through your speakers ("Others") are transcribed locally
+and appear in the window a few seconds after they are spoken. A summary appears after the
+first minute and is rewritten as the meeting goes on. When you stop, Claude writes the final
+notes (title, summary, key points, decisions, action items).
+
+The window also lists past meetings and your dictation history. Double-click the tray icon
+to open it. Meetings are saved as Markdown in `Documents\Meeting Notes`.
+
+- While the speakers are playing, the microphone is ignored so the other side is not
+  transcribed twice. With headphones, set `mute_mic_while_others_speak = false` in
+  `config.toml` so you are captured even when you talk over someone.
+- Tell the other participants you are recording.
+- The window is served only to this computer (`127.0.0.1`) and needs a per-run token.
+
+## How it fits together
+
+```
+hotkey -> microphone -> Lemonade Server (Whisper-Large-v3-Turbo, local) -> Claude Haiku -> paste
+```
+
+- Audio never leaves the machine. Only the transcribed text goes to the Claude API.
+- If Claude is unreachable, the raw transcript is pasted instead. Set `enabled = false`
+  under `[claude]` in `config.toml` to run fully offline.
+- Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
+  tool on this machine can use the same Whisper model:
+  `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`
+
+## Run
+
+```powershell
+.\scripts\startup.ps1            # start now and at every sign-in
+.\scripts\startup.ps1 -Remove    # stop and remove from startup
+uv run local-wisper              # run in a console instead (logs to the terminal)
+uv run local-wisper check        # verify Lemonade, the model, the mic and the API key
+```
+
+The Claude API key lives in `.env` (`ANTHROPIC_API_KEY=...`). Settings are in `config.toml`.
+Log and history of everything pasted: `%LOCALAPPDATA%\LocalWisper`.
+
+## GPU or NPU
+
+Measured on this machine (Ryzen AI MAX+ 388), Whisper-Large-v3-Turbo per dictation:
+
+| Backend | Time |
+|---|---|
+| Radeon 8060S (Vulkan) | about 0.6 s |
+| NPU | about 3.6 s |
+
+It is set to the GPU. To move Whisper to the NPU (slower, but leaves the GPU free and uses less power):
+
+```powershell
+lemonade config set whispercpp.backend=npu
+lemonade unload
+```
+
+Use `whispercpp.backend=vulkan` to switch back.
+
+## Limits
+
+- It cannot paste into windows running as administrator unless Local Wisper is also started as administrator.
+- The clipboard is used to paste and restored afterwards; a copied image or file is not restored.

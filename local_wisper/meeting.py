@@ -1,0 +1,239 @@
+"""Meeting notes: record the microphone ("Me") and system audio ("Others") separately,
+transcribe in short chunks while the meeting runs, keep a rolling summary, and have
+Claude write the final notes when it ends."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import queue
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from .audio import SAMPLE_RATE
+from .brain import Brain
+from .config import Config
+from .stt import SpeechError, Transcriber
+
+log = logging.getLogger(__name__)
+
+_BLOCK = int(0.3 * SAMPLE_RATE)
+_MIN_CHUNK = 5 * SAMPLE_RATE  # after this, cut at the next pause so text shows up quickly
+_MAX_CHUNK = 22 * SAMPLE_RATE  # Whisper works in 30 s windows
+_QUIET = 0.012  # block peak below this counts as a pause
+_SUMMARY_EVERY = 45.0  # seconds between rolling summaries
+# Whole-chunk outputs Whisper is known to produce from noise rather than speech.
+_PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "okay", "ok", "you", "bye", ""}
+_SUFFIX = " meeting.md"
+_LINE = re.compile(r"^\*\*\[(\d\d:\d\d:\d\d)\] ([^:*]+):\*\* (.*)$")
+
+
+def notes_folder(cfg: Config) -> Path:
+    if cfg.meeting_folder:
+        return Path(cfg.meeting_folder).expanduser()
+    return Path.home() / "Documents" / "Meeting Notes"
+
+
+def _split_title(notes: str) -> tuple[str, str]:
+    """Claude starts the notes with a '# Title' line; separate it from the body."""
+    first, _, rest = notes.strip().partition("\n")
+    if first.startswith("# "):
+        return first[2:].strip(), rest.strip()
+    return "", notes.strip()
+
+
+def list_meetings(cfg: Config) -> list[dict]:
+    """Saved meetings, newest first."""
+    meetings = []
+    folder = notes_folder(cfg)
+    if not folder.is_dir():
+        return meetings
+    for path in sorted(folder.glob(f"*{_SUFFIX}"), reverse=True)[:300]:
+        try:
+            with path.open(encoding="utf-8") as fh:
+                title = fh.readline().lstrip("# ").strip()
+            when = datetime.strptime(path.name[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
+        except (OSError, ValueError):
+            continue
+        meetings.append({"id": path.name, "title": title or "Meeting", "when": when.timestamp()})
+    return meetings
+
+
+def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
+    """Parse a saved meeting file back into title, notes and transcript entries."""
+    if not meeting_id.endswith(_SUFFIX) or Path(meeting_id).name != meeting_id:
+        return None
+    path = notes_folder(cfg) / meeting_id
+    try:
+        text = path.read_text(encoding="utf-8")
+        when = datetime.strptime(meeting_id[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
+    except (OSError, ValueError):
+        return None
+    head, _, transcript = text.partition("## Transcript")
+    lines = head.strip().splitlines()
+    title = lines[0].lstrip("# ").strip() if lines else "Meeting"
+    body = [line for line in lines[1:] if not (line.startswith("_") and line.endswith("_"))]
+    entries = []
+    for line in transcript.splitlines():
+        if match := _LINE.match(line.strip()):
+            entries.append({"clock": match[1], "who": match[2], "text": match[3]})
+    return {"id": meeting_id, "title": title, "when": when.timestamp(),
+            "notes": "\n".join(body).strip(), "entries": entries, "path": str(path)}
+
+
+class MeetingRecorder:
+    def __init__(self, cfg: Config, stt: Transcriber, brain: Brain,
+                 on_done: Callable[[Path | None, str], None]) -> None:
+        """on_done(path, message) is called once the notes file is written (path None on failure)."""
+        self._cfg, self._stt, self._brain, self._on_done = cfg, stt, brain, on_done
+        self._stop = threading.Event()
+        self._chunks: queue.Queue[tuple[float, str, np.ndarray] | None] = queue.Queue()
+        self._threads: list[threading.Thread] = []
+        self._finisher: threading.Thread | None = None
+        self._others_loud_at = 0.0  # monotonic time system audio was last heard
+        self.entries: list[tuple[float, str, str]] = []  # (epoch seconds, who, text); append-only
+        self.notes = ""  # rolling summary while recording, final notes afterwards
+        self.status = "recording"  # recording | writing
+        self.started = datetime.now()
+        self.started_monotonic = time.monotonic()
+        folder = notes_folder(cfg)
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"
+
+    @property
+    def id(self) -> str:
+        return self.path.name
+
+    def start(self) -> None:
+        import soundcard as sc  # imported here: it initialises COM for the importing thread
+
+        mic = sc.default_microphone()
+        loopback = sc.get_microphone(sc.default_speaker().id, include_loopback=True)
+        self.path.write_text(f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n",
+                             encoding="utf-8")
+        for device, label in ((mic, "Me"), (loopback, "Others")):
+            thread = threading.Thread(target=self._capture, args=(device, label), daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        self._finisher = threading.Thread(target=self._transcribe_and_finish, daemon=True)
+        self._finisher.start()
+        if self._cfg.claude_enabled:
+            threading.Thread(target=self._summarise_live, daemon=True).start()
+        log.info("Meeting recording started: %s", self.path)
+
+    def stop(self, wait: bool = False) -> None:
+        self.status = "writing"
+        self._stop.set()
+        if wait and self._finisher:
+            self._finisher.join()
+
+    # --- capture ---
+
+    def _capture(self, device, label: str) -> None:
+        ctypes.windll.ole32.CoInitializeEx(None, 0)
+        blocks: list[np.ndarray] = []
+        count = loud = 0
+        chunk_start = time.time()
+
+        def emit() -> None:
+            nonlocal blocks, count, loud, chunk_start
+            if loud >= 3:  # skip chunks with under a second of sound: Whisper invents text for near-silence
+                samples = (np.clip(np.concatenate(blocks), -1, 1) * 32767).astype(np.int16)
+                self._chunks.put((chunk_start, label, samples))
+            blocks, count, loud, chunk_start = [], 0, 0, time.time()
+
+        try:
+            with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
+                while not self._stop.is_set():
+                    block = recorder.record(numframes=_BLOCK)[:, 0]
+                    quiet = float(np.abs(block).max()) < _QUIET
+                    if label == "Others":
+                        if not quiet:
+                            self._others_loud_at = time.monotonic()
+                    elif self._cfg.meeting_mute_echo and time.monotonic() - self._others_loud_at < 1.0:
+                        # The speakers are playing: the microphone is hearing them too. Drop it,
+                        # or everything the other side says would be transcribed twice.
+                        block, quiet = np.zeros_like(block), True
+                    if quiet and not blocks:
+                        chunk_start = time.time()  # do not start a chunk with silence
+                        continue
+                    blocks.append(block)
+                    count += block.size
+                    loud += not quiet
+                    if (count >= _MIN_CHUNK and quiet) or count >= _MAX_CHUNK:
+                        emit()
+                if blocks:
+                    emit()
+        except Exception:
+            log.exception("Meeting capture failed for %s", label)
+
+    # --- transcription and notes ---
+
+    @staticmethod
+    def _line(when: float, label: str, text: str) -> str:
+        return f"**[{datetime.fromtimestamp(when):%H:%M:%S}] {label}:** {text}"
+
+    def _transcript(self) -> str:
+        return "\n\n".join(self._line(*entry) for entry in sorted(self.entries))
+
+    def _transcribe_and_finish(self) -> None:
+        def feed_end() -> None:
+            for thread in self._threads:
+                thread.join()
+            self._chunks.put(None)
+
+        threading.Thread(target=feed_end, daemon=True).start()
+        while (item := self._chunks.get()) is not None:
+            when, label, samples = item
+            try:
+                text = self._stt.transcribe(samples)
+            except SpeechError as exc:
+                log.error("Meeting chunk lost: %s", exc)
+                continue
+            if text and text.lower().strip(" .!") not in _PHANTOMS:
+                self.entries.append((when, label, text))
+                with self.path.open("a", encoding="utf-8") as fh:  # saved as we go, in case of a crash
+                    fh.write(self._line(when, label, text) + "\n\n")
+        self._finish()
+
+    def _summarise_live(self) -> None:
+        """Refresh the rolling summary whenever enough new speech has arrived."""
+        summarised = 0
+        while not self._stop.wait(_SUMMARY_EVERY):
+            if len(self.entries) == summarised:
+                continue
+            summarised = len(self.entries)
+            notes = self._brain.meeting_notes(self._transcript(), in_progress=True)
+            if notes and not self._stop.is_set():
+                self.notes = notes
+
+    def _finish(self) -> None:
+        if not self.entries:
+            self.path.unlink(missing_ok=True)
+            self._on_done(None, "Meeting ended: no speech was captured")
+            return
+        transcript = self._transcript()
+        minutes = max(1, round((datetime.now() - self.started).total_seconds() / 60))
+        title, body, message = "", "", "Meeting notes are ready"
+        if self._cfg.claude_enabled:
+            notes = self._brain.meeting_notes(transcript)
+            if notes is None:
+                message = f"Transcript saved, but the notes failed: {self._brain.last_error}"
+                notes = self.notes  # fall back to the last rolling summary, if there was one
+            title, body = _split_title(notes or "")
+            self.notes = notes or ""
+        else:
+            message = "Meeting transcript saved"
+        parts = [f"# {title or 'Meeting'}", f"_{self.started:%Y-%m-%d %H:%M} · {minutes} min_"]
+        if body:
+            parts.append(body)
+        parts.append("## Transcript\n\n" + transcript)
+        self.path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        log.info("Meeting finished: %d segments, %s", len(self.entries), self.path)
+        self._on_done(self.path, message)

@@ -1,0 +1,45 @@
+# Local Wisper settings. Restart the app (tray icon > Quit, then start it again) after editing.
+
+[hotkey]
+# Hold these keys to record; release to transcribe and paste at the cursor.
+# Key names: ctrl, lctrl, rctrl, win, alt, lalt, ralt, shift, capslock, f1..f24
+dictate = "ctrl+win"
+# Hold this key as well to talk to Claude instead of dictating:
+# what you say is treated as an instruction and Claude's answer is pasted.
+ask_modifier = "alt"
+
+[speech]
+server = "http://localhost:13305/v1"
+model = "Whisper-Large-v3-Turbo"
+# "auto" detects the language of each recording. Set "en", "he", ... to force one.
+language = "auto"
+# Names and jargon Whisper should spell correctly, as one comma-separated line.
+vocabulary = ""
+
+[claude]
+# false = paste the raw Whisper text, fully offline.
+enabled = true
+model = "claude-haiku-5-5"
+# In ask mode, also send the current clipboard text to Claude as context
+# ("reply to this", "summarize this"). Off by default: the clipboard can hold secrets.
+ask_uses_clipboard = false
+
+[app]
+sounds = true
+# true = the microphone stays open so the first word is never clipped
+# (Windows will show the mic-in-use indicator all the time).
+keep_mic_open = false
+restore_clipboard = true
+# Floating pill at the bottom of the screen: "always" (small pill when idle),
+# "active" (only while recording or working) or "off".
+overlay = "always"
+# Show the words in the overlay while you are still speaking.
+live_preview = true
+
+[meeting]
+# Where meeting notes are saved. Empty = Documents\Meeting Notes.
+folder = ""
+# While sound is playing from the speakers, ignore the microphone, so the other side is not
+# transcribed twice. Set to false if you wear headphones: then you are also captured when
+# you talk over someone.
+mute_mic_while_others_speak = true

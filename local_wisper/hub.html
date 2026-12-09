@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Wisper</title>
+<style>
+  :root {
+    --bg: #f6f6f8; --panel: #ffffff; --side: #efeff3; --line: #e2e2e8; --text: #17171c;
+    --muted: #6b6b78; --accent: #6a4df5; --accent-soft: #ece8ff; --red: #e5484d; --hover: #e6e6ec;
+    --shadow: 0 1px 2px rgba(20,20,40,.06), 0 4px 16px rgba(20,20,40,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111114; --panel: #1a1a1f; --side: #151519; --line: #2a2a32; --text: #f1f1f4;
+      --muted: #9a9aa8; --accent: #a48cff; --accent-soft: #2a2444; --red: #f2555a; --hover: #23232a;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.25);
+    }
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); display: flex;
+         font: 15px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+
+  aside { width: 272px; flex: none; background: var(--side); border-right: 1px solid var(--line);
+          display: flex; flex-direction: column; padding: 18px 12px 12px; gap: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-weight: 650; font-size: 16px; }
+  .brand i { width: 26px; height: 26px; border-radius: 9px; background: var(--accent); display: grid; place-items: center; }
+  .brand i::before { content: ""; width: 8px; height: 12px; border-radius: 4px; background: #fff; }
+  .primary { background: var(--accent); color: #fff; border-radius: 10px; padding: 10px 14px; font-weight: 600;
+             display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .primary.stop { background: var(--red); }
+  .primary:hover { filter: brightness(1.08); }
+  .primary:disabled { opacity: .6; cursor: default; }
+  nav { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
+  .group { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em; text-transform: uppercase;
+           padding: 10px 10px 4px; }
+  .item { text-align: left; border-radius: 9px; padding: 8px 10px; display: block; width: 100%; }
+  .item:hover { background: var(--hover); }
+  .item.on { background: var(--panel); box-shadow: var(--shadow); }
+  .item b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item small { color: var(--muted); font-size: 12.5px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red);
+         margin-right: 7px; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .foot { border-top: 1px solid var(--line); padding-top: 8px; }
+
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  header { padding: 22px 30px 16px; display: flex; align-items: flex-start; gap: 16px; }
+  header h1 { margin: 0; font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  header .grow { flex: 1; min-width: 0; }
+  .ghost { border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; font-size: 14px; background: var(--panel); }
+  .ghost:hover { background: var(--hover); }
+  .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+          gap: 18px; padding: 0 30px 26px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
+            display: flex; flex-direction: column; min-height: 0; }
+  section > h2 { margin: 0; padding: 14px 20px 10px; font-size: 13px; font-weight: 600; color: var(--muted);
+                 letter-spacing: .04em; text-transform: uppercase; display: flex; gap: 8px; align-items: center; }
+  section > h2 span { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .scroll { overflow-y: auto; padding: 4px 20px 20px; flex: 1; }
+  .empty { color: var(--muted); padding: 28px 4px; text-align: center; }
+
+  .line { display: grid; grid-template-columns: 62px 1fr; gap: 10px; padding: 7px 0; }
+  .line time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 3px; }
+  .line .who { font-weight: 600; font-size: 13px; color: var(--muted); }
+  .line.me .who { color: var(--accent); }
+  .line p { margin: 0; }
+  .line.new { animation: rise .35s ease-out; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+
+  .notes h3 { font-size: 15px; margin: 20px 0 6px; font-weight: 650; }
+  .notes h3:first-child { margin-top: 6px; }
+  .notes p { margin: 0 0 8px; }
+  .notes ul { margin: 0 0 8px; padding-left: 20px; }
+  .notes li { margin: 3px 0; }
+  .notes li.task { list-style: none; margin-left: -20px; display: flex; gap: 8px; }
+  .notes li.task::before { content: ""; flex: none; width: 15px; height: 15px; margin-top: 4px;
+                           border: 1.5px solid var(--muted); border-radius: 4px; }
+  .notes li.task.done::before { background: var(--accent); border-color: var(--accent); }
+
+  .card { border-bottom: 1px solid var(--line); padding: 14px 0; display: grid; gap: 4px; }
+  .card:last-child { border: 0; }
+  .card .meta { font-size: 12.5px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+  .tag { background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: 1px 7px; font-weight: 600; }
+  .card .said { color: var(--muted); font-size: 13.5px; }
+  .card .out { white-space: pre-wrap; }
+  .card button { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+  .card button:hover { color: var(--text); }
+  .welcome { margin: auto; text-align: center; color: var(--muted); max-width: 380px; padding: 30px; }
+  .welcome h1 { color: var(--text); font-size: 22px; margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><i></i>Local Wisper</div>
+  <button class="primary" id="toggle">Start meeting</button>
+  <nav id="nav"></nav>
+  <div class="foot"><button class="item" id="historyBtn"><b>Dictation history</b><small>Everything pasted by the hotkey</small></button></div>
+</aside>
+<main id="main"></main>
+
+<script>
+const TOKEN = "__TOKEN__";
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const api = (path, method = "GET") =>
+  fetch(path, { method, headers: { "X-Token": TOKEN } }).then((r) => r.json());
+
+let state = { live: null, meetings: [] };
+let liveEntries = [];       // transcript of the meeting being recorded
+let liveId = null;
+let selected = location.hash ? decodeURIComponent(location.hash.slice(1)) : null;  // "live" | meeting id | "history"
+let shown = null;           // what the main pane currently renders
+
+const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const day = (epoch) => new Date(epoch * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const elapsed = (start) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - start)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+
+// Minimal Markdown for the notes Claude writes: headings, bullets, checkboxes, bold.
+function markdown(md) {
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  let html = "", list = false;
+  const close = () => { if (list) { html += "</ul>"; list = false; } };
+  for (const raw of md.split("\n")) {
+    const line = raw.trim();
+    if (!line) { close(); continue; }
+    if (line.startsWith("# ")) continue;                       // the title is shown in the header
+    let m;
+    if ((m = line.match(/^#{2,4}\s+(.*)/))) { close(); html += `<h3>${inline(m[1])}</h3>`; continue; }
+    if ((m = line.match(/^[-*]\s+\[( |x|X)\]\s+(.*)/))) {
+      if (!list) { html += "<ul>"; list = true; }
+      html += `<li class="task${m[1] === " " ? "" : " done"}"><span>${inline(m[2])}</span></li>`; continue;
+    }
+    if ((m = line.match(/^[-*]\s+(.*)/))) { if (!list) { html += "<ul>"; list = true; } html += `<li>${inline(m[1])}</li>`; continue; }
+    close(); html += `<p>${inline(line)}</p>`;
+  }
+  close();
+  return html;
+}
+const titleOf = (md) => { const m = (md || "").match(/^#\s+(.+)$/m); return m ? m[1].trim() : ""; };
+
+function lineHtml(e, fresh) {
+  const me = e.who === "Me";
+  return `<div class="line${me ? " me" : ""}${fresh ? " new" : ""}" dir="auto"><time>${e.clock || clock(e.when)}</time>
+    <div><div class="who">${esc(e.who)}</div><p dir="auto">${esc(e.text)}</p></div></div>`;
+}
+
+function renderNav() {
+  let html = "";
+  if (state.live) {
+    html += `<div class="group">Now</div><button class="item${selected === "live" ? " on" : ""}" data-id="live">
+      <b><span class="dot"></span>${esc(titleOf(state.live.notes) || "Live meeting")}</b>
+      <small>${state.live.status === "writing" ? "Writing notes…" : "Recording · " + elapsed(state.live.started)}</small></button>`;
+  }
+  const past = state.meetings.filter((m) => !state.live || m.id !== state.live.id);
+  if (past.length) html += `<div class="group">Meetings</div>`;
+  for (const m of past) {
+    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${day(m.when)}</small></button>`;
+  }
+  $("#nav").innerHTML = html;
+  $("#historyBtn").classList.toggle("on", selected === "history");
+  const toggle = $("#toggle");
+  toggle.textContent = !state.live ? "Start meeting" : state.live.status === "writing" ? "Writing notes…" : "Stop and write notes";
+  toggle.classList.toggle("stop", !!state.live && state.live.status === "recording");
+  toggle.disabled = !!state.live && state.live.status === "writing";
+}
+
+function meetingShell(title, sub, actions) {
+  $("#main").innerHTML = `<header><div class="grow"><h1 id="title" dir="auto">${esc(title)}</h1><p id="sub">${sub}</p></div>${actions}</header>
+    <div class="cols">
+      <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
+      <section><h2>Notes <span id="notesState"></span></h2><div class="scroll notes" id="notes" dir="auto"></div></section>
+    </div>`;
+}
+
+function renderLive(fresh) {
+  const live = state.live;
+  if (shown !== "live") {
+    shown = "live";
+    meetingShell("Live meeting", "", "");
+    $("#transcript").innerHTML = liveEntries.map((e) => lineHtml(e, false)).join("");
+    $("#transcript").scrollTop = 1e9;
+  } else if (fresh.length) {
+    const box = $("#transcript");
+    const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 80;   // follow only if at the bottom
+    box.insertAdjacentHTML("beforeend", fresh.map((e) => lineHtml(e, true)).join(""));
+    if (pinned) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+  }
+  if (!liveEntries.length) $("#transcript").innerHTML = `<div class="empty">Listening… words appear here a few seconds after they are spoken.</div>`;
+  else if ($("#transcript .empty")) $("#transcript").innerHTML = liveEntries.map((e) => lineHtml(e, false)).join("");
+  $("#title").textContent = titleOf(live.notes) || "Live meeting";
+  $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.started)}`;
+  $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";
+  $("#notesState").textContent = live.status === "writing" ? "finalising…" : live.notes ? "updates as you go" : "";
+  const notes = live.notes ? markdown(live.notes)
+    : `<div class="empty">${state.claude ? "A running summary appears here after the first minute and keeps updating." : "Claude is turned off, so only the transcript is saved."}</div>`;
+  if ($("#notes").dataset.src !== live.notes) { $("#notes").innerHTML = notes; $("#notes").dataset.src = live.notes; }
+}
+
+async function renderMeeting(id) {
+  shown = id;
+  const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`);
+  if (shown !== id) return;
+  if (m.error) { selected = null; shown = null; return renderMain([]); }
+  meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`);
+  $("#transcript").innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
+  $("#count").textContent = `${m.entries.length} segments`;
+  $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
+  $("#copy").onclick = () => { navigator.clipboard.writeText(m.notes); $("#copy").textContent = "Copied"; };
+  $("#file").onclick = () => api(`/api/open?id=${encodeURIComponent(id)}`, "POST");
+}
+
+async function renderHistory() {
+  shown = "history";
+  const items = await api("/api/history");
+  if (shown !== "history") return;
+  const cards = items.map((h, i) => `<div class="card"><div class="meta"><span>${esc(new Date(h.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</span>
+      ${h.mode === "ask" ? '<span class="tag">Ask Claude</span>' : ""}<button data-i="${i}">Copy</button></div>
+      <div class="out" dir="auto">${esc(h.pasted)}</div>${h.heard !== h.pasted ? `<div class="said" dir="auto">You said: ${esc(h.heard)}</div>` : ""}</div>`).join("");
+  $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer.</p></div></header>
+    <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="hist">${cards || '<div class="empty">Nothing dictated yet. Hold Ctrl+Win and speak.</div>'}</div></section></div>`;
+  $("#hist").onclick = (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { navigator.clipboard.writeText(items[i].pasted); ev.target.textContent = "Copied"; } };
+}
+
+function renderMain(fresh) {
+  if (selected === "live" && !state.live) selected = state.lastFinished || null;
+  if (!selected && state.live) selected = "live";
+  if (!selected && state.meetings.length) selected = state.meetings[0].id;
+  if (selected === "live") return renderLive(fresh);
+  if (selected === "history") { if (shown !== "history") renderHistory(); return; }
+  if (selected) { if (shown !== selected) renderMeeting(selected); return; }
+  if (shown !== "welcome") {
+    shown = "welcome";
+    $("#main").innerHTML = `<div class="welcome"><h1>No meetings yet</h1><p>Start a meeting and the transcript and a running summary appear here while people talk. Your microphone and your speakers are both recorded.</p></div>`;
+  }
+}
+
+async function poll() {
+  try {
+    const since = state.live && state.live.id === liveId ? liveEntries.length : 0;
+    const next = await api(`/api/state?since=${since}`);
+    let fresh = [];
+    if (next.live) {
+      if (next.live.id !== liveId) { liveId = next.live.id; liveEntries = []; if (selected !== "history") selected = "live"; shown = null; }
+      fresh = next.live.entries;
+      liveEntries.push(...fresh);
+    } else if (liveId) { liveId = null; liveEntries = []; }
+    state = next;
+    renderNav();
+    renderMain(fresh);
+  } catch (e) { /* the app is restarting; keep trying */ }
+  setTimeout(poll, 1000);
+}
+
+$("#nav").onclick = (ev) => { const b = ev.target.closest(".item"); if (b) { selected = b.dataset.id; renderNav(); renderMain([]); } };
+$("#historyBtn").onclick = () => { selected = "history"; renderNav(); renderMain([]); };
+$("#toggle").onclick = async () => {
+  $("#toggle").disabled = true;
+  await api(state.live ? "/api/meeting/stop" : "/api/meeting/start", "POST");
+};
+poll();
+</script>
+</body>
+</html>

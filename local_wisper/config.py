@@ -1,0 +1,76 @@
+"""Settings: config.toml and .env from the project folder, data under %LOCALAPPDATA%."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LocalWisper"
+LOG_FILE = DATA_DIR / "local-wisper.log"
+HISTORY_FILE = DATA_DIR / "history.jsonl"
+
+
+@dataclass(frozen=True)
+class Config:
+    dictate_hotkey: str = "ctrl+win"
+    ask_modifier: str = "alt"
+    server: str = "http://localhost:13305/v1"
+    stt_model: str = "Whisper-Large-v3-Turbo"
+    language: str = "auto"
+    vocabulary: str = ""
+    claude_enabled: bool = True
+    claude_model: str = "claude-haiku-5-5"
+    ask_uses_clipboard: bool = False
+    sounds: bool = True
+    keep_mic_open: bool = False
+    restore_clipboard: bool = True
+    overlay: str = "always"
+    live_preview: bool = True
+    meeting_folder: str = ""
+    meeting_mute_echo: bool = True
+
+
+def load_env() -> None:
+    """Read KEY=value lines from .env without overriding the real environment."""
+    env_file = PROJECT_DIR / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip().strip("\"'")
+        if value:
+            os.environ.setdefault(key.strip(), value)
+
+
+def load_config() -> Config:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    load_env()
+    path = PROJECT_DIR / "config.toml"
+    raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    hotkey, speech = raw.get("hotkey", {}), raw.get("speech", {})
+    claude, app = raw.get("claude", {}), raw.get("app", {})
+    d = Config()
+    return Config(
+        dictate_hotkey=hotkey.get("dictate", d.dictate_hotkey),
+        ask_modifier=hotkey.get("ask_modifier", d.ask_modifier),
+        server=speech.get("server", d.server).rstrip("/"),
+        stt_model=speech.get("model", d.stt_model),
+        language=speech.get("language", d.language),
+        vocabulary=speech.get("vocabulary", d.vocabulary),
+        claude_enabled=claude.get("enabled", d.claude_enabled),
+        claude_model=claude.get("model", d.claude_model),
+        ask_uses_clipboard=claude.get("ask_uses_clipboard", d.ask_uses_clipboard),
+        sounds=app.get("sounds", d.sounds),
+        keep_mic_open=app.get("keep_mic_open", d.keep_mic_open),
+        restore_clipboard=app.get("restore_clipboard", d.restore_clipboard),
+        overlay=app.get("overlay", d.overlay),
+        live_preview=app.get("live_preview", d.live_preview),
+        meeting_folder=raw.get("meeting", {}).get("folder", d.meeting_folder),
+        meeting_mute_echo=raw.get("meeting", {}).get("mute_mic_while_others_speak", d.meeting_mute_echo),
+    )
