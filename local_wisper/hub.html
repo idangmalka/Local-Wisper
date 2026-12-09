@@ -505,7 +505,7 @@ window.addEventListener("hashchange", () => {
 
 const FORM = [
   { group: "Dictation", rows: [
-    { id: "dictate", label: "Dictate hotkey", type: "keys", help: "Hold these keys, speak, release. Join keys with +, e.g. ctrl+win." },
+    { id: "dictate", label: "Dictate hotkey", type: "keys", help: "Hold these keys, speak, release. Or double-tap them to keep recording hands-free; press once more to stop. Join keys with +, e.g. ctrl+win." },
     { id: "ask_modifier", label: "Ask Claude modifier", type: "keys", help: "Also hold this key to send what you say to Claude as a request. Empty turns ask mode off." },
     { id: "language", label: "Language", type: "text", list: ["auto", "en", "he", "de", "fr", "es", "it", "pt", "nl", "ru", "ar", "ja", "zh"],
       help: "“auto” detects the language of each recording, or force one with a code such as en or he." },

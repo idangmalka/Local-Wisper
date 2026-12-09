@@ -31,6 +31,8 @@ from .stt import SpeechError, Transcriber
 log = logging.getLogger(__name__)
 
 MIN_SECONDS = 0.35
+TAP_SECONDS = 0.3  # a hotkey press shorter than this is a tap, not a hold
+DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dictation on (hands-free)
 MAX_CLIPBOARD_CHARS = 50_000
 MAX_SELECTION_CHARS = 20_000
 PREVIEW_SECONDS = 28  # the live preview re-transcribes at most this much of the tail
@@ -65,14 +67,18 @@ class App:
         self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
         self._lock = threading.RLock()  # guards starting/stopping recordings and meetings
-        self._manual = False  # the current recording was started by clicking the pill
+        self._manual = False  # hands-free: started from the pill or locked on by a double tap
+        self._manual_ask = False  # a hands-free recording locked on with the ask modifier
         self._swallow_release = False
+        self._pressed_at = 0.0  # monotonic time the hotkey went down for the current recording
+        self._tap_until = 0.0  # a quick tap was released: a second press before this locks recording on
+        self._tap_ask = False
         self._recording_id = 0  # bumped per recording; 0 while not recording
         self._next_id = 0
         self._warned_brain = False
         self.hotkey = keys.PushToTalk(cfg.dictate_hotkey, cfg.ask_modifier,
                                       self._on_start, self._on_stop, self.overlay.set_ask)
-        hint = f"hold {cfg.dictate_hotkey} to dictate"
+        hint = f"hold {cfg.dictate_hotkey} to dictate (double-tap: hands-free)"
         if cfg.ask_modifier:
             hint += f", add {cfg.ask_modifier} to ask Claude"
         self.tray = pystray.Icon(
@@ -128,7 +134,8 @@ class App:
             return
         self._next_id += 1
         self._recording_id = self._next_id
-        self._manual = manual
+        self._manual, self._manual_ask = manual, False
+        self._pressed_at, self._tap_until = time.monotonic(), 0.0
         try:
             self._target = context.foreground_app()
         except Exception:
@@ -142,7 +149,8 @@ class App:
 
     def _end(self, ask: bool, cancelled: bool) -> None:
         self._recording_id = 0
-        self._manual = False
+        self._manual = self._manual_ask = False
+        self._tap_until = 0.0
         samples = self.recorder.stop()
         if cancelled or samples.size < MIN_SECONDS * SAMPLE_RATE:
             if self.jobs.empty():
@@ -155,9 +163,16 @@ class App:
 
     def _on_start(self) -> None:
         with self._lock:
-            if self._recording_id:  # pressing the hotkey during a click-started recording finishes it
+            if self._recording_id and not self._manual and time.monotonic() < self._tap_until:
+                # Second tap of a double tap: keep recording hands-free until the hotkey is pressed again.
+                self._manual, self._manual_ask, self._tap_until = True, self._tap_ask, 0.0
                 self._swallow_release = True
-                self._end(False, False)
+                self.overlay.hands_free()
+                self._beep(1175, 60)
+                log.info("Hands-free dictation on")
+            elif self._recording_id:  # pressing the hotkey during a hands-free recording finishes it
+                self._swallow_release = True
+                self._end(self._manual_ask, False)
             else:
                 self._begin(manual=False)
 
@@ -166,7 +181,18 @@ class App:
             if self._swallow_release:
                 self._swallow_release = False
             elif self._recording_id and not self._manual:
-                self._end(ask, cancelled)
+                if not cancelled and time.monotonic() - self._pressed_at < TAP_SECONDS:
+                    # A quick tap: keep listening briefly in case it is the first half of a double tap.
+                    self._tap_until, self._tap_ask = time.monotonic() + DOUBLE_TAP_GAP, ask
+                    threading.Timer(DOUBLE_TAP_GAP, self._tap_expired, args=(self._recording_id,)).start()
+                else:
+                    self._end(ask, cancelled)
+
+    def _tap_expired(self, recording_id: int) -> None:
+        """A single quick tap with no second one: drop it like any too-short recording."""
+        with self._lock:
+            if self._recording_id == recording_id and not self._manual and self._tap_until:
+                self._end(self._tap_ask, cancelled=True)
 
     def _on_action(self, action: str) -> None:
         """A button on the pill was clicked."""
@@ -174,7 +200,7 @@ class App:
             if action == "dictate" and not self._recording_id:
                 self._begin(manual=True)
             elif action in ("stop", "cancel") and self._recording_id and self._manual:
-                self._end(False, cancelled=action == "cancel")
+                self._end(self._manual_ask, cancelled=action == "cancel")
             elif action == "meeting":
                 if self.start_meeting():
                     self.hub.open()

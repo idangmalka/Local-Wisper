@@ -10,7 +10,15 @@ Hold a hotkey anywhere in Windows, speak, release: clean text is pasted at the c
 
 Dictation adapts to the app you are typing in: casual in Slack or Teams, full sentences and
 paragraphs in email, commands and file paths kept verbatim (no trailing period) in code
-editors and terminals. Only the app's name (e.g. "Slack") is sent to Claude, never the window
+editors and terminals.
+
+**Hands-free.** For long dictation, double-tap `Ctrl+Win` (two quick presses) instead of
+holding it: recording stays on and you can let go. Press `Ctrl+Win` once more to stop and
+paste, or click the pill's stop or cancel button. Double-tap `Ctrl+Win+Alt` for a hands-free
+request to Claude. Long dictations work: the pill previews the last few seconds, and the whole
+recording is transcribed and polished when you stop.
+
+Only the app's name (e.g. "Slack") is sent to Claude, never the window
 title. Turn it off with `app_aware = false` under `[claude]`.
 
 The selection is read through UI Automation, without keystrokes. Where that is not supported

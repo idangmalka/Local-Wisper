@@ -196,6 +196,10 @@ class Overlay:
             self._set("recording", "dictate")
         self._q.put(apply)
 
+    def hands_free(self) -> None:
+        """A held recording was locked on (double tap): show the stop/cancel buttons, keep the text."""
+        self._q.put(lambda: setattr(self, "_manual", True))
+
     def set_ask(self) -> None:
         self._q.put(lambda: setattr(self, "_kind", "ask"))
 

@@ -177,7 +177,9 @@ class Brain:
         if snippet_list:
             parts.append(f"<snippets>\n{snippets.prompt_lines(snippet_list)}\n</snippets>")
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
-        result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts), field="cleaned_text")
+        # Long hands-free dictations need more time to rewrite: about 1 s per 400 characters.
+        result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts), field="cleaned_text",
+                            timeout=30.0 + len(transcript) / 400)
         if result is None:
             return snippets.replace_triggers(transcript, snippet_list)
         return snippets.expand_tokens(result, snippet_list)
@@ -196,7 +198,8 @@ class Brain:
             parts.append(f"<instruction>\n{request}\n</instruction>")
         else:
             parts.append(f"<request>\n{request}\n</request>")
-        result = self._call(system, "\n\n".join(parts), field="replacement_text" if selection else "text_to_insert")
+        result = self._call(system, "\n\n".join(parts), field="replacement_text" if selection else "text_to_insert",
+                            timeout=30.0 + (len(request) + len(selection)) / 400)
         if result is not None and selection:
             # Claude's text is stripped; keep the selection's surrounding whitespace (a selected
             # line usually ends with its line break).
