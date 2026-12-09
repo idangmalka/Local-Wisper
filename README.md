@@ -47,7 +47,9 @@ Hover the pill and it opens into two buttons:
 
 Clicking the pill never takes focus away from the app you are typing in.
 
-**Move the pill** by dragging it anywhere; it stays there after restarts. Tray menu >
+**Move the pill** by dragging it: on release it snaps to the nearest of six spots (top or
+bottom; left, centre or right) on that screen, and stays there after restarts. At the top,
+the live text appears below the pill. Tray menu >
 **Reset pill position** puts it back at the bottom centre.
 
 ## Meetings and the Local Wisper window

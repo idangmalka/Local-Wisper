@@ -150,12 +150,25 @@ def _cursor() -> tuple[int, int]:
     return point.x, point.y
 
 
-def _load_position() -> tuple[int, int] | None:
+SPOTS = ("top-left", "top-centre", "top-right", "bottom-left", "bottom-centre", "bottom-right")
+
+
+def _load_position() -> tuple[str, tuple[int, int]] | None:
+    """The spot the pill was dropped in and a point on that monitor, if the user moved it."""
     try:
         data = json.loads(_POSITION_FILE.read_text(encoding="utf-8"))
-        return int(data["x"]), int(data["y"])
+        if data["spot"] in SPOTS:
+            return data["spot"], (int(data["x"]), int(data["y"]))
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        pass
+    return None
+
+
+def spot_for(point: tuple[int, int], area: tuple[int, int, int, int]) -> str:
+    """The snap spot for a drop point: left/centre/right by thirds of the screen, top/bottom by halves."""
+    left, top, right, bottom = area
+    col = ("left", "centre", "right")[min(2, max(0, 3 * (point[0] - left) // max(1, right - left)))]
+    return f"{'top' if point[1] < (top + bottom) / 2 else 'bottom'}-{col}"
 
 
 def _font(name: str, size: float) -> ImageFont.FreeTypeFont:
@@ -181,7 +194,11 @@ class Overlay:
         self._tracking = False
         self._press: tuple[int, int, int, int] | None = None  # cursor and window origin at mouse-down
         self._dragging = False
-        self._anchor = _load_position()  # pill's bottom centre on screen, if the user moved it
+        self._anchor = _load_position()  # (spot, point on its monitor) if the user moved the pill
+        self._glide: tuple[int, int] | None = None  # window origin the pill is gliding to after a drop
+        spot = self._anchor[0] if self._anchor else "bottom-centre"
+        self._flip = spot.startswith("top")  # pill at the top of the window, live text below it
+        self._align = spot.split("-")[1]  # where in the window the pill sits: left | centre | right
         self._manual = False  # recording was started by clicking, so show cancel/stop buttons
         self._view: tuple[str, str] = ("idle", "")
         self._q: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
@@ -272,6 +289,8 @@ class Overlay:
         def apply() -> None:
             self._anchor = None
             _POSITION_FILE.unlink(missing_ok=True)
+            self._set_spot("bottom-centre")
+            self._glide = None
             self._place()
             self._last_key = None  # redraw at the new place
         self._q.put(apply)
@@ -315,18 +334,30 @@ class Overlay:
 
     def _place(self) -> None:
         if self._anchor is None:
-            left, _top, right, bottom = _work_area()
-            self._origin = (left + (right - left - self._w) // 2, bottom - self._h - round(_MARGIN * self._s))
+            self._origin = self._spot_origin("bottom-centre", _work_area())
         else:
-            self._origin = self._clamp(self._anchor[0] - self._w // 2, self._anchor[1] - self._h)
+            self._origin = self._spot_origin(self._anchor[0], _work_area(self._anchor[1]))
+
+    def _set_spot(self, spot: str) -> None:
+        self._flip, self._align = spot.startswith("top"), spot.split("-")[1]
+
+    def _spot_origin(self, spot: str, area: tuple[int, int, int, int]) -> tuple[int, int]:
+        """Window origin that puts the pill in `spot`, 14 px in from the edges of the work area."""
+        left, top, right, bottom = area
+        pad, gap = round(_SHADOW_PAD * self._s), round(14 * self._s)
+        row, col = spot.split("-")
+        x = {"left": left + gap - pad, "right": right - gap + pad - self._w}.get(col, left + (right - left - self._w) // 2)
+        y = top + gap - pad if row == "top" else bottom - self._h - round(_MARGIN * self._s)
+        return x, y
 
     def _clamp(self, x: int, y: int) -> tuple[int, int]:
-        """Keep the pill on the monitor it is over: its centre inside the work area, and the
-        window (which holds the live-text card above the pill) below the top edge."""
-        left, top, right, bottom = _work_area((x + self._w // 2, y + self._h))
-        x = min(max(x, left - self._w // 2 + 40), right - self._w // 2 - 40)
-        y = min(max(y, top), bottom - self._h - round(_MARGIN * self._s))
-        return x, y
+        """Window origin adjusted so the pill itself stays on the screen it is over."""
+        cx, cy = x + self._pill_cx(), y + self._pill_centre_y()
+        left, top, right, bottom = _work_area((round(cx), round(cy)))
+        margin = 24 * self._s
+        cx = min(max(cx, left + margin), right - margin)
+        cy = min(max(cy, top + margin), bottom - margin)
+        return round(cx - self._pill_cx()), round(cy - self._pill_centre_y())
 
     def _move(self, origin: tuple[int, int]) -> None:
         self._origin = origin
@@ -420,7 +451,7 @@ class Overlay:
         """Each segment with its left edge and width in window pixels, at the pill's final size."""
         segs = self._layout(view, label)
         widths = [self._seg_width(seg) for seg in segs]
-        x = self._w / 2 - (sum(widths) + _GAP * (len(segs) - 1)) * self._s / 2
+        x = self._pill_cx(self._targets(view, label)[0]) - (sum(widths) + _GAP * (len(segs) - 1)) * self._s / 2
         spans = []
         for seg, width in zip(segs, widths):
             spans.append((seg, x, width * self._s))
@@ -428,15 +459,23 @@ class Overlay:
         return spans
 
     def _pill_centre_y(self) -> float:
-        return self._h - round(_SHADOW_PAD * self._s) - self._pill_h * self._s / 2
+        pad = round(_SHADOW_PAD * self._s)
+        return pad + self._pill_h * self._s / 2 if self._flip else self._h - pad - self._pill_h * self._s / 2
+
+    def _pill_cx(self, width: float | None = None) -> float:
+        """Pill centre in window pixels; in a corner spot the pill grows inward from the screen edge."""
+        half = (self._pill_w if width is None else width) * self._s / 2
+        pad = round(_SHADOW_PAD * self._s)
+        return {"left": pad + half, "right": self._w - pad - half}.get(self._align, self._w / 2)
 
     def _hovering(self) -> bool:
         """True while the mouse is on or right around the pill (not the transcript card)."""
         if self._mouse is None:
             return False
         mx, my = self._mouse
-        return (abs(mx - self._w / 2) < (self._pill_w / 2 + 16) * self._s
-                and my > self._h - round(_SHADOW_PAD * self._s) - 52 * self._s)
+        reach = round(_SHADOW_PAD * self._s) + 52 * self._s
+        return (abs(mx - self._pill_cx()) < (self._pill_w / 2 + 16) * self._s
+                and (my < reach if self._flip else my > self._h - reach))
 
     def _hit(self) -> str:
         """The action of the button under the mouse, or ""."""
@@ -473,6 +512,7 @@ class Overlay:
             return 0
         if msg == 0x0201:  # WM_LBUTTONDOWN: maybe the start of a drag
             if self._hovering() or self._hit():
+                self._glide = None
                 self._press = (*_cursor(), *self._origin)
                 self._dragging = False
                 user32.SetCapture(hwnd)
@@ -481,7 +521,7 @@ class Overlay:
             dragged, self._press, self._dragging = self._dragging, None, False
             user32.ReleaseCapture()
             if dragged:
-                self._save_position()
+                self._snap()
                 return 0
             action = self._hit()
             if action:
@@ -499,10 +539,20 @@ class Overlay:
             return 1
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-    def _save_position(self) -> None:
-        self._anchor = (self._origin[0] + self._w // 2, self._origin[1] + self._h)
+    def _snap(self) -> None:
+        """After a drag: glide to the nearest spot on the screen the pill was dropped on, and remember it."""
+        point = _cursor()
+        area = _work_area(point)
+        spot = spot_for(point, area)
+        # Switching spot can move the pill inside the window; shift the window so it does not jump.
+        before = (self._origin[0] + self._pill_cx(), self._origin[1] + self._pill_centre_y())
+        self._set_spot(spot)
+        self._move((round(before[0] - self._pill_cx()), round(before[1] - self._pill_centre_y())))
+        self._last_key = None  # redraw with the new layout
+        self._glide = self._spot_origin(spot, area)
+        self._anchor = (spot, point)
         try:
-            _POSITION_FILE.write_text(json.dumps({"x": self._anchor[0], "y": self._anchor[1]}), encoding="utf-8")
+            _POSITION_FILE.write_text(json.dumps({"spot": spot, "x": point[0], "y": point[1]}), encoding="utf-8")
         except OSError:
             pass  # the position just is not remembered
 
@@ -517,6 +567,15 @@ class Overlay:
                 break
         now = time.monotonic()
         dt, self._last_frame = min(0.1, now - self._last_frame), now
+        if self._glide is not None and self._press is None:
+            ease = 1 - math.exp(-dt * 18)
+            (x, y), (tx, ty) = self._origin, self._glide
+            if abs(tx - x) <= 2 and abs(ty - y) <= 2:
+                self._move(self._glide)
+                self._glide = None
+            else:  # ease in, but always at least a pixel per frame so rounding cannot stall it
+                step = lambda a, b: a + (round((b - a) * ease) or (1 if b > a else -1 if b < a else 0))
+                self._move((step(x, tx), step(y, ty)))
         if self._state == "error" and now > self._error_until:
             self._set("idle", "dictate")
         if self._offer and now > self._offer_until and not self._hovering():
@@ -547,7 +606,7 @@ class Overlay:
             return False
 
         animated = view in ("recording", "working", "meeting", "meeting_menu")
-        moving = (not settled or animated or abs(content_target - self._content) > 0.01
+        moving = (self._glide is not None or not settled or animated or abs(content_target - self._content) > 0.01
                   or abs((1.0 if want_bubble else 0.0) - self._bubble_alpha) > 0.01)
         key = (view, label, self._kind, self._hit(), self._text if want_bubble else "", round(self._pill_w, 1),
                round(self._pill_h, 1), round(self._content, 2), round(self._bubble_alpha, 2),
@@ -625,10 +684,9 @@ class Overlay:
         fill = _ERROR_SURFACE if view == "error" else _SURFACE
         edge = (*_RED, 150) if view == "error" else (255, 255, 255, 70) if resting else _EDGE
         pill = self._surface(pw, ph, ph / 2, fill, edge, alpha=170 if resting else _SURFACE_ALPHA)
-        left = (self._w - pill.width) // 2
-        top = self._h - pill.height  # the shadow padding doubles as the bottom margin
+        left = round(self._pill_cx() - pill.width / 2)
+        top = 0 if self._flip else self._h - pill.height  # the shadow padding doubles as the margin
         frame.alpha_composite(pill, (left, top))
-        cx, cy = self._w / 2, top + pad + ph * s / 2
 
         if self._content > 0.02 and view != "idle":
             layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
@@ -642,9 +700,13 @@ class Overlay:
             if self._bubble_alpha < 0.99:
                 card = card.copy()
                 card.putalpha(card.getchannel("A").point(lambda a: int(a * self._bubble_alpha)))
-            lift = round((1 - self._bubble_alpha) * 8 * s)  # rises into place as it fades in
-            y = top + pad - round(10 * s) - (card.height - pad) + lift
-            frame.alpha_composite(card, ((self._w - card.width) // 2, max(0, y)))
+            lift = round((1 - self._bubble_alpha) * 8 * s)  # slides into place as it fades in
+            if self._flip:  # pill at the top of the screen: the text goes below it
+                y = min(self._h - card.height, top + round(ph * s) + round(10 * s) - lift)
+            else:
+                y = max(0, top + pad - round(10 * s) - (card.height - pad) + lift)
+            x = {"left": 0, "right": self._w - card.width}.get(self._align, (self._w - card.width) // 2)
+            frame.alpha_composite(card, (x, y))
         return frame
 
     def _draw_content(self, draw: ImageDraw.ImageDraw, view: str, label: str, now: float) -> None:
