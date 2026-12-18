@@ -24,6 +24,8 @@ class Config:
     vocabulary: str = ""
     claude_enabled: bool = True
     claude_model: str = "claude-haiku-5-5"
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_fallback_model: str = ""
     ask_uses_clipboard: bool = False
     use_selection: bool = True
     app_aware: bool = True
@@ -76,6 +78,8 @@ def load_config() -> Config:
         vocabulary=speech.get("vocabulary", d.vocabulary),
         claude_enabled=claude.get("enabled", d.claude_enabled),
         claude_model=claude.get("model", d.claude_model),
+        nvidia_model=claude.get("nvidia_model", d.nvidia_model),
+        nvidia_fallback_model=claude.get("nvidia_fallback_model", d.nvidia_fallback_model),
         ask_uses_clipboard=claude.get("ask_uses_clipboard", d.ask_uses_clipboard),
         use_selection=claude.get("use_selection", d.use_selection),
         app_aware=claude.get("app_aware", d.app_aware),

@@ -111,7 +111,10 @@ uv run local-wisper              # run in a console instead (logs to the termina
 uv run local-wisper check        # verify Lemonade, the model, the mic and the API key
 ```
 
-The Claude API key lives in `.env` (`ANTHROPIC_API_KEY=...`). Settings are in `config.toml`.
+API keys live in `.env`. `NVIDIA_API_KEY=...` is used first (`nvidia_model` in `config.toml`,
+then `nvidia_fallback_model`); `ANTHROPIC_API_KEY=...` is the back-up whenever there is no
+NVIDIA key or both NVIDIA models fail. `uv run python scripts/test_nvidia.py [model]` sends
+one test message to NVIDIA. Settings are in `config.toml`.
 Log and history of everything pasted: `%LOCALAPPDATA%\LocalWisper`.
 
 ## Settings and Dictionary

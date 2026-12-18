@@ -320,11 +320,12 @@ class App:
         if not (context.is_remote(target) and self._type_remote(result, target)):
             self._paste(result, remote=context.is_remote(target))
         mode = "edit" if selection else "ask" if ask else "dictate"
-        log.info("%s in %s: %.1fs audio, whisper %.2fs, claude %.2fs", mode, app_name or "unknown app",
-                 samples.size / SAMPLE_RATE, heard - started, done - heard)
+        provider = self.brain.last_provider or "raw transcript (no model)"
+        log.info("%s in %s: %.1fs audio, whisper %.2fs, %s %.2fs", mode, app_name or "unknown app",
+                 samples.size / SAMPLE_RATE, heard - started, provider, done - heard)
         with HISTORY_FILE.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
-                                 "mode": "ask" if ask else "dictate",
+                                 "mode": "ask" if ask else "dictate", "model": provider,
                                  "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
         return True
 

@@ -25,7 +25,13 @@ hebrew_model = "Whisper-Large-v3-Turbo-ivrit"
 [claude]
 # false = paste the raw Whisper text, fully offline.
 enabled = true
+# NVIDIA's hosted API is used first when NVIDIA_API_KEY is in .env; Claude (the model above,
+# ANTHROPIC_API_KEY) is the back-up when there is no NVIDIA key or the NVIDIA call fails.
 model = "claude-haiku-5-5"
+# Any chat model id from build.nvidia.com (copy it from the model page's "View Code" button).
+nvidia_model = "nvidia/nemotron-3-ultra-550b-a55b"
+# Tried when the model above fails. Empty = go straight to Claude.
+nvidia_fallback_model = ""
 # In ask mode, also send the current clipboard text to Claude as context
 # ("reply to this", "summarize this"). Off by default: the clipboard can hold secrets.
 ask_uses_clipboard = false

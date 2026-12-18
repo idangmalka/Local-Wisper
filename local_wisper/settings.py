@@ -36,6 +36,8 @@ FIELDS: list[tuple[str, str, str, type, object]] = [
     ("live_preview", "app", "live_preview", bool, True),
     ("claude_enabled", "claude", "enabled", bool, True),
     ("claude_model", "claude", "model", str, "claude-haiku-5-5"),
+    ("nvidia_model", "claude", "nvidia_model", str, "nvidia/nemotron-3-ultra-550b-a55b"),
+    ("nvidia_fallback_model", "claude", "nvidia_fallback_model", str, ""),
     ("use_selection", "claude", "use_selection", bool, True),
     ("app_aware", "claude", "app_aware", bool, True),
     ("ask_uses_clipboard", "claude", "ask_uses_clipboard", bool, False),
@@ -133,6 +135,11 @@ def validate(data: object) -> tuple[dict, dict]:
         errors["overlay"] = f"Choose one of: {', '.join(OVERLAY_MODES)}."
     if "claude_model" in values and not _MODEL.match(values["claude_model"]):
         errors["claude_model"] = "Use a model id such as claude-haiku-5-5."
+    nvidia_id = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
+    if "nvidia_model" in values and not re.fullmatch(nvidia_id, values["nvidia_model"]):
+        errors["nvidia_model"] = "Use an NVIDIA model id such as nvidia/nemotron-3-ultra-550b-a55b."
+    if values.get("nvidia_fallback_model") and not re.fullmatch(nvidia_id, values["nvidia_fallback_model"]):
+        errors["nvidia_fallback_model"] = "Use an NVIDIA model id, or leave empty to go straight to Claude."
     if "meeting_folder" in values:
         folder = values["meeting_folder"]
         if len(folder) > 260 or any(c in folder for c in '\0\r\n<>"|?*'):

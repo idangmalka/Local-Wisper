@@ -1,18 +1,36 @@
-"""Claude Haiku as the brain: cleans up dictation, or answers a spoken instruction."""
+"""The language model as the brain: cleans up dictation, or answers a spoken instruction.
+
+NVIDIA's hosted API (NVIDIA_API_KEY, see nvidia_client) is tried first: the configured model,
+then the fallback model. Claude (ANTHROPIC_API_KEY) is the back-up when there is no NVIDIA key
+or both NVIDIA models fail.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 from collections.abc import Sequence
 
 import anthropic
 import httpx2
 
-from . import snippets
+from . import nvidia_client, snippets
 from .config import Config
 
 log = logging.getLogger(__name__)
+
+NVIDIA_KEY_VAR = nvidia_client.KEY_VAR
+# Calls allowed this long or more run in the background (meeting notes and questions): they
+# get the full retry budget. Shorter ones are someone waiting for text to paste: one try each.
+BACKGROUND_TIMEOUT = 300.0
+# Dictation cleanup gives NVIDIA this long (plus 1 s per 400 characters for long dictations)
+# before handing over to Claude, which answers in about 1 s: NVIDIA's free tier is usually
+# 2-5 s but sometimes stalls for 10 s or more.
+DICTATION_NVIDIA_TIMEOUT = 4.0
+ANTHROPIC_KEY_VAR = "ANTHROPIC_API_KEY"
+NO_KEY = f"No API key found (set {NVIDIA_KEY_VAR} or {ANTHROPIC_KEY_VAR} in .env)"
 
 CLEANUP_SYSTEM = """\
 You turn raw speech-to-text into the text the speaker meant to type. The user message holds \
@@ -101,6 +119,7 @@ class Brain:
         self._cfg = cfg
         self._client: anthropic.Anthropic | None = None
         self.last_error: str | None = None
+        self.last_provider: str = ""  # who produced the last answer, e.g. "NVIDIA (meta/...)"
 
     def _get_client(self) -> anthropic.Anthropic:
         if self._client is None:
@@ -112,52 +131,91 @@ class Brain:
             )
         return self._client
 
+    # --- providers ---
+
+    def _run(self, system: str, messages: list[dict], *, effort: str, timeout: float,
+             field: str, stream: bool, nvidia_timeout: float | None = None) -> str | None:
+        """Try NVIDIA, then Claude. Return the text, or None with last_error set."""
+        self.last_error = None
+        self.last_provider = ""
+        errors = []
+        if os.environ.get(NVIDIA_KEY_VAR):
+            for model in dict.fromkeys(m for m in (self._cfg.nvidia_model, self._cfg.nvidia_fallback_model) if m):
+                text, error = self._nvidia_call(model, system, messages, timeout=timeout, field=field,
+                                                nvidia_timeout=nvidia_timeout)
+                if text:
+                    self.last_provider = f"NVIDIA ({model})"
+                    return text
+                errors.append(error)
+                log.warning("%s; trying the next model" if len(errors) < 2 and self._cfg.nvidia_fallback_model
+                            else "%s; handing over to Claude", error)
+        if os.environ.get(ANTHROPIC_KEY_VAR) or not errors:
+            text, error = self._claude_call(system, messages, effort=effort, timeout=timeout,
+                                            field=field, stream=stream)
+            if text:
+                self.last_provider = f"Claude ({self._cfg.claude_model})"
+                return text
+            errors.append(error)
+        self.last_error = "; ".join(errors)
+        log.warning(self.last_error)
+        return None
+
+    def _nvidia_call(self, model: str, system: str, messages: list[dict], *, timeout: float,
+                     field: str, nvidia_timeout: float | None = None) -> tuple[str | None, str]:
+        args: dict = dict(
+            messages=[{"role": "system", "content": system + _json_instruction(field)}, *messages],
+            model=model, max_tokens=16000, temperature=0.2)
+        if field:
+            args["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": "reply", "schema": _schema(field), "strict": True}}
+        try:
+            if timeout >= BACKGROUND_TIMEOUT:
+                # Streamed, so the 60 s limit is per piece and long notes are not cut off.
+                text = "".join(nvidia_client.chat(**args, stream=True))
+            else:
+                # Someone is waiting to paste: one try, then the next model.
+                limit = nvidia_timeout if nvidia_timeout is not None else max(10.0, timeout - 20.0)
+                text = nvidia_client.chat(**args, timeout=limit, max_tries=1)
+        except nvidia_client.NvidiaError as exc:
+            return None, str(exc)
+        text = _strip_thinking(text.strip())
+        if field and text:
+            text = _json_field(text, field)
+        return (text, "") if text else (None, f"NVIDIA {model} returned no text")
+
+    def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
+                     field: str, stream: bool) -> tuple[str | None, str]:
+        output_config: dict = {"effort": effort}
+        if field:
+            output_config["format"] = {"type": "json_schema", "schema": _schema(field)}
+        args = dict(model=self._cfg.claude_model, max_tokens=32000 if stream else 16000,
+                    output_config=output_config, system=system, messages=messages)
+        client = self._get_client().with_options(timeout=timeout)
+        try:
+            if stream:
+                # Requests that carry many meetings can take longer than a plain request may wait.
+                with client.messages.stream(**args) as s:
+                    response = s.get_final_message()
+            else:
+                response = client.messages.create(**args)
+        except Exception as exc:  # noqa: BLE001 - mapped to a message for the user
+            return None, _api_error(exc)
+        if response.stop_reason in ("refusal", "max_tokens"):
+            return None, f"Claude stopped early ({response.stop_reason})"
+        text = "".join(b.text for b in response.content if b.type == "text").strip()
+        if field and text:
+            text = _json_field(text, field)
+        return (text, "") if text else (None, "Claude returned no text")
+
     def _call(self, system: str, user: str, effort: str = "low", timeout: float = 30.0,
-              field: str = "") -> str | None:
-        """Return Claude's text, or None when the call could not produce a usable answer.
+              field: str = "", nvidia_timeout: float | None = None) -> str | None:
+        """Return the model's text, or None when no provider produced a usable answer.
 
         With `field`, the reply is constrained to {"<field>": "..."} and that value is returned:
         used for text that gets pasted, so no preamble or commentary can end up in the document.
         """
-        self.last_error = None
-        output_config: dict = {"effort": effort}
-        if field:
-            output_config["format"] = {"type": "json_schema", "schema": {
-                "type": "object", "properties": {field: {"type": "string"}},
-                "required": [field], "additionalProperties": False}}
-        try:
-            response = self._get_client().with_options(timeout=timeout).messages.create(
-                model=self._cfg.claude_model,
-                max_tokens=16000,
-                output_config=output_config,
-                system=system,
-                messages=[{"role": "user", "content": user}],
-            )
-        except anthropic.AuthenticationError:
-            self.last_error = "Claude rejected the API key"
-        except anthropic.RateLimitError:
-            self.last_error = "Claude rate limit reached"
-        except anthropic.APIStatusError as exc:
-            self.last_error = f"Claude API error {exc.status_code}: {exc.message}"
-        except anthropic.APIConnectionError:
-            self.last_error = "Could not reach the Claude API"
-        except (anthropic.AnthropicError, TypeError):  # the SDK raises TypeError with no credentials
-            self.last_error = "No Claude API key found (set ANTHROPIC_API_KEY in .env)"
-        else:
-            if response.stop_reason in ("refusal", "max_tokens"):
-                self.last_error = f"Claude stopped early ({response.stop_reason})"
-            else:
-                text = "".join(b.text for b in response.content if b.type == "text").strip()
-                if field and text:
-                    try:
-                        text = str(json.loads(text)[field]).strip()
-                    except (ValueError, KeyError, TypeError):
-                        text = ""
-                if text:
-                    return text
-                self.last_error = "Claude returned no text"
-        log.warning(self.last_error)
-        return None
+        return self._run(system, [{"role": "user", "content": user}], effort=effort,
+                         timeout=timeout, field=field, stream=False, nvidia_timeout=nvidia_timeout)
 
     def clean(self, transcript: str, app: str = "", words: Sequence[str] = (),
               snippet_list: Sequence[dict] = ()) -> str:
@@ -167,6 +225,7 @@ class Brain:
         App, dictionary and snippets go in the user message so the system prompt stays the same.
         """
         snippet_list = list(snippet_list)
+        self.last_provider = ""
         if not self._cfg.claude_enabled:
             return snippets.replace_triggers(transcript, snippet_list)
         parts = []
@@ -179,7 +238,8 @@ class Brain:
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
         # Long hands-free dictations need more time to rewrite: about 1 s per 400 characters.
         result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts), field="cleaned_text",
-                            timeout=30.0 + len(transcript) / 400)
+                            timeout=30.0 + len(transcript) / 400,
+                            nvidia_timeout=DICTATION_NVIDIA_TIMEOUT + len(transcript) / 400)
         if result is None:
             return snippets.replace_triggers(transcript, snippet_list)
         return snippets.expand_tokens(result, snippet_list)
@@ -220,30 +280,8 @@ class Brain:
 
     def _converse(self, system: str, messages: list[dict], effort: str = "medium",
                   timeout: float = 300.0) -> str | None:
-        """Like _call, but for a whole conversation, and streamed: requests that carry many
-        meetings can take longer than a plain request is allowed to wait."""
-        self.last_error = None
-        try:
-            with self._get_client().with_options(timeout=timeout).messages.stream(
-                model=self._cfg.claude_model,
-                max_tokens=32000,
-                output_config={"effort": effort},
-                system=system,
-                messages=messages,
-            ) as stream:
-                response = stream.get_final_message()
-        except Exception as exc:  # noqa: BLE001 - mapped to a message for the window
-            self.last_error = _api_error(exc)
-        else:
-            if response.stop_reason in ("refusal", "max_tokens"):
-                self.last_error = f"Claude stopped early ({response.stop_reason})"
-            else:
-                text = "".join(b.text for b in response.content if b.type == "text").strip()
-                if text:
-                    return text
-                self.last_error = "Claude returned no text"
-        log.warning(self.last_error)
-        return None
+        """Like _call, but for a whole conversation."""
+        return self._run(system, messages, effort=effort, timeout=timeout, field="", stream=True)
 
     def ask_meeting(self, meeting: str, question: str, thread: list[tuple[str, str]] = ()) -> str | None:
         """Answer a question about one meeting; thread holds earlier (question, answer) pairs."""
@@ -275,9 +313,38 @@ def _api_error(exc: Exception) -> str:
     if isinstance(exc, anthropic.APIConnectionError):
         return "Could not reach the Claude API"
     if isinstance(exc, (anthropic.AnthropicError, TypeError)):  # TypeError: no credentials
-        return "No Claude API key found (set ANTHROPIC_API_KEY in .env)"
+        return NO_KEY
     log.exception("Unexpected error from Claude")
     return f"Claude call failed: {exc}"
+
+
+def _schema(field: str) -> dict:
+    return {"type": "object", "properties": {field: {"type": "string"}},
+            "required": [field], "additionalProperties": False}
+
+
+def _json_instruction(field: str) -> str:
+    if not field:
+        return ""
+    return (f'\n\nReply with a JSON object of the form {{"{field}": "..."}} and nothing else: '
+            "no code fences, no text before or after it.")
+
+
+def _strip_thinking(text: str) -> str:
+    """Some NVIDIA-hosted models put their reasoning in <think> tags before the answer."""
+    return re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.S).strip()
+
+
+def _json_field(text: str, field: str) -> str:
+    """The value of `field` from a JSON reply, tolerating code fences around it; "" if absent."""
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return ""
+    try:
+        return str(json.loads(text[start:end + 1])[field]).strip()
+    except (ValueError, KeyError, TypeError):
+        return ""
 
 
 _QA_COMMON = """\

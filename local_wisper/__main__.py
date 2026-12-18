@@ -58,10 +58,10 @@ def _check(cfg) -> int:
         brain = Brain(cfg)
         reply = brain.ask("Reply with the single word: ready")
         if reply:
-            print(f"[ok]   Claude ({cfg.claude_model}) replied: {reply}")
+            print(f"[ok]   {brain.last_provider} replied: {reply}")
         else:
             ok = False
-            print(f"[FAIL] Claude: {brain.last_error}")
+            print(f"[FAIL] Language model: {brain.last_error}")
     return 0 if ok else 1
 
 
