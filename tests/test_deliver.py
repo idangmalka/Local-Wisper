@@ -417,18 +417,24 @@ def test_the_real_write_refuses_to_replace_a_newer_copy(monkeypatch):
 
 
 @pytest.mark.parametrize("order", [(13, 50000), (50000, 13)])
-def test_the_text_of_a_copy_that_is_too_big_is_kept(monkeypatch, order):
-    def read(fmt, limit=clipboard.SAVE_MAX_BYTES):
-        if fmt != 13:
+@pytest.mark.parametrize("picture", [900, 5000])  # too big together with the text, or already alone
+def test_the_text_of_a_copy_that_is_too_big_is_kept(monkeypatch, order, picture):
+    text = b"a\0" * 75
+
+    def read(fmt, limit=1000):
+        data = text if fmt == 13 else b"p" * picture
+        if len(data) > limit:
             raise ClipboardError("too much")
-        return b"a\0\0\0"
+        return data
+
+    monkeypatch.setattr(clipboard, "SAVE_MAX_BYTES", 1000)
 
     monkeypatch.setattr(clipboard, "_opened", lambda: contextlib.nullcontext(SimpleNamespace(written=0)))
     monkeypatch.setattr(clipboard, "sequence_number", lambda: 7)
     monkeypatch.setattr(clipboard, "_worth_saving", lambda: list(order))
     monkeypatch.setattr(clipboard, "_read", read)
     saved = clipboard.save()
-    assert saved.formats == ((13, b"a\0\0\0"),) and saved.sequence == 7
+    assert saved.formats == ((13, text),) and saved.sequence == 7
 
 
 def test_closing_stops_typing_and_keeps_the_rest(desktop, monkeypatch):

@@ -178,7 +178,7 @@ def save() -> Snapshot | None:
                     try:
                         data = _read(fmt, room)
                     except ClipboardError:
-                        if fmt == CF_UNICODETEXT or CF_UNICODETEXT not in wanted:
+                        if CF_UNICODETEXT not in wanted:
                             raise
                         log.info("The clipboard holds too much to keep; keeping its text")
                         text = _read(CF_UNICODETEXT)

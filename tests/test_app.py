@@ -527,6 +527,21 @@ def test_a_meeting_ends_even_if_saving_what_was_said_breaks(app, monkeypatch, tm
     assert ended == [(None, "The meeting could not be saved")] and recorder._stop.is_set()
 
 
+def test_a_slow_notification_does_not_hold_up_the_next_recording(app):
+    settled(app)
+    app.cfg = dataclasses.replace(app.cfg, overlay="off")
+    shown, release = threading.Event(), threading.Event()
+    app.tray.notify = lambda *a: shown.set() or release.wait(5)
+    app.stt.fail = 1
+    hold(app)
+    assert shown.wait(3)
+    started = time.monotonic()
+    app._on_start()
+    took = time.monotonic() - started
+    release.set()
+    assert took < 0.5 and app._recording_id
+
+
 def test_a_paste_that_fails_while_closing_keeps_the_recording(app):
     app.deliverer.slow, app.deliverer.outcome = True, Outcome("copied", "failed")
     hold(app)
