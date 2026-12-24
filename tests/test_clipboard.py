@@ -181,3 +181,47 @@ assert raises(c.restore, old, ours) and c.read_text() == "newer"
 c.restore(old, c.sequence_number())
 assert c.read_text() == ""
 """)
+
+
+def test_reading_a_copy_brings_the_old_clipboard_back_even_if_that_takes_long():
+    private("""
+def text(): return c.read_text()
+c.write_text("old"); old = c.save()
+assert c.read_copied(c.write_text("copied"), old) == "copied" and text() == "old"
+
+number = c.write_text("copied"); c.write_text("newer")
+assert raises(c.read_copied, number, old) and text() == "newer"
+
+read = c._read
+def slow(fmt, limit=c.SAVE_MAX_BYTES):
+    time.sleep(1.5); return read(fmt, limit)
+number = c.write_text("copied"); c._read = slow
+assert raises(c.read_copied, number, old)
+c._read = read; time.sleep(1.5)
+assert text() == "old"
+""")
+
+
+def test_text_that_is_only_supplied_when_read_is_not_a_new_copy():
+    private("""
+from ctypes import wintypes as w
+Proc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+u.DefWindowProcW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]; u.DefWindowProcW.restype = ctypes.c_ssize_t
+u.SetWindowLongPtrW.argtypes = [w.HWND, ctypes.c_int, V]; u.SetWindowLongPtrW.restype = V
+def answer(hwnd, message, wparam, lparam):
+    if message == 0x0305:  # WM_RENDERFORMAT
+        c.user32.SetClipboardData(13, c._allocate("copied\\0".encode("utf-16-le"))); return 0
+    return u.DefWindowProcW(hwnd, message, wparam, lparam)
+proc, ready = Proc(answer), threading.Event()
+def owner():
+    hwnd = c.user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)
+    u.SetWindowLongPtrW(hwnd, -4, ctypes.cast(proc, V))
+    c.user32.OpenClipboard(hwnd); c.user32.EmptyClipboard()
+    c.user32.SetClipboardData(13, None); c.user32.CloseClipboard()
+    ready.set(); message = w.MSG()
+    while u.GetMessageW(ctypes.byref(message), None, 0, 0) > 0: u.DispatchMessageW(ctypes.byref(message))
+c.write_text("old"); old = c.save()
+threading.Thread(target=owner, daemon=True).start(); ready.wait()
+assert c.read_copied(c.sequence_number(), old) == "copied" and c.read_text() == "old"
+import os; os._exit(0)
+""")

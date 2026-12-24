@@ -65,6 +65,10 @@ class ClipboardError(Exception):
     """The clipboard could not be opened, read or written."""
 
 
+class Overtaken(ClipboardError):
+    """Something else was copied meanwhile, so the clipboard was left alone."""
+
+
 @dataclass(frozen=True)
 class Snapshot:
     formats: tuple[tuple[int, bytes], ...]  # in the owner's order of preference; empty: nothing was copied
@@ -131,7 +135,7 @@ def _replace(formats: list[tuple[int, bytes]], expected: int = 0) -> int:
             blocks.append((fmt, _allocate(data)))
         with _opened() as opened:
             if expected and sequence_number() != expected:
-                raise ClipboardError("something else was copied meanwhile")
+                raise Overtaken("something else was copied meanwhile")
             if not user32.EmptyClipboard():
                 raise ClipboardError(f"could not empty the clipboard (error {ctypes.get_last_error()})")
             while blocks:
@@ -219,11 +223,54 @@ def read_text() -> str:
     data = result[0] if result else ClipboardError("the program that copied is too slow")
     if isinstance(data, ClipboardError):
         raise data
+    return _decoded(data)
+
+
+def _decoded(data: bytes | None) -> str:
     return data.decode("utf-16-le", errors="replace").split("\0", 1)[0] if data else ""
 
 
-def write_text(text: str, private: bool = True) -> int:
-    """Replace the clipboard with `text`; returns the new sequence number, or 0 if
+def read_copied(number: int, previous: Snapshot | None) -> str:
+    """The text of the copy with this number, and `previous` put back in its place. Raises if something else has
+    been copied since, which then stays, or if the text does not come in time. `previous` still returns then, as
+    soon as the slow program lets go of the clipboard."""
+    result: list[str | ClipboardError] = []
+    answered = threading.Event()
+
+    def read() -> None:
+        after = number
+        try:
+            with _opened():
+                if sequence_number() != number:
+                    raise Overtaken("something else was copied meanwhile")
+                try:
+                    data = _read(CF_UNICODETEXT)
+                finally:
+                    after = sequence_number()  # reading can itself raise it, see save()
+            result.append(_decoded(data))
+        except ClipboardError as exc:
+            result.append(exc)
+        finally:
+            answered.set()
+        if previous is None or isinstance(result[0], Overtaken):
+            return
+        try:
+            restore(previous, after)
+        except ClipboardError as exc:
+            log.warning("Could not bring the old clipboard back: %s", exc)
+
+    thread = threading.Thread(target=read, name="clipboard", daemon=True)  # see save()
+    thread.start()
+    if not answered.wait(LOCKED_SECONDS + SAVE_SECONDS):
+        raise ClipboardError("the program that copied is too slow")
+    thread.join(LOCKED_SECONDS + 0.1)
+    if isinstance(result[0], ClipboardError):
+        raise result[0]
+    return result[0]
+
+
+def write_text(text: str, private: bool = True, expected: int = 0) -> int:
+    """Replace the clipboard with `text`, if its number still is `expected` (0: always); returns the new sequence number, or 0 if
     something else was copied right after it. Private text stays out of
     the clipboard history, the cloud clipboard and clipboard managers."""
     formats = [(CF_UNICODETEXT, (text + "\0").encode("utf-16-le", errors="replace"))]

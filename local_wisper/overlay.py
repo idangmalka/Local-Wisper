@@ -470,6 +470,18 @@ class Overlay:
                 self._pending = None
         self._post(apply)
 
+    def forget_retry(self) -> None:
+        """The failed recordings are being tried again or were forgotten: drop the message that offers it."""
+        def offers(segs: tuple) -> bool:
+            return bool(segs) and segs[-1][:2] == ("button", "retry")
+
+        def apply() -> None:
+            if self._pending is not None and offers(self._pending[1]):
+                self._pending = None
+            if self._state == "error" and offers(self._message):
+                self._rest()
+        self._post(apply)
+
     def error(self, message: str, retry: bool = False) -> None:
         """A failure, shown a little longer and for as long as the mouse is on it."""
         segs = (("icon", "error", look.RED), ("text", message, look.TEXT))

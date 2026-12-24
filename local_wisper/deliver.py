@@ -228,11 +228,21 @@ class Deliverer:
         Remote text is not marked private: the remote client might then not send it across."""
         with self._lock:
             self._cancel_timer()
-            if self._restore and (self._original is None or clipboard.sequence_number() != self._ours):
-                self._original = clipboard.save()
-                if self._original is None:
-                    log.warning("The clipboard could not be saved, so it will not come back after this paste")
-            self._ours, self._our_text = clipboard.write_text(text, private=private), text
+            for _ in range(PASTE_ATTEMPTS):
+                expected = self._ours
+                if self._restore and (self._original is None or clipboard.sequence_number() != self._ours):
+                    self._original = clipboard.save()
+                    if self._original is None:
+                        log.warning("The clipboard could not be saved, so it will not come back after this paste")
+                    expected = self._original.sequence if self._original else 0
+                try:
+                    # A copy made since then is not in what we saved, so it must not be overwritten.
+                    self._ours = clipboard.write_text(text, private=private, expected=expected if self._restore else 0)
+                except clipboard.Overtaken:
+                    continue
+                self._our_text = text
+                return
+            raise ClipboardError("other programs keep replacing it")
 
     def _put_back_later(self, delay: float) -> None:
         with self._lock:

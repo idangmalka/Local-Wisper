@@ -515,6 +515,32 @@ def test_a_meeting_that_breaks_stops_recording(app, monkeypatch, tmp_path):
     assert not capture.is_alive()
 
 
+def test_a_meeting_ends_even_if_saving_what_was_said_breaks(app, monkeypatch, tmp_path):
+    from local_wisper.meeting import MeetingRecorder
+
+    ended = []
+    recorder = MeetingRecorder(dataclasses.replace(Config(), meeting_folder=str(tmp_path), meeting_speakers=False),
+                               app.stt, app.brain, lambda path, message: ended.append((path, message)))
+    monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)
+    monkeypatch.setattr(recorder, "_rescue", lambda: 1 / 0)
+    recorder._transcribe_and_finish()
+    assert ended == [(None, "The meeting could not be saved")] and recorder._stop.is_set()
+
+
+def test_a_request_tried_again_uses_the_window_in_front(app, monkeypatch):
+    selected = []
+    monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: selected.append(a.name) or "")
+    app.stt.fail = 1
+    hold(app, ask=True)
+    wait(lambda: app._failed)
+    settled(app)
+    monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Slack"))
+    app._on_action("retry")
+    wait(lambda: app.deliverer.done)
+    assert selected == ["Notepad", "Slack"] and app.deliverer.done[0][1].name == "Slack"
+    assert "forget_retry" in app.overlay.names()
+
+
 def test_one_bad_piece_does_not_end_a_meeting(app, monkeypatch, tmp_path):
     from local_wisper.meeting import MeetingRecorder
 

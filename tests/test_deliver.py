@@ -17,6 +17,10 @@ OWNERS = {11: 10}  # window 11 is a popup of the editor
 IMAGE = Snapshot(((8, b"picture"),))
 
 
+class SavedText(str):
+    """A snapshot of copied text that still compares as that text."""
+
+
 class Desktop:
     def __init__(self):
         self.now, self.events = 0.0, []       # events: (time, function), run as the clock passes them
@@ -47,7 +51,9 @@ class Desktop:
             raise ClipboardError("locked")
         self.clip, self.sequence = contents, self.sequence + 1
 
-    def write_text(self, text, private=True):
+    def write_text(self, text, private=True, expected=0):
+        if expected and self.sequence != expected:
+            raise clipboard.Overtaken("something else was copied")
         self.copy(text)
         self.private = private
         return self.sequence
@@ -57,8 +63,20 @@ class Desktop:
             raise ClipboardError("locked")
         return self.clip if isinstance(self.clip, str) else ""
 
+    def read_copied(self, number, previous):
+        if self.sequence != number:
+            raise clipboard.Overtaken("something else was copied")
+        text = self.read_text()
+        if previous is not None:
+            self.copy(previous)
+        return text
+
     def save(self):
-        return self.clip if self.saveable and not self.locked else None
+        if not self.saveable or self.locked:
+            return None
+        saved = SavedText(self.clip) if isinstance(self.clip, str) else Snapshot(self.clip.formats)
+        object.__setattr__(saved, "sequence", self.sequence)
+        return saved
 
     # keyboard
     def send_keys(self, *events, gap=0.0):
@@ -95,7 +113,7 @@ def desktop(monkeypatch):
         GetAncestor=lambda hwnd, kind: OWNERS.get(hwnd, hwnd) if kind == 3 else hwnd))  # GA_ROOTOWNER
     monkeypatch.setattr(context, "is_elevated", lambda app: app.hwnd in d.elevated)
     monkeypatch.setattr(context, "foreground_app", lambda: {10: EDITOR, 20: OTHER, 30: JUMP}.get(d.front))
-    for name in ("save", "write_text", "read_text"):
+    for name in ("save", "write_text", "read_text", "read_copied"):
         monkeypatch.setattr(clipboard, name, getattr(d, name))
     monkeypatch.setattr(clipboard, "restore", lambda snapshot, expected=0: d.copy(snapshot))
     monkeypatch.setattr(clipboard, "sequence_number", lambda: d.sequence)
@@ -366,6 +384,24 @@ def test_a_second_copy_by_an_unknown_program_is_left_alone(desktop, monkeypatch)
     assert context.copy_selection(EDITOR) == "from elsewhere" and desktop.clip == IMAGE
 
 
+@pytest.mark.parametrize("earlier", [False, True])  # with and without a paste whose restore is still to come
+def test_a_copy_made_just_before_we_write_is_not_lost(desktop, monkeypatch, earlier):
+    deliverer = Deliverer(True)
+    if earlier:
+        deliverer.deliver("first", EDITOR)
+    write, raced = desktop.write_text, []
+
+    def write_text(text, private=True, expected=0):
+        if not raced:
+            raced.append(desktop.copy("from the user"))
+        return write(text, private, expected)
+
+    monkeypatch.setattr(clipboard, "write_text", write_text)
+    assert deliverer.deliver("dictated", EDITOR) == Outcome("pasted")
+    desktop.sleep(5)
+    assert desktop.pasted[-1] == (10, "dictated") and desktop.clip == "from the user"
+
+
 def test_closing_stops_typing_and_keeps_the_rest(desktop, monkeypatch):
     deliverer = Deliverer(True)
     typed = remote_typing(desktop, monkeypatch, lambda count: count == 15 and deliverer.stop())
@@ -474,7 +510,7 @@ def test_a_number_that_reading_the_clipboard_raised_is_not_a_new_copy(desktop, m
 def test_a_copy_right_after_ours_is_not_taken_for_ours(desktop, monkeypatch):
     write = desktop.write_text
 
-    def raced(text, private=True):  # the first time, another program writes before we know our number
+    def raced(text, private=True, expected=0):  # the first time, another program writes before we know our number
         write(text, private)
         if desktop.clip == "dictated" and not raced.done:
             raced.done = True
@@ -493,7 +529,7 @@ def test_a_copy_right_after_ours_is_not_taken_for_ours(desktop, monkeypatch):
 def test_copied_is_only_said_when_it_is(desktop, monkeypatch, times):
     left = [times]
 
-    def raced(text, private=True):
+    def raced(text, private=True, expected=0):
         desktop.write_text(text, private)
         if left[0]:
             left[0] -= 1

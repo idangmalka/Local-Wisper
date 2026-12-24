@@ -80,7 +80,7 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (r"(?<![\w'])([a-z]) [-\u2013] (?=\d+(?![\w'])|" + _VARIABLE + ")", r"\1 minus "),
     (r"(?<![\w'.])(\d+(?:\.\d+)?) [-\u2013] (?=" + _VARIABLE + ")", r"\1 minus "),
     # 5-10 are two numbers (555-1234 was handled before).
-    (r"(?<=\d)[-\u2013](?=[$\u20ac\u00a3]?\d)", " | "),
+    (r"(?<=\d) *[-\u2010-\u2013\u2015] *(?=[$\u20ac\u00a3]?\d)", " | "),
     (r"\bper cent\b", "percent"),
     # Spellings that count as the same, written one way.
     (r"\bwon't\b", "will not"), (r"\b(?:can't|cannot)\b", "can not"), (r"n't\b", " not"), (r"\b(?:let's|lets)\b", "let us"),

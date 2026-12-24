@@ -340,12 +340,14 @@ class App:
             app = self._front_app()
             for job in jobs:
                 job.target = app
-                job.pressed_in = job.pressed_in or app
+                job.pressed_in = app  # a request then edits what is selected there, not in a window left behind
                 job.released_at = job.recorded_at = time.monotonic()
                 job.retried, job.delivering, job.uncertain = True, False, False
                 self._busy += 1
                 self._pending.append(job)
                 self.jobs.put(job)
+            if jobs:
+                self.overlay.forget_retry()  # it is answered; a new failure brings a new message
             self._show()
         self._tray_state("menu")
 
@@ -355,6 +357,7 @@ class App:
         for job in jobs:
             if job.saved:
                 unfinished.forget(job.saved)
+        self.overlay.forget_retry()
         self._tray_state("menu")
 
     def _load_unfinished(self) -> None:

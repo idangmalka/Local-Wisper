@@ -398,22 +398,14 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     owner = _copied_by(app)
     # A second change may be the app adding formats, but only if the clipboard is known to be the app's.
     ours = in_front(app) and (owner is True or (owner is None and copied == first))
-    try:
-        text = clipboard.read_text() if ours else ""
-        if clipboard.sequence_number() != copied:
-            ours = False  # something else was copied while we read
-        if not ours:
-            log.info("Something else was copied at the same moment; not using it as the selection")
-        return text or None if ours else None
-    except ClipboardError:
-        log.warning("Could not read the copied selection", exc_info=True)
+    if not ours:
+        log.info("Something else was copied at the same moment; not using it as the selection")
         return None
-    finally:
-        if previous is not None and ours and clipboard.sequence_number() == copied:
-            try:
-                clipboard.restore(previous, copied)
-            except ClipboardError:
-                log.warning("Could not bring the old clipboard back", exc_info=True)
+    try:
+        return clipboard.read_copied(copied, previous) or None
+    except ClipboardError as exc:
+        log.warning("Could not read the copied selection: %s", exc)
+        return None
 
 
 def _copied_by(app: ForegroundApp) -> bool | None:

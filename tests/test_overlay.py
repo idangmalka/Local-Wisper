@@ -667,6 +667,25 @@ def test_a_message_that_work_replaces_at_once_is_shown_afterwards(pill):
     assert pill.run(1).view == "idle"
 
 
+def test_a_failure_that_is_tried_again_is_not_shown_again(pill):
+    pill.o.recording()
+    pill.o.error("Speech engine isn't answering", retry=True)  # waits for the recording to end
+    pill.o.forget_retry()
+    pill.o.idle()
+    assert pill.run(0.5).view == "idle"
+    pill.o.error("Speech engine isn't answering", retry=True)
+    pill.o.forget_retry()  # Retry was clicked at once
+    pill.o.working()
+    pill.run(1)
+    pill.o.done()
+    assert pill.run(1).view != "error"
+    pill.o.recording()
+    pill.o.error("No microphone found")  # trying a recording again does not answer this one
+    pill.o.forget_retry()
+    pill.o.idle()
+    assert pill.run(0.5).view == "error"
+
+
 def test_a_waiting_copied_notice_can_be_dropped(pill):
     pill.o.recording()
     pill.o.notice("copied", "Copied", "press Ctrl+V to paste")

@@ -207,7 +207,8 @@ class Brain:
     def clean(self, transcript: str, app: str = "", words: Sequence[str] = (),
               snippet_list: Sequence[dict] = ()) -> str:
         """Cleaned dictation with snippets expanded. Always returns something to paste: without a
-        usable answer in time, the transcript with simple local tidying (last_error says why).
+        usable answer in time, the transcript with simple local tidying. last_error says why no answer came; it
+        stays None if there was one that changed too much, since the user has nothing to do about that.
         App, dictionary and snippets go in the user message so the system prompt stays the same,
         which lets the model keep it prepared between requests.
         """

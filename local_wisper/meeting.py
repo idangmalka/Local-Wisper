@@ -278,7 +278,11 @@ class MeetingRecorder:
             path, message = self._write_up()
         except Exception:
             log.exception("Could not finish the meeting")
-            path, message = self._rescue()
+            path, message = None, "The meeting could not be saved"
+            try:
+                path, message = self._rescue()
+            except Exception:
+                log.exception("Could not save the transcript")
             self.status = "writing"
             self._stop.set()  # nobody could stop the recording once the app thinks it is over
             for thread in self._threads:

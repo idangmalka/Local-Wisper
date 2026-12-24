@@ -28,8 +28,9 @@ recording that is still being worked on or waiting to be tried again.
    ```
 
    A copy started as administrator may not show here. If a tray icon is still there, do not go on.
-5. If there were failed recordings, check that they were saved. This lists every saved one by the time it was made;
-   there should be one for each that failed. If one is missing (a full disk, for example), stop and find out why first.
+5. If there were failed recordings, check that they were saved. Each name is the date and time the recording was made,
+   so go by the times, not by how many there are: an old file may be left over. If one is missing (a full disk, for
+   example), stop and find out why first.
 
    ```powershell
    Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue | Select-Object Name, Length
@@ -59,8 +60,9 @@ copy made before the switch. Putting everything back would remove the newer hist
 
 1. Only the first time, get the new version ready while the old one keeps running. If the new folder already exists, skip
    this step: it has its own settings and keys by now, and these lines would put the old ones back. If a line fails, the
-   rest does not run; do not go on. To finish one that stopped halfway (no `.venv\Scripts\pythonw.exe` in the new
-   folder), run `uv sync` in that folder, and copy `.env` only if it is not there yet.
+   rest does not run; do not go on. To finish one that stopped halfway, run `uv sync` in the new folder until it ends without an
+   error (it can be run again at any time; a `.venv` folder alone does not mean it finished), and copy `.env` only if it
+   is not there yet.
 
    ```powershell
    & {
@@ -74,6 +76,11 @@ copy made before the switch. Putting everything back would remove the newer hist
    if ($LASTEXITCODE) { throw 'The installation failed.' }
    }
    ```
+
+   Settings do not come along by themselves. Before the first start, compare `config.toml` in the two folders and copy
+   over each value you had changed, such as the hotkeys, `folder` or `vocabulary`. If the old one has `enabled = false`
+   under `[claude]`, set that in the new one too, or it sends your words to the Mac. Leave `model` under `[claude]`,
+   `language` and the new `[mac]` part as they are in the new file, unless you mean to change them.
 
 2. Close the old version as above. Dictation is away from here until step 4.
 3. Copy the shared files, on this computer only, into a new folder each time:
