@@ -19,7 +19,7 @@ from fractions import Fraction
 from itertools import product
 from typing import NamedTuple
 
-from .tidy import FILLER, without_commands
+from .tidy import without_commands, without_fillers
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ _MEASURES = {"$": "dollar", "dollar": "dollar", "dollars": "dollar", "buck": "do
 
 _NUMBER_WORD = "|".join([*_UNITS, *_TENS, *_SCALES, r"\d+"])
 _REWRITES = [(re.compile(pattern), new) for pattern, new in (
+    (r"(?<![\w.])[a-z](?:\.[a-z])+(?!\w)", lambda m: m[0].replace(".", "")),  # U.K.
     (r"(?<=\d),(?=\d{3})", ""), (r"(?<![\w.])\.(?=\d)", "0."), (r"\s*\bo'?clock\b", ""), (r"(?<=\d)(?:st|nd|rd|th)\b", ""),
     (r"(?<=\d)\s*\u00bd", " and a half"), (r"(?<=\d)\s*\u00bc", " and a quarter"), (r"(?<=\d)\s*\u00be", " and three quarters"),
     ("\u00bd", " half "), ("\u00bc", " quarter "),
@@ -66,9 +67,9 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (rf"\b({_NUMBER_WORD}) and (?:a|one) quarter\b", r"\1 point two five"),
     (rf"\b({_NUMBER_WORD}) and three quarters\b", r"\1 point seven five"),
     (r"\b(first|second|third|fourth) quarter\b", r"q \1"),
-    (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^|(?<=[\w)]) *\*\* *(?=[\w(])", " to the power of "),
+    (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^|(?<=[\w)]) *\*\* *(?=-?[\w(])", " to the power of "),
     (r"(?<=\d)e-(?=\d)", " e minus "), (rf"(?:(?<=\d)|\b({_NUMBER_WORD}) )\s*([ap])\.? ?m\b", r"\1 \2m-time"),
-    ("/", " slash "), (r"\+", " plus "), (r"(?<=[\w)]) *(?:\*|\u00d7) *(?=[\w(])", " times "),
+    ("/", " slash "), (r"\+", " plus "), (r"(?<=[\w)]) *(?:\*|\u00d7) *(?=-?[\w(])", " times "),
     ("<=|\u2264", " less than or equal to "), (">=|\u2265", " greater than or equal to "), ("!=|\u2260", " does not equal "),
     ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
@@ -93,7 +94,7 @@ class _Token(NamedTuple):
     text: str
     run: int = -1  # numbers said or written without a word between them share this
     pause: bool = False  # punctuation follows
-    stop: bool = False  # ...that ends a sentence or a line
+    stop: str = ""  # "sentence" or "line" if that ends here too
 
 
 # --- reading a text -----------------------------------------------------------------
@@ -101,7 +102,8 @@ class _Token(NamedTuple):
 
 def _tokens(text: str, written: bool = False) -> list[_Token]:
     """`written`: digits in groups, as in 555-1234 and 9:05, may stand for digits said one by one."""
-    text = FILLER.sub("", text.lower().replace("\u2019", "'").replace("\u2212", "-").replace("|", " pipe "))
+    text = text.lower().replace("\n", " ; ")  # so that it is not lost together with an "um"
+    text = without_fillers(text.replace("\u2019", "'").replace("\u2212", "-").replace("|", " pipe "))
     text = re.sub(r"(?<![\d:])(\d{1,2}):00(?![\d:])", r"\1", text)  # 3:00
     if written:
         text = re.sub(r"(?<![\d-])((?:\d{3}-)?\d{3})-(\d{4})(?![\d-])", lambda m: m[1].replace("-", " ") + " " + m[2], text)
@@ -109,16 +111,17 @@ def _tokens(text: str, written: bool = False) -> list[_Token]:
     text = re.sub(r"(?<=\d):(?=\d)", " | ", text)
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
-    raw = re.findall(r"\u27e6\s*s\s*\d+\s*\u27e7|\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014\n]+", text)
+    raw = re.findall(r"\u27e6\s*s\s*\d+\s*\u27e7|\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014]+", text)
     found: list[_Token] = []
     sign = symbol = ""
     i = 0
     while i < len(raw):
         word = raw[i]
         following = raw[i + 1] if i + 1 < len(raw) else ""
-        if word[0] in ",.;:!?\u2026\u2014\n":
+        if word[0] in ",.;:!?\u2026\u2014":
             if found:
-                found[-1] = found[-1]._replace(pause=True, stop=word.strip(",\u2014") != "")
+                stop = "line" if ";" in word else "sentence" if word.strip(",\u2014") else ""
+                found[-1] = found[-1]._replace(pause=True, stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
         elif word == "|":
             pass
         elif word[0] == "\u27e6":
@@ -299,22 +302,22 @@ def _best_match(tokens: list[_Token], start: int, target: str) -> int:
 def _find_triggers(row: list[_Token], triggers: Sequence[list[_Token]]) -> dict[int, tuple[int, int, bool]]:
     """Where a snippet was asked for: start -> (end, its number, whether it was said to the letter). As without
     a model, the first and longest counts: "my address in London" is not "my address". One that was only nearly
-    said gives way, unless it is longer; if two were equally nearly said, neither may be used (number 0)."""
+    said gives way, unless it is longer; if it is unclear which was meant, none may be used (number 0)."""
     spans: dict[int, tuple[int, int, bool]] = {}
     sizes = {(i, number): _said_at(row, i, trigger) for i in range(len(row))
              for number, trigger in enumerate(triggers, 1)}
     taken = 0
     for i in range(len(row)):
         exact = [(size, -number) for number in range(1, len(triggers) + 1)
-                 for size, to_the_letter in [sizes[i, number]] if to_the_letter]
+                 for size, how in [sizes[i, number]] if how == "exact"]
         if exact and i >= taken:
             size, number = max(exact)
             taken = i + size
             spans[i] = taken, -number, True
     taken = 0
     for i in range(len(row)):
-        nearly = [(size, number) for number in range(1, len(triggers) + 1)
-                  for size, to_the_letter in [sizes[i, number]] if size and not to_the_letter]
+        nearly = [(size, number if how == "nearly" else 0) for number in range(1, len(triggers) + 1)
+                  for size, how in [sizes[i, number]] if how in ("nearly", "unclear")]
         if not nearly or i < taken:
             continue
         size = max(nearly)[0]
@@ -329,24 +332,28 @@ def _find_triggers(row: list[_Token], triggers: Sequence[list[_Token]]) -> dict[
     return spans
 
 
-def _said_at(before: list[_Token], i: int, trigger: list[_Token]) -> tuple[int, bool]:
-    """How many tokens from `i` are this trigger, 0 if it was not said here, and whether to the letter. Strict,
+def _said_at(before: list[_Token], i: int, trigger: list[_Token]) -> tuple[int, str]:
+    """How many tokens from `i` are this trigger, 0 if it was not said here, and how ("exact", "nearly", "unclear"). Strict,
     because the wrong one puts in something else entirely ("my home address", "my work address")."""
     row = before[i:i + len(trigger)]
     if not trigger or before[i].text[0] != trigger[0].text[0]:
-        return 0, False
-    if any(a.stop and not b.stop for a, b in zip(row[:-1], trigger)):
-        return 0, False  # "Send my address. In London we ..."
+        return 0, ""
+    if any(t.stop == "line" for t in row[:-1]):
+        return 0, ""
     if [t[:2] for t in row] == [t[:2] for t in trigger]:
-        return len(trigger), True
+        # "Send my address. In London we ...": is "my address in London" meant?
+        stopped = any(a.stop and not b.stop for a, b in zip(row[:-1], trigger))
+        return len(trigger), "unclear" if stopped else "exact"
     joined = "".join(t.text for t in trigger)
     for n in range(1, len(trigger) + 4):
         if "".join(t.text for t in before[i:i + n]) == joined:  # "sign off", "signoff"
-            return n, False
+            return n, "unclear" if any(t.stop for t in before[i:i + n - 1]) else "nearly"
     close = len(row) == len(trigger) and all(
         a.kind == b.kind and (a.text == b.text or a.kind == "word" and _same_word(a.text, b.text))
         for a, b in zip(row, trigger))
-    return (len(trigger) if close else 0), False
+    if not close:
+        return 0, ""
+    return len(trigger), "unclear" if any(t.stop for t in row[:-1]) else "nearly"
 
 
 def asked_snippets(text: str, triggers: Sequence[str]) -> list[tuple[int, int, int]]:
@@ -374,7 +381,8 @@ def asked_snippets(text: str, triggers: Sequence[str]) -> list[tuple[int, int, i
             if last is not None and (count(first - 1) if first > word else 0) == start - done:
                 a, b = words[first].start(), words[last].end()
                 a += len(re.match(r"[^\w$\u20ac\u00a3@#/+-]*", text[a:b])[0])
-                b -= len(re.search(r"[^\w%+]*$", text[a:b])[0])
+                if b == len(text) or not re.search(r"\w\.\w\.$", text[a:b]):  # the last dot of "U.K." belongs to it
+                    b -= len(re.search(r"[^\w%+]*$", text[a:b])[0])
                 found.append((a, b, number))
                 word, done = last + 1, end
                 break
@@ -606,6 +614,7 @@ def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), t
 
 
 def _problem(heard: str, cleaned: str, dictionary: Sequence[str], triggers: Sequence[str]) -> str:
+    heard = " ".join(heard.split())
     # What was said can be written in more than one way.
     said = {t for text in {heard, without_commands(heard)} for t in (text, _clock_times(text))}
     written = {cleaned, re.sub(r"(?<![\d/])1/2(?![\d/])", "half", cleaned)}

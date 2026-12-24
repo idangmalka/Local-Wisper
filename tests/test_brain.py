@@ -206,8 +206,8 @@ def test_every_way_leads_to_the_same_snippet(mac, answer, heard, expected):
 
 
 @pytest.mark.parametrize("heard, expected", [
-    ("send my address in Londen now", "Send my address in Londen now"),  # which one is not clear: neither
-    ("send my address. In London we meet", "Send HOME. In London we meet"),
+    ("send my address in Londen now", "Send my address in Londen now"),
+    ("send my address. In London we meet", "Send my address. In London we meet"),  # which one is not clear: neither
     ("um (my address), my  address in London! 25 my address", "(HOME), WORK! 25 HOME"),
     ("send twenty five to my address and nine thirty to my address in London", "Send twenty five to HOME and nine thirty to WORK"),
 ])
@@ -215,3 +215,20 @@ def test_snippets_without_a_model(mac, heard, expected):
     stored = [{"trigger": "my address", "text": "HOME"}, {"trigger": "my address in London", "text": "WORK"}]
     mac.answer = fail
     assert mac.brain.clean(heard, "", [], stored) == expected
+
+
+@pytest.mark.parametrize("answer", ["\u27e6S2\u27e7", "\u27e6S1\u27e7", None, "off"])
+@pytest.mark.parametrize("heard, expected", [
+    ("My email new paragraph work starts Monday.", "HOME\n\nWork starts Monday."),
+    ("My email um new line, work starts Monday.", "HOME\nWork starts Monday."),
+    ("My email in the U.K. starts Monday.", "UK starts Monday."),
+    ("My email in the UK starts Monday.", "UK starts Monday."),
+])
+def test_line_breaks_and_initials_around_snippets(mac, answer, heard, expected):
+    stored = [{"trigger": "my email", "text": "HOME"}, {"trigger": "my email work", "text": "WORK"},
+              {"trigger": "my email in the U.K.", "text": "UK"}]
+    mac.answer = fail if answer is None else lambda body: reply(f"{answer} starts Monday.")
+    if answer == "off":
+        assert Brain(Config(claude_enabled=False)).clean("My email in the UK", "", [], stored) == "UK"
+    else:
+        assert mac.brain.clean(heard, "", [], stored) == expected

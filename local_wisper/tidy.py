@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-FILLER = re.compile(r"(?:(?<=[\s,])|^)(?:um+|uh+|uhm+|erm+|hmm+|mm+)\b[,.…]*\s*", re.IGNORECASE)
+_FILLER = re.compile(r"(?:(?<=[\s,])|^)(?:um+|uh+|uhm+|erm+|hmm+|mm+)\b[,.…]*\s*", re.IGNORECASE)
 # Only words nobody means twice; "that that" and "had had" can be right.
 _STUTTER = re.compile(r"\b(the|a|an|i|to|we|is|in|and|it|of|you|my|for|on|this|with)(?:[,\s]+\1\b)+", re.IGNORECASE)
 _COMMAND = re.compile(r"[\s,.]*\b(bullet point|new line|new paragraph|question mark|exclamation (?:mark|point)|"
@@ -30,8 +30,10 @@ def _commands(text: str) -> list[re.Match]:
 
 
 def without_commands(text: str) -> str:
+    """The text without spoken formatting; a new line or paragraph stays as a line break."""
     for match in reversed(_commands(text)):
-        text = f"{text[:match.start()]} {text[match.end():]}"
+        gap = "\n" if match[1].lower().startswith("new") else " "
+        text = f"{text[:match.start()]}{gap}{text[match.end():]}"
     return text
 
 
@@ -46,9 +48,20 @@ def tidy(text: str) -> str:
     return (result + _tidy(text[start:])).strip() or text.strip()
 
 
+def without_fillers(text: str) -> str:
+    """The text without "um"s. A full stop after one ("send it um. Then call") still ends the sentence."""
+    def replace(match: re.Match) -> str:
+        said = match[0].rstrip()
+        earlier = text[:match.start()].rstrip()
+        ends = said.endswith(".") and not said.endswith("..") and earlier and earlier[-1] not in ".?!,;:\u2026"
+        return ". " if ends else ""
+
+    return _FILLER.sub(replace, text)
+
+
 def _tidy(text: str) -> str:
-    result = FILLER.sub("", text)
+    result = without_fillers(text)
     result = _STUTTER.sub(r"\1", result)
     result = re.sub(r"\s+([,.;:?!])", r"\1", " ".join(result.split())).lstrip(",.;: ")
-    result = re.sub(r"([.?!]\s+)([a-z])", lambda m: m[1] + m[2].upper(), result)
+    result = re.sub(r"((?<!\.\w)[.?!]\s+)([a-z])", lambda m: m[1] + m[2].upper(), result)
     return result[:1].upper() + result[1:] if result else text.strip()
