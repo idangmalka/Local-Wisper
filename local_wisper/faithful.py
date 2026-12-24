@@ -58,6 +58,7 @@ _MEASURES = {"$": "dollar", "dollar": "dollar", "dollars": "dollar", "buck": "do
              "mm": "mm", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
              "%": "percent", "percent": "percent", "cent": "cent", "cents": "cent", "\u00a2": "cent"}
 
+_VARIABLE = r"(?:[b-hj-z](?![\w'])|[ai](?:$|[^\w' ]| (?:[^a-z]|(?:equals?|is|plus|minus|times|over|divided)\b)))"
 _NUMBER_WORD = "|".join([*_UNITS, *_TENS, *_SCALES, r"\d+"])
 _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (r"(?<![\w.])[a-z](?:\.[a-z])+(?!\w)", lambda m: m[0].replace(".", "")),  # U.K.
@@ -76,7 +77,8 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
     (r"(?<![\w-])-(?=[$\u20ac\u00a3]?\d)|(?<=\d )- (?=\d)", " minus "),
     # x - y, x - 5 and 5 - x, but not "plan b - i think" or "step 5 - a new one".
-    (r"(?<![\w'])([a-z]|\d+) [-\u2013] (?=(?:[b-hj-z]|\d+)(?![\w'])|[ai](?:$|[^\w' ]| [^a-z]))", r"\1 minus "),
+    (r"(?<![\w'])([a-z]) [-\u2013] (?=\d+(?![\w'])|" + _VARIABLE + ")", r"\1 minus "),
+    (r"(?<![\w'.])(\d+(?:\.\d+)?) [-\u2013] (?=" + _VARIABLE + ")", r"\1 minus "),
     # 5-10 are two numbers (555-1234 was handled before).
     (r"(?<=\d)[-\u2013](?=[$\u20ac\u00a3]?\d)", " | "),
     (r"\bper cent\b", "percent"),

@@ -487,3 +487,28 @@ def test_a_copy_right_after_ours_is_not_taken_for_ours(desktop, monkeypatch):
     monkeypatch.setattr(clipboard, "write_text", raced)
     assert Deliverer(restore=True).deliver("dictated", EDITOR).how == "copied"
     assert desktop.clip == "dictated"
+
+
+@pytest.mark.parametrize("times", [1, 100])
+def test_copied_is_only_said_when_it_is(desktop, monkeypatch, times):
+    left = [times]
+
+    def raced(text, private=True):
+        desktop.write_text(text, private)
+        if left[0]:
+            left[0] -= 1
+            desktop.copy("someone else's")
+            return 0
+        return desktop.sequence
+
+    monkeypatch.setattr(clipboard, "write_text", raced)
+    outcome = Deliverer(restore=False).deliver("dictated", None)
+    if times == 1:
+        assert outcome == Outcome("copied", "window") and desktop.clip == "dictated"
+    else:
+        assert outcome == Outcome("copied", "failed")
+
+
+def test_a_clipboard_manager_that_takes_over_the_same_text_is_fine(desktop, monkeypatch):
+    monkeypatch.setattr(clipboard, "write_text", lambda text, private=True: desktop.write_text(text, private) and 0)
+    assert Deliverer(restore=False).deliver("dictated", None) == Outcome("copied", "window")

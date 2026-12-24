@@ -194,7 +194,7 @@ class Deliverer:
             try:
                 # Without reading it: whoever copied last may be slow to supply it.
                 if not self._ours or clipboard.sequence_number() != self._ours or self._our_text != text:
-                    clipboard.write_text(text, private=not context.is_remote(app))
+                    self._write_for_sure(text, private=not context.is_remote(app))
                 self._cancel_timer()
                 self._original = None
             except ClipboardError as exc:
@@ -203,6 +203,13 @@ class Deliverer:
                 reason = "failed"
         log.info("Text not put into the app (%s)", reason)
         return Outcome("copied", reason)
+
+    def _write_for_sure(self, text: str, private: bool) -> None:
+        """The user is about to be told to press Ctrl+V, so another program's copy must not have replaced this."""
+        for _ in range(PASTE_ATTEMPTS):
+            if clipboard.write_text(text, private=private) or self._holds(text):
+                return
+        raise ClipboardError("other programs keep replacing it")
 
     # --- borrowing the clipboard ---
 

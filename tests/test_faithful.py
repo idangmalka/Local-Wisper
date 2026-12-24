@@ -248,7 +248,8 @@ def test_a_trigger_inside_another_is_not_used(heard, cleaned, fine):
     ("use 5 mm screws", "Use 5 screws"), ("use 5 mm screws", "Use 5 cm screws"), ("five mm", "Five."),
     ("Set the rate to, um, .5 percent", "Set the rate to 5 percent"), ("Convert mm to inches", "Convert to inches"),
     ("Calculate x - 5", "Calculate x 5"), ("Calculate a - b", "Calculate a b"), ("Calculate 5 - x", "Calculate 5 x"),
-    ("Calculate b - a", "Calculate b a"),
+    ("Calculate b - a", "Calculate b a"), ("x - a equals five", "x equals five"),
+    ("Wait 5 \u2013 10 minutes", "Wait 5 minus 10 minutes"),
 ])
 def test_a_changed_unit_or_sign_is_refused(heard, cleaned):
     assert changed_too_much(heard, cleaned)
@@ -259,6 +260,8 @@ def test_a_changed_unit_or_sign_is_refused(heard, cleaned):
     ("x minus y", "x - y"), ("Calculate x - y", "Calculate x - y."), ("a five millimeter gap", "A 5 mm gap."),
     ("mm use it", "Use it."), ("Set the rate to, um, .5 percent", "Set the rate to 0.5 percent."),
     ("Convert mm to inches", "Convert millimeters to inches."), ("x minus five", "x - 5"), ("Calculate a - b", "Calculate a - b."),
+    ("Wait 5 to 10 minutes", "Wait 5 \u2013 10 minutes."), ("x minus a equals five", "x - a equals 5"),
+    ("mm convert to PDF", "Convert to PDF."),
     ("we take plan b - i think it works", "We take plan B. I think it works."),
 ])
 def test_the_same_unit_or_sign_written_differently_is_fine(heard, cleaned):

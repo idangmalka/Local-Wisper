@@ -12,7 +12,10 @@ _LAST_FILLER = re.compile(rf"(?<=[^\s,.;:?!\u2026])[\s,]+{_UM}(?:[\s,]+{_UM})*[\
 _NUMBER = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
            "nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand zero oh").replace(" ", "|")
 _MILLIMETRES = re.compile(rf"((?:\d|\b(?:{_NUMBER}|half|few|in|of|per))[\s,]+m)(?=m\b)", re.IGNORECASE)  # not a hesitation
-_LENGTHS = re.compile(r"\b(?:convert|[ck]m|inch(?:es)?|feet|microns?|(?:milli|centi|kilo)?met(?:er|re)s?)\b", re.IGNORECASE)
+_LENGTH = r"(?:[ck]?m|inch(?:es)?|feet|microns?|(?:centi|kilo)?met(?:er|re)s?)"
+_LINK = r"\s+(?:to|into|from|and|or|not|than|vs)\s+"
+_CONVERSION = re.compile(rf"(\b{_LENGTH}{_LINK}m)(?=m\b)|(\bm)(?=m{_LINK}{_LENGTH}\b)|"  # "cm to mm", "mm to inches"
+                         r"(\bconvert\s+m)(?=m\s+(?:to|into)\b)|(\b(?:to|into)\s+m)(?=m\s*(?:[.?!;:]|$))", re.IGNORECASE)
 # Only words nobody means twice; "that that" and "had had" can be right.
 _STUTTER = re.compile(r"\b(the|a|an|i|to|we|is|in|and|it|of|you|my|for|on|this|with)(?:[,\s]+\1\b)+", re.IGNORECASE)
 _COMMAND = re.compile(r"[\s,.]*\b(bullet point|new line|new paragraph|question mark|exclamation (?:mark|point)|"
@@ -58,8 +61,7 @@ def tidy(text: str) -> str:
 
 def without_fillers(text: str) -> str:
     """The text without "um"s. One that ends a sentence leaves the end there: "send it, um. Then call"."""
-    if _LENGTHS.search(text):  # "convert mm to inches"
-        text = re.sub(r"\b(m)(?=m\b)", "\\1\ue000", text, flags=re.IGNORECASE)
+    text = _CONVERSION.sub(lambda m: m[0] + "\ue000", text)
     text = _MILLIMETRES.sub("\\1\ue000", text)
     return _FILLER.sub("", _LAST_FILLER.sub(r"\1 ", text)).replace("\ue000", "")
 
