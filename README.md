@@ -4,21 +4,23 @@ Hold a hotkey anywhere in Windows, speak, release: clean text is pasted at the c
 
 | Hold | What happens |
 |---|---|
-| `Ctrl+Win` | **Dictate.** Whisper transcribes locally, Claude Haiku removes filler words and fixes punctuation, the text is pasted. |
-| `Ctrl+Win+Alt` | **Ask Claude.** What you say is an instruction ("write a polite decline to this meeting"); Claude's answer is pasted. |
-| `Ctrl+Win+Alt` with text selected | **Edit the selection.** Say "make this more formal", "translate to English" or "fix the grammar"; the result replaces the selection. |
+| `Ctrl+Alt` | **Dictate.** Whisper writes down what you say on this computer, a model on your own Mac removes the "um"s and fixes punctuation, and the text is pasted. |
+| `Ctrl+Alt+Win` | **Ask.** What you say is an instruction ("write a polite decline to this meeting"); the answer is pasted. |
+| `Ctrl+Alt+Win` with text selected | **Edit the selection.** Say "make this more formal", "translate to Spanish" or "fix the grammar"; the result replaces the selection. |
+
+(The hotkeys are set in `config.toml` or Settings.)
 
 Dictation adapts to the app you are typing in: casual in Slack or Teams, full sentences and
 paragraphs in email, commands and file paths kept verbatim (no trailing period) in code
 editors and terminals.
 
-**Hands-free.** For long dictation, double-tap `Ctrl+Win` (two quick presses) instead of
-holding it: recording stays on and you can let go. Press `Ctrl+Win` once more to stop and
-paste, or click the pill's stop or cancel button. Double-tap `Ctrl+Win+Alt` for a hands-free
-request to Claude. Long dictations work: the pill previews the last few seconds, and the whole
-recording is transcribed and polished when you stop.
+**Hands-free.** For long dictation, double-tap `Ctrl+Alt` (two quick presses) instead of
+holding it: recording stays on and you can let go. Press `Ctrl+Alt` once more to stop and
+paste, or click the pill's stop or cancel button. Double-tap `Ctrl+Alt+Win` for a hands-free
+request. Long dictations work: the text is written down while you talk, so little is left to do
+when you stop.
 
-Only the app's name (e.g. "Slack") is sent to Claude, never the window
+Only the app's name (e.g. "Slack") is sent to the model, never the window
 title. Turn it off with `app_aware = false` under `[claude]`.
 
 The selection is read through UI Automation, without keystrokes. Where that is not supported
@@ -29,13 +31,23 @@ Selections over 20,000 characters are refused. Turn it off with `use_selection =
 ## Personal dictionary
 
 `%LOCALAPPDATA%\LocalWisper\dictionary.json` holds **words** (names and jargon: Whisper is
-primed with them and Claude uses their spelling) and **snippets**: say the trigger phrase
+primed with them and the clean-up uses their spelling) and **snippets**: say the trigger phrase
 ("my signature") while dictating and the stored text is inserted exactly. Changes apply to
 the next dictation, no restart needed.
 
-A small pill floats at the bottom of the screen. While you hold the hotkey it shows level
-bars and the words as you speak them; the polished text is pasted when you release. Pressing
-any other key during the hold cancels, so shortcuts like `Ctrl+Win+D` still work.
+A small pill floats at the bottom of the screen and always says what is going on:
+
+| You see | It means |
+|---|---|
+| Moving bars and your words | The microphone is on: talk |
+| Dots | You let go; the text is on its way |
+| A tick | The text has been pasted |
+| "Didn't hear anything" | The microphone (named on the pill) picked up no sound |
+| "Pasted without clean-up" | The Mac did not answer, so the text got simple tidying only. Said once, not every time |
+| "Copied, press Ctrl+V to paste" | You moved to another window before the text was ready |
+| A red message with **Retry** | It could not be written down. The recording is kept: Retry tries again |
+
+Pressing any other key during the hold cancels, so shortcuts such as `Ctrl+Alt+S` still work.
 
 ## Clicking the pill
 
@@ -57,7 +69,7 @@ the live text appears below the pill. Tray menu >
 Start a meeting from the pill, the tray menu or the window's **Start meeting** button. Your
 microphone ("Me") and whatever plays through your speakers ("Others") are transcribed locally
 and appear in the window a few seconds after they are spoken. A summary appears after the
-first minute and is rewritten as the meeting goes on. When you stop, Claude writes the final
+first minute and is rewritten as the meeting goes on. When you stop, the model writes the final
 notes (title, summary, key points, decisions, action items).
 
 **Calls are noticed for you.** When Zoom, Teams, Webex, Slack, Discord or a browser call
@@ -70,7 +82,7 @@ apps is at the top of `local_wisper/detect.py`.
 **Ask about your meetings.** Under the notes of any meeting, live or past, type a question
 ("what did we decide about the launch date?") to get an answer from that meeting's notes and
 transcript. The box at the top of the sidebar asks across all saved meetings at once (newest
-first, up to about 300,000 characters) and links the meetings the answer came from. Answers say
+first, as many as the model can take at once) and links the meetings the answer came from. Answers say
 so when the transcripts do not contain the answer.
 
 The window also lists past meetings and your dictation history. Double-click the tray icon
@@ -92,12 +104,15 @@ to open it. Meetings are saved as Markdown in `Documents\Meeting Notes`.
 ## How it fits together
 
 ```
-hotkey -> microphone -> Lemonade Server (Whisper-Large-v3-Turbo, local) -> Claude Haiku -> paste
+hotkey -> microphone -> Whisper (Lemonade, this computer) -> LM Studio (your Mac, over Tailscale) -> paste
 ```
 
-- Audio never leaves the machine. Only the transcribed text goes to the Claude API.
-- If Claude is unreachable, the raw transcript is pasted instead. Set `enabled = false`
-  under `[claude]` in `config.toml` to run fully offline.
+- Audio never leaves this computer. Only the text goes to the Mac, over your private Tailscale
+  network. Nothing goes to a cloud service unless you turn on Claude as a back-up
+  (`backup = true` under `[claude]`), which is off.
+- If the Mac does not answer in about two seconds, the text is pasted with simple tidying, and the
+  Mac is not asked again for a minute, so the next dictation does not wait.
+- Set `enabled = false` under `[claude]` to use no language model at all.
 - Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
   tool on this machine can use the same Whisper model:
   `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`
@@ -108,30 +123,29 @@ hotkey -> microphone -> Lemonade Server (Whisper-Large-v3-Turbo, local) -> Claud
 .\scripts\startup.ps1            # start now and at every sign-in
 .\scripts\startup.ps1 -Remove    # stop and remove from startup
 uv run local-wisper              # run in a console instead (logs to the terminal)
-uv run local-wisper check        # verify Lemonade, the model, the mic and the API key
+uv run local-wisper check        # verify Lemonade, the model, the mic and the Mac
 ```
 
-API keys live in `.env`. `NVIDIA_API_KEY=...` is used first (`nvidia_model` in `config.toml`,
-then `nvidia_fallback_model`); `ANTHROPIC_API_KEY=...` is the back-up whenever there is no
-NVIDIA key or both NVIDIA models fail. `uv run python scripts/test_nvidia.py [model]` sends
-one test message to NVIDIA. Settings are in `config.toml`.
+Settings are in `config.toml`. Keys live in `.env`: `LM_STUDIO_API_KEY` if LM Studio asks for one, and
+`ANTHROPIC_API_KEY` if Claude is the back-up. The log has one line per dictation saying where the time went.
 Log and history of everything pasted: `%LOCALAPPDATA%\LocalWisper`.
 
 ## Settings and Dictionary
 
 The window has a **Settings** page (also in the tray menu) for the hotkey, language, overlay,
-Claude options, meetings, the speech engine and the API key. Saving writes `config.toml`
+microphone, the Mac, Claude as back-up, meetings, the speech engine and the keys. Saving writes `config.toml`
 (comments are kept) and restarts Local Wisper so the change takes effect; it refuses while a
-meeting is recording. A new API key is written to `.env` and is never shown again, only
-"configured" or "not configured"; **Test** makes one short Claude call.
+meeting is recording. A new key is written to `.env` and is never shown again, only
+"configured" or "not configured"; **Test** asks the model for one word.
 
-The **Dictionary** page holds words Whisper and Claude should spell correctly and snippets
+The **Dictionary** page holds words the app should spell correctly and snippets
 (say a trigger phrase, get the stored text). It is saved in
 `%LOCALAPPDATA%\LocalWisper\dictionary.json` and applies from the next dictation, no restart.
 
 ## Hebrew
 
-With `language = "auto"`, each dictation is first transcribed by the standard model. If it
+Off by default: `language = "en"` is one quick pass, and the Hebrew model is not loaded. With
+`language = "auto"`, each dictation is first transcribed by the standard model. If it
 detects Hebrew, the audio is transcribed again by the ivrit.ai Hebrew model
 (`Whisper-Large-v3-Turbo-ivrit`, on the GPU). On a FLEURS test set this halved Hebrew errors
 (word error rate 39.6% → 19.6%) without hurting English (8%). It adds about 1 s to Hebrew
@@ -166,4 +180,8 @@ Use `whispercpp.backend=vulkan` to switch back.
 ## Limits
 
 - It cannot paste into windows running as administrator unless Local Wisper is also started as administrator.
-- The clipboard is used to paste and restored afterwards; a copied image or file is not restored.
+- The clipboard is used to paste and restored afterwards, pictures and files included (up to 64 MB).
+
+## Tests
+
+`uv run pytest` runs everything in about 15 seconds. The tests use no microphone, no models and no network.
