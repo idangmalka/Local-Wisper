@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from local_wisper.faithful import changed_too_much
@@ -131,3 +133,12 @@ def test_dictionary_spellings_may_replace_what_sounds_like_them():
     assert changed_too_much(heard, "Ask the Kubernetes team.", ["Kubernetes"]) == ""
     assert changed_too_much("hello", "Kubernetes.", ["Kubernetes"])
     assert changed_too_much("move local whisper to post gress", "Move Local Wisper to Postgres.", ["Local Wisper", "Postgres"]) == ""
+
+
+@pytest.mark.parametrize("stuck", ["test ", "I want to go, ", "and the ", "five ", "no wait five ", "or if it is ", "no "])
+def test_a_stuck_repeat_is_compared_quickly(stuck):
+    started = time.perf_counter()
+    heard = stuck * 400
+    assert changed_too_much(heard, heard) == ""
+    assert changed_too_much(heard, heard + "extra banana")
+    assert time.perf_counter() - started < 5  # about one second, on a computer with nothing else to do

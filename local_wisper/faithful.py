@@ -76,6 +76,9 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
 )]
 
 
+_MOST_EFFORT = 30_000  # steps, about half a second; 800 ordinary words take a few thousand
+
+
 class _Token(NamedTuple):
     kind: str  # "word", "number" or "unit"
     text: str
@@ -275,9 +278,10 @@ def heard_phrase(phrase: str, heard: str) -> bool:
 
 class _Comparison:
     def __init__(self, before: list[_Token], after: list[_Token], cleaned: str,
-                 spellings: Sequence[list[_Token]], replaced: Sequence[str]) -> None:
+                 spellings: Sequence[list[_Token]], replaced: Sequence[str], effort: int = 0) -> None:
         self.before, self.after, self.cleaned = before, after, cleaned.lower()
         self.spellings, self.replaced = spellings, replaced
+        self.effort = effort
         self.content = [i for i, t in enumerate(before) if not self._free(t)]
         self._places = {i: n for n, i in enumerate(self.content)}
         self._cues = self._find_cues()
@@ -292,16 +296,17 @@ class _Comparison:
         seen, waiting, furthest = {(0, 0)}, [(0, 0)], (0, 0)
         while waiting:
             state = waiting.pop()
+            self.effort += 1
+            if self.effort > _MOST_EFFORT:
+                return "too tangled to compare"
             if state == goal:
                 return ""
             if sum(state) > sum(furthest):
                 furthest = state
-            for step in (*((i, state[1]) for i in self._deleted(state[0])), *self._matched(*state)):
-                if step not in seen:
-                    seen.add(step)
-                    waiting.append(step)
+            steps = [(i, state[1]) for i in self._deleted(state[0])]
             if state[1] < goal[1] and self._insertable(state[1]):
-                step = (state[0], state[1] + 1)
+                steps.append((state[0], state[1] + 1))
+            for step in (*steps, *self._matched(*state)):  # the last one is tried first
                 if step not in seen:
                     seen.add(step)
                     waiting.append(step)
@@ -417,7 +422,7 @@ class _Comparison:
         if not i or before[i - 1].text not in ("and", "or"):
             return
         n = 0
-        while i + n < len(before) and (before[i + n].text in _OPENERS or self._free(before[i + n])):
+        while n < 6 and i + n < len(before) and (before[i + n].text in _OPENERS or self._free(before[i + n])):
             n += 1
         said = [t.text for t in before[max(0, i - 12):i - 1]]
         for length in range(1, n + 1):
@@ -453,7 +458,7 @@ class _Comparison:
         for start in range(len(self.before)):
             end = start
             count = 0
-            while n := length(end):
+            while count < 6 and (n := length(end)):
                 end, count = end + n, count + 1
             if count:
                 cues[start] = end, count > 1 or self.before[start].text in ("scratch", "correction")
@@ -475,10 +480,12 @@ def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), r
         written |= {re.sub(r"^\s*\d+[.)]\s", "", text, flags=re.MULTILINE) for text in written}
     after = [(text, _tokens(text)) for text in sorted(written, key=len, reverse=True)]
     spellings = [t for word in dictionary if (t := _tokens(word))]
-    reason = ""
+    reason, effort = "", 0
     for before, (text, row) in product([_tokens(t) for t in sorted(said, key=lambda t: t != heard)], after):
         present = {t.text for t in row}
-        problem = _Comparison(before, row, text, [s for s in spellings if s[0].text in present], replaced).problem()
+        comparison = _Comparison(before, row, text, [s for s in spellings if s[0].text in present], replaced, effort)
+        problem = comparison.problem()
+        effort = comparison.effort
         if not problem:
             return ""
         reason = reason or problem
