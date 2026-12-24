@@ -102,8 +102,8 @@ class _Token(NamedTuple):
 
 def _tokens(text: str, written: bool = False) -> list[_Token]:
     """`written`: digits in groups, as in 555-1234 and 9:05, may stand for digits said one by one."""
-    text = text.lower().replace("\n", " ; ")  # so that it is not lost together with an "um"
-    text = without_fillers(text.replace("\u2019", "'").replace("\u2212", "-").replace("|", " pipe "))
+    text = without_fillers(text).lower().replace("\n", " ; ")  # an "um..." is judged by the capital after it
+    text = text.replace("\u2019", "'").replace("\u2212", "-").replace("|", " pipe ")
     text = re.sub(r"(?<![\d:])(\d{1,2}):00(?![\d:])", r"\1", text)  # 3:00
     if written:
         text = re.sub(r"(?<![\d-])((?:\d{3}-)?\d{3})-(\d{4})(?![\d-])", lambda m: m[1].replace("-", " ") + " " + m[2], text)
@@ -615,7 +615,8 @@ def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), t
 
 def _problem(heard: str, cleaned: str, dictionary: Sequence[str], triggers: Sequence[str]) -> str:
     # What was said can be written in more than one way.
-    said = {t for text in {heard, without_commands(heard)} for t in (text, _clock_times(text))}
+    said = {t for text in {without_fillers(heard), without_fillers(without_commands(heard))}
+            for t in (text, _clock_times(text))}
     written = {cleaned, re.sub(r"(?<![\d/])1/2(?![\d/])", "half", cleaned)}
     if len(re.findall(r"^\s*\d+[.)]\s", cleaned, re.MULTILINE)) > 1:  # the numbers of a list may be mere layout
         written |= {re.sub(r"^\s*\d+[.)]\s", "", text, flags=re.MULTILINE) for text in written}

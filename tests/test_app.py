@@ -457,8 +457,10 @@ def test_a_key_problem_is_explained_and_the_text_still_pasted(app):
         settled(app)
         seen.append(app.overlay.state)
     assert len(app.deliverer.done) == 4 and seen == ["notice", "notice", "done", "notice"]
-    details = [c[1][2] for c in app.overlay.calls if c[0] == "notice" and c[1][0] == "offline"]
-    assert details == ["", app_module.lmstudio.NO_KEY, app_module.lmstudio.BAD_KEY]
+    assert [c[1][1:] for c in app.overlay.calls if c[0] == "notice" and c[1][0] == "offline"] == [
+        ("Pasted without clean-up",),
+        ("Pasted without clean-up. Mac key missing", "Add it in Settings"),
+        ("Pasted without clean-up. Mac key refused", "Check it in Settings")]
 
 
 def test_text_left_on_the_clipboard_is_explained(app):

@@ -236,7 +236,8 @@ def test_line_breaks_and_initials_around_snippets(mac, answer, heard, expected):
 
 
 @pytest.mark.parametrize("reply_text", ["\u27e6S1\u27e7. Work starts Monday.", "\u27e6S2\u27e7 starts Monday.", "My email. Work starts Monday.", None, "off"])
-@pytest.mark.parametrize("heard", ["My email, um. Work starts Monday.", "My email, uh. Work starts Monday.", "My email\nWork starts Monday."])
+@pytest.mark.parametrize("heard", ["My email, um... Work starts Monday.", "My email um\u2026 Work starts Monday.",
+                                   "My email, um. Work starts Monday.", "My email, uh. Work starts Monday.", "My email\nWork starts Monday."])
 def test_the_end_of_a_sentence_survives_a_filler(mac, reply_text, heard):
     stored = [{"trigger": "my email", "text": "HOME"}, {"trigger": "my email work", "text": "WORK"}]
     mac.answer = fail if reply_text is None else lambda body: reply(reply_text)

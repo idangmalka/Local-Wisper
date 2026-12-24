@@ -22,8 +22,8 @@ DOWN_SECONDS = 60.0
 _WARM_EVERY = 20.0  # also how often a Mac that is down is looked for
 LATE_SECONDS = 15.0
 REFUSED_SECONDS = 600.0  # after a refused key; saving a new one restarts the app
-NO_KEY = "The Mac needs its key: Settings > Mac key"
-BAD_KEY = "The Mac refused the key: Settings > Mac key"
+NO_KEY = "Mac key missing. Add it in Settings"
+BAD_KEY = "Mac key refused. Check it in Settings"
 _WARM_TIMEOUT = 30.0  # the first answer after hours of quiet took 10 s
 
 

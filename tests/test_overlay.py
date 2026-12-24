@@ -9,7 +9,8 @@ import pytest
 from PIL import Image
 
 from local_wisper import overlay as ov
-from local_wisper import pill_draw
+from local_wisper import lmstudio, pill_draw
+from local_wisper.stt import NOT_ANSWERING
 
 SCREEN = (0, 0, 1920, 1040)
 SAID = "So I was thinking we could move the review to Thursday because the numbers only land on Wednesday night."
@@ -634,3 +635,18 @@ def test_the_real_window_wakes_at_once_and_waits_no_longer_than_asked():
         assert time.perf_counter() - begin < 0.5
     finally:
         window.close()
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5, 1.75, 2.0, 3.0])
+@pytest.mark.parametrize("kind, text", [
+    ("text", "Pasted without clean-up. Mac key missing"), ("detail", "Add it in Settings"),
+    ("text", "Pasted without clean-up. Mac key refused"), ("detail", "Check it in Settings"),
+    ("text", lmstudio.NO_KEY), ("text", lmstudio.BAD_KEY), ("text", lmstudio.NO_ANSWER),
+    ("text", "Windows blocks pasting here"), ("detail", "press Ctrl+V to paste"), ("detail", "pasted what was heard"),
+    ("text", "Only part was typed. It's all in Copy last result"), ("text", "Couldn't paste. It's in Copy last result"),
+    ("text", "That was too long for the clean-up model"), ("text", "That selection is too long to edit"),
+    ("detail", "right-click the tray icon"), ("text", NOT_ANSWERING),
+])
+def test_what_the_app_says_fits_on_the_pill(scale, kind, text):
+    font = pill_draw.Painter(scale).label_font
+    assert pill_draw.shorten(text, font, ov._TEXT_LIMIT[kind] * scale) == text

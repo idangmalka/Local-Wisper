@@ -537,8 +537,11 @@ class App:
         said, self._offline = self._offline, brain_error or ""
         key = brain_error in (lmstudio.NO_KEY, lmstudio.BAD_KEY)  # waiting does not help: say what to do
         if brain_error and (not said or key and said != brain_error):  # once per outage; the text is there either way
-            return functools.partial(self._show, "notice", "offline", "Pasted without clean-up",
-                                     brain_error if key else "", seconds=6 if key else 1.6)
+            if key:
+                problem, advice = brain_error.split(". ")
+                return functools.partial(self._show, "notice", "offline", f"Pasted without clean-up. {problem}", advice,
+                                         seconds=6)
+            return functools.partial(self._show, "notice", "offline", "Pasted without clean-up")
         return functools.partial(self._show, "done")
 
     def _clipboard_for_ask(self) -> str:
