@@ -121,14 +121,17 @@ def _allocate(data: bytes) -> int:
     return handle
 
 
-def _replace(formats: list[tuple[int, bytes]]) -> int:
-    """Returns the new sequence number, or 0 if another program has written since."""
+def _replace(formats: list[tuple[int, bytes]], expected: int = 0) -> int:
+    """Returns the new sequence number, or 0 if another program has written since. With `expected`, raises if
+    the clipboard's number is not that any more: nobody can change it between this look and our write."""
     blocks: list[tuple[int, int]] = []
     try:
         # Allocate before emptying, so that running out of memory leaves the clipboard as it was.
         for fmt, data in formats:
             blocks.append((fmt, _allocate(data)))
         with _opened() as opened:
+            if expected and sequence_number() != expected:
+                raise ClipboardError("something else was copied meanwhile")
             if not user32.EmptyClipboard():
                 raise ClipboardError(f"could not empty the clipboard (error {ctypes.get_last_error()})")
             while blocks:
@@ -190,13 +193,13 @@ def save() -> Snapshot | None:
     return result[0] if result else None
 
 
-def restore(snapshot: Snapshot) -> None:
-    """Put a snapshot back. It is kept out of the clipboard history, which already has the original."""
+def restore(snapshot: Snapshot, expected: int = 0) -> None:
+    """Put a snapshot back, if the clipboard's number still is `expected`. It is kept out of the clipboard history, which already has the original."""
     formats = dict(snapshot.formats)
     if formats:
         formats.setdefault(_NO_HISTORY, _NO)
         formats.setdefault(_NO_CLOUD, _NO)
-    _replace(list(formats.items()))
+    _replace(list(formats.items()), expected)
 
 
 def read_text() -> str:

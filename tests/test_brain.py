@@ -278,3 +278,19 @@ def test_an_old_request_that_fails_late_does_not_undo_a_newer_answer(mac):
     mac.answer = first
     mac.client.chat("s", [], 1.0, 10)
     assert not mac.client.down
+
+
+def test_notes_on_a_very_long_meeting_are_merged_in_steps(mac, monkeypatch):
+    monkeypatch.setattr(mac.brain, "room", lambda: 1200)
+    sizes = []
+
+    def answer(body):
+        text = body["messages"][1]["content"]
+        sizes.append(len(text))
+        return reply("# T\n" + "n" * 300)
+
+    mac.answer = answer
+    transcript = "\n".join(f"[10:00:{i:02d}] Me: {'word ' * 100}" for i in range(20))
+    assert mac.brain.meeting_notes(transcript).startswith("# T")
+    assert max(sizes) < 1200 + 400  # a request is never much longer than what fits
+    assert len(sizes) > 12

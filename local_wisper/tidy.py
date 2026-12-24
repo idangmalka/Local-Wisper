@@ -63,7 +63,7 @@ def _hesitates(mm: re.Match) -> bool:
     if _AFTER_NUMBER.search(before):
         return False
     if not before or before[-1] in ".!?\u2026\n":  # "Mm, I think so", but "mm to inches"
-        return not re.match(rf"[\s,]+(?:to|into|and|or|not|from|than|vs|is|are|{_LENGTH})\b", after, re.IGNORECASE)
+        return not re.match(rf"[\s,]+(?:to|into|and|or|not|from|than|vs|is|are|per|instead|{_LENGTH})\b", after, re.IGNORECASE)
     return (before[-1] == "," and bool(re.match(r"\s*(?:[,.!?;\u2026]|$)", after))  # "so, mm, yes", but "cm, mm, or inches"
             and not re.search(rf"\b{_LENGTH},$", before, re.IGNORECASE)
             and not re.match(rf"[\s,]+(?:(?:and|or|not)\s+)?{_LENGTH}", after, re.IGNORECASE))

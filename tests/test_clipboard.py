@@ -170,3 +170,14 @@ real = c.user32
 c.user32 = User32()
 assert c.write_text("mine") == 0 and c.read_text() == "other"
 """)
+
+
+def test_a_restore_does_not_undo_a_newer_copy():
+    private("""
+old = c.save()
+ours = c.write_text("ours")
+c.write_text("newer")
+assert raises(c.restore, old, ours) and c.read_text() == "newer"
+c.restore(old, c.sequence_number())
+assert c.read_text() == ""
+""")

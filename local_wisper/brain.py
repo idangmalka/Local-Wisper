@@ -284,10 +284,18 @@ class Brain:
                                     "number and action item.")
                 if notes is None:
                     return None
-                parts.append(f"<part number=\"{i}\">\n{notes}\n</part>")
-            user = ("<transcript>\n" + "\n".join(parts) + "\n</transcript>\n\nThese are notes on consecutive parts of "
-                    "one meeting instead of its transcript. Merge them into one set of notes for the whole meeting; "
-                    "a later part overrides an earlier one.")
+                parts.append(notes)
+            # Notes on many parts can together be too long as well: merge neighbours until the rest fits.
+            while len(parts) > 2 and sum(map(len, parts)) > self.room():
+                merged = []
+                for i in range(0, len(parts), 2):
+                    pair = parts[i:i + 2]
+                    notes = self._notes(_merge_request(pair)) if len(pair) == 2 else pair[0]
+                    if notes is None:
+                        return None
+                    merged.append(notes)
+                parts = merged
+            user = _merge_request(parts)
         else:
             user = f"<transcript>\n{transcript}\n</transcript>"
         if in_progress:
@@ -317,6 +325,13 @@ class Brain:
         user = "\n\n".join(part for part in (meetings, note, f"<question>\n{question}\n</question>") if part)
         return self._run(MEETINGS_QA_SYSTEM, [{"role": "user", "content": user}], effort="medium", timeout=600.0,
                          stream=True)
+
+
+def _merge_request(parts: Sequence[str]) -> str:
+    numbered = "\n".join(f"<part number=\"{i}\">\n{notes}\n</part>" for i, notes in enumerate(parts, 1))
+    return (f"<transcript>\n{numbered}\n</transcript>\n\nThese are notes on consecutive parts of one meeting instead of "
+            "its transcript. Merge them into one set of notes for the whole meeting; a later part overrides an "
+            "earlier one.")
 
 
 def _chunks(text: str, size: int) -> list[str]:

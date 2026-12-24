@@ -411,7 +411,7 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     finally:
         if previous is not None and ours and clipboard.sequence_number() == copied:
             try:
-                clipboard.restore(previous)
+                clipboard.restore(previous, copied)
             except ClipboardError:
                 log.warning("Could not bring the old clipboard back", exc_info=True)
 

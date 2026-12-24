@@ -42,6 +42,7 @@ def test_tidy(heard, expected):
     ("Use mm, not inches.", "Use mm, not inches."),
     ("is it in cm, mm, or inches", "Is it in cm, mm, or inches"),
     ("mm to inches", "Mm to inches"),
+    ("mm per second", "Mm per second"),
     ("so, mm, I think so", "So, I think so"),
     ("Yes. Mm, I think so.", "Yes. I think so."),
     ("mmm I think so", "I think so"),

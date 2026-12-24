@@ -253,7 +253,7 @@ class Deliverer:
                 log.info("Something else was copied meanwhile; leaving it on the clipboard")
                 return
             try:
-                clipboard.restore(original)
+                clipboard.restore(original, ours)
             except ClipboardError as exc:
                 log.warning("Could not bring the old clipboard back: %s", exc)
 

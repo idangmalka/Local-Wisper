@@ -97,7 +97,7 @@ def desktop(monkeypatch):
     monkeypatch.setattr(context, "foreground_app", lambda: {10: EDITOR, 20: OTHER, 30: JUMP}.get(d.front))
     for name in ("save", "write_text", "read_text"):
         monkeypatch.setattr(clipboard, name, getattr(d, name))
-    monkeypatch.setattr(clipboard, "restore", d.copy)
+    monkeypatch.setattr(clipboard, "restore", lambda snapshot, expected=0: d.copy(snapshot))
     monkeypatch.setattr(clipboard, "sequence_number", lambda: d.sequence)
     return d
 
