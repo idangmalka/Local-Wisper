@@ -17,9 +17,9 @@ Do this before switching and before going back. `startup.ps1` stops a running co
 recording that is still being worked on or waiting to be tried again.
 
 1. Finish any dictation. Stop any meeting recording and wait for its notes.
-2. In the new version, if the tray menu shows "Try failed recordings again", use it until it is gone. The old
-   version cannot read those recordings. If they keep failing, they are saved in
-   `%LOCALAPPDATA%\LocalWisper\unfinished` when the app is closed with Quit, and only the new version can try them again.
+2. In the new version, look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not
+   choose it now: it pastes them wherever the cursor is. Quit saves them for the next time the new version runs.
+   The old version cannot read them.
 3. Right-click the tray icon and choose **Quit**.
 4. Check that nothing is left. This must print nothing (closing can take a while):
 
@@ -28,6 +28,15 @@ recording that is still being worked on or waiting to be tried again.
    ```
 
    A copy started as administrator may not show here. If a tray icon is still there, do not go on.
+5. If there were failed recordings, check that they were saved. This should print at least that number. If not (a full
+   disk, for example), stop: those recordings are gone, so find out why first.
+
+   ```powershell
+   (Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue).Count
+   ```
+
+To try saved recordings later in the new version: click into an empty note first, then choose it in the tray menu, and
+check the text that arrives.
 
 ## Going back
 
@@ -38,22 +47,31 @@ recording that is still being worked on or waiting to be tried again.
    powershell -ExecutionPolicy Bypass -File C:\Users\idang\Code\HP-Server\Local-Wisper\scripts\startup.ps1
    ```
 
-3. Run the check from step 4 above again. One line must name `HP-Server\Local-Wisper\.venv`, and none `Apps\Local-Wisper`.
+3. Wait until the tray icon is ready, then run the check from step 4 above again. One line must name `HP-Server\Local-Wisper\.venv`, and none `Apps\Local-Wisper`.
    The script says "running" without checking, so do not go by that.
+4. Make one short dictation into an empty note, to be sure it works.
 
-What was dictated in between stays in the history. Leave the shared files as they are. Only if one of them is
+What was written down in between stays in the history. Failed recordings are not in it. Leave the shared files as they are. Only if one of them is
 damaged: quit the app, copy the whole current `LocalWisper` folder somewhere first, then put back that one file from the
 copy made before the switch. Putting everything back would remove the newer history.
 
 ## Switching
 
-1. Get the new version ready while the old one keeps running:
+1. Only the first time, get the new version ready while the old one keeps running. If the new folder already exists, skip
+   this step: it has its own settings and keys by now, and these lines would put the old ones back. If a line fails, the
+   rest does not run; do not go on.
 
    ```powershell
+   & {
+   $ErrorActionPreference = 'Stop'
+   if (Test-Path C:\Users\idang\Apps\Local-Wisper) { throw 'Already there. Skip this step.' }
    git clone --branch smooth-dictation https://github.com/idangmalka/Local-Wisper.git C:\Users\idang\Apps\Local-Wisper
+   if ($LASTEXITCODE) { throw 'The download failed.' }
    Copy-Item C:\Users\idang\Code\HP-Server\Local-Wisper\.env C:\Users\idang\Apps\Local-Wisper\.env
    Set-Location C:\Users\idang\Apps\Local-Wisper
    uv sync
+   if ($LASTEXITCODE) { throw 'The installation failed.' }
+   }
    ```
 
 2. Close the old version as above. Dictation is away from here until step 4.
@@ -69,7 +87,7 @@ copy made before the switch. Putting everything back would remove the newer hist
    powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
    ```
 
-5. Run the check again. One line must name `Apps\Local-Wisper\.venv`, and none `HP-Server\Local-Wisper`. Also look for errors
+5. Wait until the tray icon is ready, then run the check again. One line must name `Apps\Local-Wisper\.venv`, and none `HP-Server\Local-Wisper`. Also look for errors
    in `%LOCALAPPDATA%\LocalWisper\local-wisper.log`.
 6. Try one short dictation, one long one, one into the app used most, and one through Jump Desktop.
 
