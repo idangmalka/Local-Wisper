@@ -28,7 +28,7 @@ NEGATIONS = {"not", "never", "without", "nothing", "nobody", "none", "neither", 
 _FREE = set("""a an the and is are was were be am been being to in on at for of as that do does did have has had
     um uh""".split())
 # May be left out, but not added.
-_CHATTER = set("well like so okay ok oh yeah just really basically actually then anyway literally hmm mm uhm erm".split())
+_CHATTER = set("well like so okay ok oh yeah just really basically actually then anyway literally hmm uhm erm".split())
 _CHATTER_PAIRS = {("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of")}
 # Said to take something back. One of these alone can also be ordinary speech ("no refund").
 _TAKE_BACK = {"no", "sorry", "wait", "actually", "rather", "instead", "correction"}
@@ -54,7 +54,8 @@ _VALUES = _UNITS | _TENS | _ORDINALS | {"oh": 0, "dozen": 12}
 _PARTS = {"half": "0.5", "quarter": "0.25"}
 _HOURS = "one two three four five six seven eight nine ten eleven twelve".split()
 _MEASURES = {"$": "dollar", "dollar": "dollar", "dollars": "dollar", "buck": "dollar", "bucks": "dollar",
-             "\u20ac": "euro", "euro": "euro", "euros": "euro", "\u00a3": "pound", "pound": "pound", "pounds": "pound", "lb": "pound", "lbs": "pound",
+             "\u20ac": "euro", "euro": "euro", "euros": "euro", "\u00a3": "pound sterling", "pound": "pound", "pounds": "pound", "lb": "pound weight", "lbs": "pound weight",
+             "mm": "mm", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
              "%": "percent", "percent": "percent", "cent": "cent", "cents": "cent", "\u00a2": "cent"}
 
 _NUMBER_WORD = "|".join([*_UNITS, *_TENS, *_SCALES, r"\d+"])
@@ -74,6 +75,7 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
     (r"(?<![\w-])-(?=[$\u20ac\u00a3]?\d)|(?<=\d )- (?=\d)", " minus "),
+    (r"(?<![\w'])([b-hj-z]) [-\u2013] (?=[b-hj-z](?![\w']))", r"\1 minus "),  # x - y
     # 5-10 are two numbers (555-1234 was handled before).
     (r"(?<=\d)[-\u2013](?=[$\u20ac\u00a3]?\d)", " | "),
     (r"\bper cent\b", "percent"),
@@ -359,7 +361,7 @@ def _said_at(before: list[_Token], i: int, trigger: list[_Token]) -> tuple[int, 
 def asked_snippets(text: str, triggers: Sequence[str]) -> list[tuple[int, int, int]]:
     """Which snippets the text asks for to the letter: (start, end, number of the trigger from 1), in order."""
     row = _tokens(text)
-    words = list(re.finditer(r"\S+", text))
+    words = list(re.finditer(r"\S+?(?=\s|$|(?<=[,;!?])[^\W\d_])", text))  # "Thanks,my signature" is three
     found = []
     word = done = 0  # everything before this word and this token is dealt with
     for start, (end, number, to_the_letter) in sorted(_find_triggers(row, [_tokens(t) for t in triggers]).items()):
@@ -451,7 +453,8 @@ class _Comparison:
         if a.kind == b.kind == "number":
             yield from self._matched_numbers(i, j)
         elif a.kind == b.kind == "unit":
-            if a.text == b.text:
+            # Said, "pounds" may be either; written, a weight must not become money.
+            if a.text == b.text or "pound" in (a.text, b.text) and a.text[:5] == b.text[:5]:
                 yield i + 1, j + 1
         elif a.kind == b.kind == "word":
             if _same_word(a.text, b.text):

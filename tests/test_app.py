@@ -568,3 +568,43 @@ def test_a_request_still_waiting_at_quit_does_nothing_more(app, monkeypatch):
     settled(app)
     assert read == [] and app.brain.asked == [] and app.deliverer.done == []
     assert [job.ask for job in restarted(app)._failed] == [False, True]
+
+
+def test_long_notes_do_not_push_a_question_over_the_limit():
+    from local_wisper.meeting import meeting_context
+
+    meeting = {"notes": "n" * 20_000, "entries": [{"clock": "10:00", "who": "Me", "text": "we start on Monday"}]}
+    text = meeting_context(meeting, 10_000)
+    assert len(text) < 10_000 and "notes was left out" in text and "we start on Monday" in text
+    assert "n" * 20_000 in meeting_context(meeting)
+
+
+@pytest.mark.parametrize("broken", ["nothing", "folder", "everything"])
+def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, monkeypatch, tmp_path, broken):
+    from local_wisper import meeting as module
+
+    ended = []
+    recorder = module.MeetingRecorder(
+        dataclasses.replace(Config(), meeting_folder=str(tmp_path / "notes"), meeting_speakers=False),
+        app.stt, app.brain, lambda path, message: ended.append((path, message)))
+    recorder.entries.append((1000.0, "Me", "we start on Monday"))
+    recorder.path.write_text("", encoding="utf-8")  # it exists, but what was said is not in it
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)
+    whole = module._write_whole
+
+    def write(path, text):
+        if broken == "everything" or broken == "folder" and path == recorder.path:
+            raise OSError("disk full")
+        whole(path, text)
+
+    monkeypatch.setattr(module, "_write_whole", write)
+    recorder._transcribe_and_finish()
+    [(path, message)] = ended
+    if broken == "nothing":
+        assert "we start on Monday" in path.read_text(encoding="utf-8") and "transcript is saved" in message
+    elif broken == "folder":
+        kept = tmp_path / "data" / recorder.path.name
+        assert path is None and str(kept) in message and "we start on Monday" in kept.read_text(encoding="utf-8")
+    else:
+        assert path is None and "could not be saved" in message

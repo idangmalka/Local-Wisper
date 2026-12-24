@@ -258,10 +258,14 @@ class PushToTalk:
                 if self._other_key_down():
                     self._blocked = True
                     return
-                self._active, self._asked, self._started_at = True, False, now
+                # Looked at now: after our own keys the next look is 50 ms away, and it may be released by then.
+                ask = bool(self._ask) and all(_group_down(g) for g in self._ask)
+                self._active, self._asked, self._started_at = True, ask, now
                 if self._needs_mask:
                     send_keys((VK_MASK, True), (VK_MASK, False))
                 self._on_start()
+                if ask and self._on_ask:
+                    self._on_ask()
             return
         if not self._asked and self._ask and all(_group_down(g) for g in self._ask):
             self._asked = True

@@ -20,7 +20,7 @@ class Config:
     ask_modifier: str = "alt"
     server: str = "http://localhost:13305/v1"
     stt_model: str = "Whisper-Large-v3-Turbo"
-    language: str = "auto"
+    language: str = "en"
     vocabulary: str = ""
     claude_enabled: bool = True
     claude_model: str = "claude-haiku-5-5"

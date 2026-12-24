@@ -144,3 +144,11 @@ took = time.monotonic() - started
 assert 0.2 < took < 0.8, took
 import os; os._exit(0)
 ''')
+
+
+def test_reading_text_from_a_hung_owner_ends(tmp_path):
+    private("""
+c._read = lambda fmt: time.sleep(30)
+started = time.monotonic()
+assert raises(c.read_text) and time.monotonic() - started < 3
+""")

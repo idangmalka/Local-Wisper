@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 FIELDS: list[tuple[str, str, str, type, object]] = [
     ("dictate", "hotkey", "dictate", str, "ctrl+win"),
     ("ask_modifier", "hotkey", "ask_modifier", str, "alt"),
-    ("language", "speech", "language", str, "auto"),
+    ("language", "speech", "language", str, "en"),
     ("hebrew_model", "speech", "hebrew_model", str, "Whisper-Large-v3-Turbo-ivrit"),
     ("microphone", "app", "microphone", str, ""),
     ("sounds", "app", "sounds", bool, True),

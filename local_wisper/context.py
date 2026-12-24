@@ -384,7 +384,7 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     if previous is None:
         log.warning("The clipboard could not be saved, so reading the selection replaces it")
     sequence = clipboard.sequence_number()
-    if sequence != before_save:
+    if sequence != (previous and previous.sequence or before_save):
         log.info("Not sending Ctrl+C: something was copied just now, which it would replace")
         return None
     keys.send_copy()

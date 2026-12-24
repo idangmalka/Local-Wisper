@@ -534,6 +534,8 @@ class App:
             why = {"window": "Copied", "admin": "Windows blocks pasting here", "keys": "Copied",
                    "partial": "The rest is copied"}.get(outcome.reason, "Copied")
             return functools.partial(self._show, "notice", "copied", why, "press Ctrl+V to paste", seconds=4)
+        if outcome.how == "pasted" and not self.cfg.restore_clipboard:
+            self.overlay.forget_copied()
         said, self._offline = self._offline, brain_error or ""
         key = brain_error in (lmstudio.NO_KEY, lmstudio.BAD_KEY)  # waiting does not help: say what to do
         if brain_error and (not said or key and said != brain_error):  # once per outage; the text is there either way

@@ -267,3 +267,14 @@ def test_a_missing_and_a_refused_key_say_what_to_do(mac, monkeypatch, key, messa
         assert mac.brain.clean("um send it to Bob") == "Send it to Bob"
         assert mac.brain.last_error == message
     assert len(mac.requests) == 1
+
+
+def test_an_old_request_that_fails_late_does_not_undo_a_newer_answer(mac):
+    def first(body):
+        mac.answer = lambda _: reply("Hello.")
+        assert mac.client.chat("s", [], 1.0, 10) == ("Hello.", "")
+        return httpx.Response(503)
+
+    mac.answer = first
+    mac.client.chat("s", [], 1.0, 10)
+    assert not mac.client.down

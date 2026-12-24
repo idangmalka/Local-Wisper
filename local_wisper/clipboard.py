@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterator
 
 log = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ class ClipboardError(Exception):
 @dataclass(frozen=True)
 class Snapshot:
     formats: tuple[tuple[int, bytes], ...]  # in the owner's order of preference; empty: nothing was copied
+    sequence: int = field(default=0, compare=False)  # the clipboard's number once these were read; 0: unknown
 
 
 @contextmanager
@@ -164,7 +165,9 @@ def save() -> Snapshot | None:
                         room -= len(data)
                 if not formats and user32.EnumClipboardFormats(0):
                     raise ClipboardError("the clipboard holds only things that cannot be copied")
-            result.append(Snapshot(tuple(formats)))
+                # Reading can itself raise the number, when the owner only now supplies what it copied.
+                sequence = sequence_number()
+            result.append(Snapshot(tuple(formats), sequence))
         except ClipboardError as exc:
             log.info("Could not save the clipboard: %s", exc)
         finally:
@@ -188,9 +191,22 @@ def restore(snapshot: Snapshot) -> None:
 
 
 def read_text() -> str:
-    """The text on the clipboard, "" if there is none."""
-    with _opened():
-        data = _read(CF_UNICODETEXT)
+    """The text on the clipboard, "" if there is none. Raises if the program that copied it does not supply it in time."""
+    result: list[bytes | None | ClipboardError] = []
+
+    def read() -> None:
+        try:
+            with _opened():
+                result.append(_read(CF_UNICODETEXT))
+        except ClipboardError as exc:
+            result.append(exc)
+
+    thread = threading.Thread(target=read, name="clipboard", daemon=True)  # see save()
+    thread.start()
+    thread.join(LOCKED_SECONDS + SAVE_SECONDS)
+    data = result[0] if result else ClipboardError("the program that copied is too slow")
+    if isinstance(data, ClipboardError):
+        raise data
     return data.decode("utf-16-le", errors="replace").split("\0", 1)[0] if data else ""
 
 

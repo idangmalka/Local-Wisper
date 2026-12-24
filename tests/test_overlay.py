@@ -650,3 +650,31 @@ def test_the_real_window_wakes_at_once_and_waits_no_longer_than_asked():
 def test_what_the_app_says_fits_on_the_pill(scale, kind, text):
     font = pill_draw.Painter(scale).label_font
     assert pill_draw.shorten(text, font, ov._TEXT_LIMIT[kind] * scale) == text
+
+
+def test_a_message_that_work_replaces_at_once_is_shown_afterwards(pill):
+    pill.o.working()
+    pill.run(0.5)
+    pill.o.error("Speech engine isn't answering", retry=True)
+    pill.o.working()  # another recording is still being worked on
+    assert pill.run(1).view == "working"
+    pill.o.done()
+    assert pill.run(1).view == "error"
+    pill.run(1)
+    pill.o.working()  # Retry was clicked: the message has been seen
+    pill.run(1)
+    pill.o.done()
+    assert pill.run(1).view == "idle"
+
+
+def test_a_waiting_copied_notice_can_be_dropped(pill):
+    pill.o.recording()
+    pill.o.notice("copied", "Copied", "press Ctrl+V to paste")
+    pill.o.forget_copied()
+    pill.o.idle()
+    assert pill.run(0.5).view == "idle"
+    pill.o.recording()
+    pill.o.notice("offline", "Pasted without clean-up")
+    pill.o.forget_copied()
+    pill.o.idle()
+    assert pill.run(0.1).view == "notice"

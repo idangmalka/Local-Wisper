@@ -165,3 +165,15 @@ def test_injected_events(monkeypatch):
     seen.clear()
     assert keys.send_character("😀")
     assert seen == [(0, 0xD83D, 4), (0, 0xDE00, 4), (0, 0xD83D, 6), (0, 0xDE00, 6)]
+
+
+def test_ask_keys_let_go_before_the_next_look_still_count(hotkey):
+    hotkey.down = {LCTRL, LALT, LWIN}
+    hotkey.ptt._poll()
+    assert hotkey.hold() == ["start", "ask", ("stop", True, False)]
+
+
+def test_without_an_ask_key_nothing_asks(monkeypatch):
+    hotkey = Hotkey(monkeypatch, ask="")
+    hotkey.hold(LCTRL, LALT)
+    assert hotkey.hold() == ["start", ("stop", False, False)]

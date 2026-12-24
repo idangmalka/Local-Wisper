@@ -96,6 +96,7 @@ class Deliverer:
         self._lock = threading.RLock()  # guards the fields below against the restore timer
         self._original: clipboard.Snapshot | None = None  # the user's clipboard, while ours is on it
         self._ours = 0  # clipboard sequence number of our last write
+        self._our_text = ""
         self._timer: threading.Timer | None = None
         self._stopping = threading.Event()
         self._read_by = float("-inf")  # monotonic: by then the app has read what the last Ctrl+V pasted
@@ -191,7 +192,8 @@ class Deliverer:
         """Keep the text on the clipboard for the user to paste; their old clipboard does not come back."""
         with self._lock:
             try:
-                if not self._holds(text):
+                # Without reading it: whoever copied last may be slow to supply it.
+                if clipboard.sequence_number() != self._ours or self._our_text != text:
                     clipboard.write_text(text, private=not context.is_remote(app))
                 self._cancel_timer()
                 self._original = None
@@ -223,7 +225,7 @@ class Deliverer:
                 self._original = clipboard.save()
                 if self._original is None:
                     log.warning("The clipboard could not be saved, so it will not come back after this paste")
-            self._ours = clipboard.write_text(text, private=private)
+            self._ours, self._our_text = clipboard.write_text(text, private=private), text
 
     def _put_back_later(self, delay: float) -> None:
         with self._lock:

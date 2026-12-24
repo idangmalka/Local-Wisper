@@ -47,6 +47,7 @@ _SLOW = 0.1  # between redraws of the meeting clock, which can be up for hours
 _OPEN, _CLOSE, _SLIDE = 0.18, 0.14, 0.22  # seconds: pill grows, pill shrinks, glide after a drag
 
 _DONE_SECONDS, _ERROR_SECONDS = 0.7, 4.0
+_UNSEEN_SECONDS = 0.3  # a message replaced this soon has not been read
 _LABEL_AFTER = 1.5  # working only says what it is doing when it takes longer than this
 _SILENT_AFTER = 1.5  # recording this long without any sound turns the bars amber
 _SIGNAL = 0.005  # level that counts as sound; a muted or dead microphone stays far below it
@@ -441,6 +442,8 @@ class Overlay:
         """Dots; the label only appears if this takes a while."""
         def apply() -> None:
             if self._state != "working":
+                if self._state in ("notice", "error") and self._now - self._since < _UNSEEN_SECONDS:
+                    self._keep(self._state, self._message, self._until - self._now)
                 self._enter("working")
                 self._label_width = 0.0
             self._label = label
@@ -459,6 +462,13 @@ class Overlay:
         if detail:
             segs += (("detail", detail, look.MUTED),)
         self._post(lambda: self._tell("notice", segs, seconds))
+
+    def forget_copied(self) -> None:
+        """Ctrl+V would paste something else by now: drop a waiting notice that says to press it."""
+        def apply() -> None:
+            if self._pending is not None and self._pending[1][0][1:] == _NOTICE_ICONS["copied"]:
+                self._pending = None
+        self._post(apply)
 
     def error(self, message: str, retry: bool = False) -> None:
         """A failure, shown a little longer and for as long as the mouse is on it."""
@@ -543,11 +553,15 @@ class Overlay:
     def _tell(self, state: str, segs: tuple, seconds: float) -> None:
         """Show a message, or keep it until the live recording (and its text) is through."""
         if self._state in ("arming", "recording"):
-            if state == "error" or self._pending is None or self._pending[0] != "error":
-                self._pending = state, segs, seconds
+            self._keep(state, segs, seconds)
             return
         self._enter(state, seconds)
         self._message = segs
+
+    def _keep(self, state: str, segs: tuple, seconds: float) -> None:
+        """For later. A notice does not replace an error."""
+        if state == "error" or self._pending is None or self._pending[0] != "error":
+            self._pending = state, segs, seconds
 
     def _rest(self) -> None:
         """Go to a message that was waiting, or back to idle (or the meeting)."""

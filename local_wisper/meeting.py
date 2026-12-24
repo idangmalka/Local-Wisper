@@ -18,7 +18,7 @@ import numpy as np
 
 from .audio import SAMPLE_RATE
 from .brain import Brain
-from .config import Config
+from .config import DATA_DIR, Config
 from .stt import SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -124,16 +124,24 @@ def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | No
         lines.append(line)
     if old not in ("Me", "Others"):  # generic words: only the transcript labels are renamed
         head = _word(old).sub(lambda _m: new, head)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
-    tmp.replace(path)
+    _write_whole(path, head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
     return None
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """All of it or nothing: if this fails, the file stays as it was."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
     """A meeting (as load_meeting returns it) as text for the model: notes, then the transcript.
-    Past max_chars the end of the transcript is left out."""
-    notes = f"<notes>\n{meeting['notes'] or '(no notes were written)'}\n</notes>\n"
+    Past max_chars the end of the transcript is left out, and of notes that would take more than half."""
+    notes = meeting["notes"] or "(no notes were written)"
+    if max_chars is not None and len(notes) > max_chars // 2:
+        notes = notes[:max(0, max_chars // 2)] + "\n[the rest of the notes was left out: too long]"
+    notes = f"<notes>\n{notes}\n</notes>\n"
     lines, size = [], len(notes)
     for entry in meeting["entries"]:
         line = f"[{entry['clock']}] {entry['who']}: {entry['text']}"
@@ -270,13 +278,29 @@ class MeetingRecorder:
             path, message = self._write_up()
         except Exception:
             log.exception("Could not finish the meeting")
-            path = self.path if self.entries and self.path.exists() else None
-            message = "The notes failed, but the transcript is saved" if path else "Something went wrong with the meeting"
+            path, message = self._rescue()
             self.status = "writing"
             self._stop.set()  # nobody could stop the recording once the app thinks it is over
             for thread in self._threads:
                 thread.join(5.0)
         self._on_done(path, message)
+
+    def _rescue(self) -> tuple[Path | None, str]:
+        """Save at least what was said. The file existing does not prove that it is in there."""
+        if not self.entries:
+            return None, "Something went wrong with the meeting"
+        text = f"# Meeting\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n{self._transcript()}\n"
+        for path in (self.path, DATA_DIR / self.path.name):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _write_whole(path, text)
+            except OSError:
+                log.exception("Could not save the transcript in %s", path.parent)
+                continue
+            if path == self.path:
+                return path, "The notes failed, but the transcript is saved"
+            return None, f"The notes folder can't be written. The transcript is in {path}"
+        return None, "The meeting could not be saved. Is the disk full?"
 
     def _write_up(self) -> tuple[Path | None, str]:
         def feed_end() -> None:
@@ -378,6 +402,6 @@ class MeetingRecorder:
         if body:
             parts.append(body)
         parts.append("## Transcript\n\n" + transcript)
-        self.path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        _write_whole(self.path, "\n\n".join(parts) + "\n")
         log.info("Meeting finished: %d segments, %s", len(self.entries), self.path)
         return self.path, message

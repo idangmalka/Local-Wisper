@@ -23,3 +23,17 @@ from local_wisper.tidy import tidy
 ])
 def test_tidy(heard, expected):
     assert tidy(heard) == expected
+
+
+@pytest.mark.parametrize("heard, expected", [
+    ("use 5 mm screws", "Use 5 mm screws"),
+    ("um a five mm gap and mm yes", "A five mm gap and yes"),
+    ("is that in mm", "Is that in mm"),
+    ("mm I think so", "I think so"),
+    (".5 percent", ".5 percent"),
+    ("about .5 percent", "About .5 percent"),
+    ("hello new line .5 percent", "Hello\n.5 percent"),
+    ("use new line characters in this file", "Use new line characters in this file"),
+])
+def test_amounts_and_words_that_look_like_something_else_stay(heard, expected):
+    assert tidy(heard) == expected

@@ -62,7 +62,7 @@ def test_the_last_preview_is_reused_when_nothing_followed():
     fake, shown = FakeStt(), []
     lt = LiveTranscript(fake, lambda: recording[0], shown.append)
     lt.start()
-    run_until(lambda: fake.calls)
+    run_until(lambda: shown)
     text = lt.finish(np.concatenate([recording[0], quiet(0.3)]))
     assert lt.reused and fake.finals == 0
     assert text == f"<{recording[0].size}>" == shown[0]
@@ -232,3 +232,21 @@ def test_a_very_short_recording(size):
     assert speech_end(samples) <= size and cut_point(samples) == 0
     fake = FakeStt()
     assert LiveTranscript(fake, lambda: samples).finish(samples) == (f"<{size}>" if size >= 320 else "")
+
+
+def test_the_next_recording_never_ends_up_in_a_cancelled_one():
+    fake = FakeStt()
+
+    def snapshot():  # cancelled while the live thread was about to look
+        lt.cancel()
+        return np.concatenate([tone(2), quiet(0.4)])
+
+    lt = LiveTranscript(fake, snapshot)
+    lt.start()
+    lt._thread.join(3)
+    assert not fake.calls and lt._latest == (0, 0, "")
+
+
+def test_a_microphone_that_mutes_silence_does_not_lose_a_short_word():
+    samples = np.concatenate([tone(0.3, level=1000), quiet(0.2) * 0]).astype(np.int16)
+    assert drop_phantom("Thanks.", samples) == "Thanks."

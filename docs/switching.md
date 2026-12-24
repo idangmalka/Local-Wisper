@@ -28,11 +28,11 @@ recording that is still being worked on or waiting to be tried again.
    ```
 
    A copy started as administrator may not show here. If a tray icon is still there, do not go on.
-5. If there were failed recordings, check that they were saved. This should print at least that number. If not (a full
-   disk, for example), stop: those recordings are gone, so find out why first.
+5. If there were failed recordings, check that they were saved. This lists every saved one by the time it was made;
+   there should be one for each that failed. If one is missing (a full disk, for example), stop and find out why first.
 
    ```powershell
-   (Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue).Count
+   Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue | Select-Object Name, Length
    ```
 
 To try saved recordings later in the new version: click into an empty note first, then choose it in the tray menu, and
@@ -59,7 +59,8 @@ copy made before the switch. Putting everything back would remove the newer hist
 
 1. Only the first time, get the new version ready while the old one keeps running. If the new folder already exists, skip
    this step: it has its own settings and keys by now, and these lines would put the old ones back. If a line fails, the
-   rest does not run; do not go on.
+   rest does not run; do not go on. To finish one that stopped halfway (no `.venv\Scripts\pythonw.exe` in the new
+   folder), run `uv sync` in that folder, and copy `.env` only if it is not there yet.
 
    ```powershell
    & {

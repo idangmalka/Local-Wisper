@@ -100,6 +100,8 @@ class LiveTranscript:
         next_preview = 0.0
         while not self._stop.wait(0.06):
             samples = self._snapshot()
+            if self._stop.is_set():  # it may already be the next recording's sound
+                return
             rest = samples[self._done:]
             spoken = speech_end(rest)
             if spoken < _MIN_SPEECH or self._done + spoken <= self._latest[1]:

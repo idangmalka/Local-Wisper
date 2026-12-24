@@ -82,7 +82,7 @@ class LmStudio:
         return self._send(system, messages, timeout, max_tokens)
 
     def _send(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
-        key = os.environ.get(KEY_VAR)
+        key, answers = os.environ.get(KEY_VAR), self.answers
         body = {"model": self._model, "messages": [{"role": "system", "content": system}, *messages],
                 "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none"}
         try:
@@ -92,7 +92,7 @@ class LmStudio:
                                        # later still shows that the Mac is up, which clears the mark below.
                                        timeout=httpx.Timeout(timeout + LATE_SECONDS, connect=2.0))
         except httpx.HTTPError as exc:
-            self.mark_down(repr(exc))
+            self.mark_down(repr(exc), answers)
             return None, NO_ANSWER
         if response.status_code in (401, 403):
             log.warning("LM Studio refused the key (%d)", response.status_code)
@@ -100,7 +100,7 @@ class LmStudio:
             self._key_problem = BAD_KEY if key else NO_KEY
             return None, self._key_problem
         if response.status_code >= 500:
-            self.mark_down(f"error {response.status_code}")
+            self.mark_down(f"error {response.status_code}", answers)
             return None, NO_ANSWER
         try:
             if response.status_code != 200:

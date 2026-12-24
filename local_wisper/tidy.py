@@ -9,14 +9,17 @@ _FILLER = re.compile(rf"(?:(?<=[\s,])|^){_UM}[,.\u2026]*[^\S\n]*", re.IGNORECASE
 _LAST_FILLER = re.compile(rf"(?<=[^\s,.;:?!\u2026])[\s,]+{_UM}(?:[\s,]+{_UM})*[\s,]*"
                           # Dots are only a hesitation ("um... work"), unless a new sentence may follow.
                           rf"([.?!](?![.?!])|(?:\.\.+|\u2026)(?=\s+(?!I\b)(?-i:[A-Z])))[^\S\n]*", re.IGNORECASE)
+_NUMBER = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+           "nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand zero oh").replace(" ", "|")
+_MILLIMETRES = re.compile(rf"((?:\d|\b(?:{_NUMBER}|half|few|in|of|per))\s+m)(?=m\b)", re.IGNORECASE)  # not a hesitation
 # Only words nobody means twice; "that that" and "had had" can be right.
 _STUTTER = re.compile(r"\b(the|a|an|i|to|we|is|in|and|it|of|you|my|for|on|this|with)(?:[,\s]+\1\b)+", re.IGNORECASE)
 _COMMAND = re.compile(r"[\s,.]*\b(bullet point|new line|new paragraph|question mark|exclamation (?:mark|point)|"
-                      r"(?:open|close) (?:bracket|parenthesis|quote)s?)\b[\s,.]*", re.IGNORECASE)  # spoken formatting
+                      r"(?:open|close) (?:bracket|parenthesis|quote)s?)\b(?:[\s,]|\.(?!\d))*", re.IGNORECASE)  # spoken formatting
 # Next to these words the phrase is meant itself: "a new line of credit", "add a question mark".
 _NAMED_BY = set("""a an the this that these those our my your his her its their another each every any some one no first last
     next add added start started draw in on with per brand entire whole which what of""".split())
-_NAMED_WITH = set("of for in from is was are were has that which between break character item items at".split())
+_NAMED_WITH = set("of for in from is was are were has that which between break character characters char symbol symbols item items at".split())
 
 
 def _commands(text: str) -> list[re.Match]:
@@ -54,7 +57,8 @@ def tidy(text: str) -> str:
 
 def without_fillers(text: str) -> str:
     """The text without "um"s. One that ends a sentence leaves the end there: "send it, um. Then call"."""
-    return _FILLER.sub("", _LAST_FILLER.sub(r"\1 ", text))
+    text = _MILLIMETRES.sub("\\1\ue000", text)
+    return _FILLER.sub("", _LAST_FILLER.sub(r"\1 ", text)).replace("\ue000", "")
 
 
 def _one_space(text: str) -> str:
@@ -64,6 +68,7 @@ def _one_space(text: str) -> str:
 def _tidy(text: str) -> str:
     result = without_fillers(text)
     result = _STUTTER.sub(r"\1", result)
-    result = re.sub(r"\s+([,.;:?!])", r"\1", _one_space(result)).lstrip(",.;: ")
+    result = re.sub(r"\s+([,;:?!]|\.(?!\d))", r"\1", _one_space(result))
+    result = re.sub(r"^(?:[,;: ]|\.(?!\d))+", "", result)
     result = re.sub(r"((?<!\.\w)[.?!]\s+)([a-z])", lambda m: m[1] + m[2].upper(), result)
     return result[:1].upper() + result[1:] if result else text.strip()

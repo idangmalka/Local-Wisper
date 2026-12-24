@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from local_wisper.faithful import changed_too_much
+from local_wisper.faithful import asked_snippets, changed_too_much
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -241,3 +241,26 @@ INSIDE = ["my address", "my address in London", "signature", "my work signature"
 ])
 def test_a_trigger_inside_another_is_not_used(heard, cleaned, fine):
     assert (changed_too_much(heard, cleaned, [], INSIDE) == "") == fine
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Use 5 lb", "Use \u00a35"), ("Use \u00a35", "Use 5 lbs"), ("Calculate x - y", "Calculate x y"),
+    ("use 5 mm screws", "Use 5 screws"), ("use 5 mm screws", "Use 5 cm screws"), ("five mm", "Five."),
+])
+def test_a_changed_unit_or_sign_is_refused(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Use 5 lb", "Use 5 lbs."), ("use five pounds", "Use 5 lb."), ("it costs five pounds", "It costs \u00a35."),
+    ("x minus y", "x - y"), ("Calculate x - y", "Calculate x - y."), ("a five millimeter gap", "A 5 mm gap."),
+    ("mm use it", "Use it."),
+])
+def test_the_same_unit_or_sign_written_differently_is_fine(heard, cleaned):
+    assert changed_too_much(heard, cleaned) == ""
+
+
+def test_a_snippet_right_after_a_comma_is_found():
+    text = "Thanks,my signature"
+    assert [(text[a:b], n) for a, b, n in asked_snippets(text, ["my signature"])] == [("my signature", 1)]
+    assert asked_snippets("pay 1,000 to me", ["my signature"]) == []

@@ -452,3 +452,20 @@ def test_half_typed_text_that_cannot_be_copied_is_not_a_plain_failure(desktop, m
 
     remote_typing(desktop, monkeypatch, lock)
     assert Deliverer(True).deliver("z" * 20, JUMP) == Outcome("copied", "half")
+
+
+def test_leaving_the_text_does_not_wait_for_whoever_copied_last(desktop, monkeypatch):
+    monkeypatch.setattr(desktop, "read_text", lambda: pytest.fail("read the clipboard"), raising=False)
+    monkeypatch.setattr(clipboard, "read_text", lambda: pytest.fail("read the clipboard"))
+    assert Deliverer(restore=False).deliver("text", None) == Outcome("copied", "window")
+    assert desktop.clip == "text"
+
+
+def test_a_number_that_reading_the_clipboard_raised_is_not_a_new_copy(desktop, monkeypatch):
+    def save():  # the owner supplies what it copied only now
+        desktop.sequence += 1
+        return Snapshot(IMAGE.formats, desktop.sequence)
+
+    monkeypatch.setattr(clipboard, "save", save)
+    monkeypatch.setattr(keys, "send_copy", lambda: desktop.copy("the selection"))
+    assert context.copy_selection(EDITOR) == "the selection"
