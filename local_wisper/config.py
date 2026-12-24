@@ -26,7 +26,7 @@ class Config:
     claude_model: str = "claude-haiku-5-5"
     claude_backup: bool = False
     mac_server: str = "https://idans-mac-studio.tail801509.ts.net"
-    mac_model: str = "qwen/qwen3.5-35b-a3b"
+    mac_model: str = "qwen/qwen3.5-4b"
     ask_uses_clipboard: bool = False
     use_selection: bool = True
     app_aware: bool = True

@@ -522,7 +522,7 @@ const FORM = [
   { group: "Clean-up", rows: [
     { id: "claude_enabled", label: "Tidy the text", type: "bool", help: "Removes “um”s and fixes punctuation, using the model on your Mac. Off pastes exactly what Whisper heard." },
     { id: "mac_server", label: "Mac address", type: "text", help: "Where LM Studio answers, over Tailscale." },
-    { id: "mac_model", label: "Mac model", type: "text", list: ["qwen/qwen3.5-35b-a3b"], help: "The model’s name as LM Studio shows it." },
+    { id: "mac_model", label: "Mac model", type: "text", list: ["qwen/qwen3.5-4b"], help: "The model’s name as LM Studio shows it." },
     { id: "claude_backup", label: "Use Claude if the Mac doesn’t answer", type: "bool", help: "Off keeps your words on your own computers; the text is then pasted with simple tidying only. On needs a Claude key." },
     { id: "claude_model", label: "Claude model", type: "text", list: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"], help: "Only used when Claude is on. Haiku is the fastest and cheapest." },
     { id: "use_selection", label: "Use selected text", type: "bool", help: "When text is selected in the app you are typing in, the ask key edits it." },

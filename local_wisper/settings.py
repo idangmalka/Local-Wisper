@@ -141,7 +141,7 @@ def validate(data: object) -> tuple[dict, dict]:
     if values.get("mac_server") and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?(/v1)?/?", values["mac_server"]):
         errors["mac_server"] = "Use an address such as https://my-mac.example.ts.net, or leave empty."
     if values.get("mac_server") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@/-]{0,150}", values.get("mac_model", "")):
-        errors["mac_model"] = "Use the model name LM Studio shows, such as qwen/qwen3.5-35b-a3b."
+        errors["mac_model"] = "Use the model name LM Studio shows, such as qwen/qwen3.5-4b."
     if len(values.get("microphone", "")) > 100:
         errors["microphone"] = "Use part of the microphone's name."
     if "meeting_folder" in values:
