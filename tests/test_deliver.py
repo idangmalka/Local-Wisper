@@ -1,5 +1,6 @@
 """Delivery against a pretend desktop: windows, keyboard, clipboard and clock. Nothing real is touched."""
 
+import contextlib
 import os
 from types import SimpleNamespace
 
@@ -400,6 +401,19 @@ def test_a_copy_made_just_before_we_write_is_not_lost(desktop, monkeypatch, earl
     assert deliverer.deliver("dictated", EDITOR) == Outcome("pasted")
     desktop.sleep(5)
     assert desktop.pasted[-1] == (10, "dictated") and desktop.clip == "from the user"
+
+
+def test_the_real_write_refuses_to_replace_a_newer_copy(monkeypatch):
+    """Without the fake desktop, whose write_text is not the real one. No clipboard is touched."""
+    emptied = []
+    monkeypatch.setattr(clipboard, "_opened", lambda: contextlib.nullcontext(SimpleNamespace(written=8)))
+    monkeypatch.setattr(clipboard, "sequence_number", lambda: 7)
+    monkeypatch.setattr(clipboard, "user32", SimpleNamespace(
+        EmptyClipboard=lambda: emptied.append(True) or True, SetClipboardData=lambda fmt, handle: handle))
+    with pytest.raises(clipboard.Overtaken):
+        clipboard.write_text("dictated", expected=6)
+    assert not emptied
+    assert clipboard.write_text("dictated", expected=7) == 8 and emptied
 
 
 def test_closing_stops_typing_and_keeps_the_rest(desktop, monkeypatch):

@@ -276,7 +276,7 @@ def write_text(text: str, private: bool = True, expected: int = 0) -> int:
     formats = [(CF_UNICODETEXT, (text + "\0").encode("utf-16-le", errors="replace"))]
     if private:
         formats += [(_NO_MONITORS, _NO), (_NO_HISTORY, _NO), (_NO_CLOUD, _NO)]
-    return _replace(formats)
+    return _replace(formats, expected)
 
 
 def sequence_number() -> int:

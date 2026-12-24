@@ -178,8 +178,10 @@ old = c.save()
 ours = c.write_text("ours")
 c.write_text("newer")
 assert raises(c.restore, old, ours) and c.read_text() == "newer"
+assert raises(lambda: c.write_text("dictated", expected=ours)) and c.read_text() == "newer"
 c.restore(old, c.sequence_number())
 assert c.read_text() == ""
+assert c.write_text("dictated", expected=c.sequence_number()) and c.read_text() == "dictated"
 """)
 
 
