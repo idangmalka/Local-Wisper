@@ -418,3 +418,37 @@ def test_a_refused_administrator_check_counts_as_administrator(monkeypatch):
 
     monkeypatch.setattr(context, "_integrity", refuse)
     assert context.is_elevated(EDITOR)
+
+
+def test_a_copy_between_two_looks_is_not_taken_for_the_selection(desktop, monkeypatch):
+    monkeypatch.setattr(keys, "send_copy", lambda: desktop.copy("the selection"))
+    look = clipboard.sequence_number
+    looks = []
+
+    def sequence_number():
+        looks.append(number := look())
+        if number == 2 and looks.count(2) == 1:  # right after the copy was noticed
+            desktop.copy("from elsewhere")
+        return number
+
+    monkeypatch.setattr(clipboard, "sequence_number", sequence_number)
+    assert context.copy_selection(EDITOR) is None and desktop.clip == "from elsewhere"
+
+
+@pytest.mark.parametrize("app", [EDITOR, JUMP])
+def test_closing_just_before_the_paste_leaves_the_text_to_the_user(desktop, app):
+    desktop.front = app.hwnd
+    deliverer = Deliverer(True)
+    desktop.at(0.01, deliverer.stop)
+    text = "caf\u00e9"  # cannot be typed into the remote desktop, so it is pasted there too
+    assert deliverer.deliver(text, app) == Outcome("copied", "keys")
+    assert desktop.pasted == [] and desktop.clip == text
+
+
+def test_half_typed_text_that_cannot_be_copied_is_not_a_plain_failure(desktop, monkeypatch):
+    def lock(count):
+        if count == 5:
+            desktop.keyboard_blocked = desktop.locked = True
+
+    remote_typing(desktop, monkeypatch, lock)
+    assert Deliverer(True).deliver("z" * 20, JUMP) == Outcome("copied", "half")

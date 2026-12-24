@@ -519,3 +519,32 @@ def test_one_bad_piece_does_not_end_a_meeting(app, monkeypatch, tmp_path):
         recorder._chunks.put((time.time(), "Me", TONE))
     recorder._transcribe_and_finish()
     assert len(ended) == 1 and "we start on Monday" in ended[0][0].read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("problem", ["failed", "half", "raises"])
+def test_a_recording_whose_text_did_not_arrive_is_kept(app, monkeypatch, problem):
+    app_module.unfinished.save(TONE, False, 1000.0)
+    app._load_unfinished()
+    if problem == "raises":
+        monkeypatch.setattr(app.deliverer, "deliver", lambda *a: 1 / 0)
+    else:
+        app.deliverer.outcome = Outcome("copied", problem)
+    app._retry(everything=True)
+    settled(app)
+    assert len(app._failed) == 1 and len(app_module.unfinished.load()) == 1 and app.last_text == "Hello there."
+    shown = [c for c in app.overlay.calls if c[0] == "error"][-1]
+    assert shown[2]["retry"] == (problem == "failed")  # the others may have arrived in part
+
+
+def test_a_request_still_waiting_at_quit_does_nothing_more(app, monkeypatch):
+    settled(app)
+    read = []
+    monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: read.append(a) or "")
+    app.stt.gate.clear()
+    hold(app)
+    hold(app, ask=True)
+    app._stop_working()
+    app.stt.gate.set()
+    settled(app)
+    assert read == [] and app.brain.asked == [] and app.deliverer.done == []
+    assert [job.ask for job in restarted(app)._failed] == [False, True]

@@ -39,8 +39,9 @@ class Outcome:
     how: str          # "pasted", "typed" or "copied" (left for the user to paste)
     reason: str = ""  # for "copied": "window" (another window is in front now), "admin" (the window runs
                       # as administrator), "partial" (typing stopped half-way: the rest is on the clipboard),
-                      # "keys" (modifier keys stayed held), "failed" (nothing worked, and
-                      # the text may not be on the clipboard either)
+                      # "keys" (modifier keys stayed held), "failed" (nothing worked, and the text may
+                      # not be on the clipboard either), "half" (typing stopped half-way, and the
+                      # clipboard could not be written)
 
 
 def keyboard_text(text: str) -> str:
@@ -145,7 +146,8 @@ class Deliverer:
             return Outcome("typed")
         if sent == 0:
             return self._leave(text, reason, app)
-        return self._leave(typed[sent:], "partial", app)
+        outcome = self._leave(typed[sent:], "partial", app)
+        return Outcome("copied", "half") if outcome.reason == "failed" else outcome
 
     def _paste(self, text: str, app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> Outcome:
         """Paste via the clipboard. Remote-desktop windows (Jump Desktop, RDP, AnyDesk...) sync the
@@ -157,7 +159,11 @@ class Deliverer:
             # Checked before touching the clipboard and again right before the keys go out.
             if reason := _obstacle(app, hotkey_held):
                 return self._leave(text, reason, app)
+            if self._stopping.is_set():
+                return self._leave(text, "keys", app)
             if written and self._holds(text):
+                if self._stopping.is_set():
+                    return self._leave(text, "keys", app)
                 if not keys.send_paste(remote=remote):
                     return self._leave(text, "window", app)
                 self._read_by = time.monotonic() + (REMOTE_RESTORE_SECONDS if remote else READ_SECONDS)

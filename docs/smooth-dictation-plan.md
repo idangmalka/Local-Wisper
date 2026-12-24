@@ -59,10 +59,13 @@ Clean-up, 18 made-up dictations (numbers written as digits count as right):
 The one miss of both Qwen models was the same mis-heard dictionary word. The 4B, S1-mini and LFM3 were
 tested on this computer's processor, so their speed on the Mac is not known yet.
 
-A check refuses any clean-up that changes a number, drops or adds a "not", or loses, adds or
-reorders words. With the
-Mac's model it refused 1 of 58 test texts, wrongly; that case is fixed. A refused text gets simple tidying. It cannot notice every wrong word:
-one that sounds like the right one gets through.
+Every clean-up is compared with what was heard (`faithful.py`): all words, numbers, units and "not"s must
+line up in order, apart from fillers, small grammar words and what the speaker took back. If they do not, the
+text gets simple tidying instead. On 46 texts, one word was dropped or added, a "not" added, a digit
+changed or two words swapped, in every place (7,361 changes): all were refused except 11 swaps of two forms of one word
+("cruise", "cruises"). It allowed 68 of 69 correct texts; the other was a flaw in the test text. The final version
+of this check has not yet run on the Mac's own replies, because no model was loaded there. It cannot notice
+every wrong word: another form or spelling of a word passes, and so do changes to small words such as "in" and "is".
 
 Not tested: a real microphone (Bluetooth above all), pasting into real apps and Jump Desktop, and
 listening to the sounds. If the Mac's model has been idle for hours its first answer took 9.7 s; a

@@ -93,19 +93,21 @@ def room(seconds, level):
     return np.random.default_rng(3).integers(-level, level, int(seconds * SAMPLE_RATE)).astype(np.int16)
 
 
-@pytest.mark.parametrize("noise", [100, 280, 400])
-def test_a_quiet_word_in_a_noisy_room_is_not_lost(noise):
+@pytest.mark.parametrize("noise, word", [(100, 750), (280, 750), (400, 750), (400, 650), (600, 800)])
+def test_a_quiet_word_in_a_noisy_room_is_not_lost(noise, word):
     recording = [np.concatenate([tone(2, level=20000), room(0.4, noise)])]
     fake = FakeStt()
     lt = LiveTranscript(fake, lambda: recording[0])
     lt.start()
     run_until(lambda: fake.calls)
-    final = np.concatenate([recording[0], tone(0.3, level=750), room(0.2, noise)])
+    final = np.concatenate([recording[0], tone(0.3, level=word), room(0.2, noise)])
     assert lt.finish(final) == f"<{final.size}>"
 
 
-def test_quiet_speech_is_not_a_place_to_cut():
-    samples = np.concatenate([tone(19, level=20000), room(0.3, 280), tone(0.6, level=650), room(0.1, 280), tone(2, level=20000)])
+@pytest.mark.parametrize("noise", [280, 400])
+def test_quiet_speech_is_not_a_place_to_cut(noise):
+    samples = np.concatenate([tone(19, level=20000), room(0.3, noise), tone(0.6, level=650), room(0.1, noise),
+                              tone(2, level=20000)])
     assert cut_point(samples) == 0
 
 

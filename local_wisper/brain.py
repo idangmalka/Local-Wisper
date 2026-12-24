@@ -16,7 +16,7 @@ from collections.abc import Sequence
 import anthropic
 import httpx2
 
-from . import lmstudio, snippets, tidy
+from . import faithful, lmstudio, snippets, tidy
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -330,9 +330,9 @@ def _unfaithful(heard: str, cleaned: str, words: Sequence[str], snippet_list: Se
     if any(not 1 <= n <= len(snippet_list) for n in used):
         return "an unknown snippet"
     triggers = [snippet_list[n - 1]["trigger"] for n in used]
-    if len(set(used)) < len(used) or not all(tidy.heard_phrase(t, heard) for t in triggers):
+    if len(set(used)) < len(used) or not all(faithful.heard_phrase(t, heard) for t in triggers):
         return "a snippet nobody asked for"
-    return tidy.changed_too_much(heard, snippets.without_tokens(cleaned), words, triggers)
+    return faithful.changed_too_much(heard, snippets.without_tokens(cleaned), words, triggers)
 
 
 def _unwrap(text: str, tag: str) -> str:

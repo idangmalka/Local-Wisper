@@ -71,6 +71,7 @@ class Job:
     saved: Path | None = None  # its sound file, if it outlived a restart
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
+    uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
     settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping: the sound can go
 
 
@@ -340,7 +341,7 @@ class App:
                 job.target = app
                 job.pressed_in = job.pressed_in or app
                 job.released_at = job.recorded_at = time.monotonic()
-                job.retried, job.delivering = True, False
+                job.retried, job.delivering, job.uncertain = True, False, False
                 self._busy += 1
                 self._pending.append(job)
                 self.jobs.put(job)
@@ -412,8 +413,9 @@ class App:
                 finish = self._process(job)
             except Exception:
                 log.exception("Pipeline failed")
-                finish = functools.partial(self._fail, "Something went wrong", retry=not job.delivering)
-                job.settled = job.delivering  # its text is in the history; trying again could paste it twice
+                job.uncertain = job.delivering and not job.settled
+                message = "Couldn't paste. It's in Copy last result" if job.uncertain else "Something went wrong"
+                finish = functools.partial(self._fail, message, retry=not job.delivering)
             with self._lock:
                 self._busy -= 1
                 self._pending.remove(job)
@@ -424,7 +426,7 @@ class App:
                         for older in self._failed:
                             older.fresh = False
                 else:
-                    job.fresh = True
+                    job.fresh = not job.uncertain
                     self._failed = sorted([*self._failed, job], key=lambda j: j.made_at)
             self._tray_state("menu")
             self._mic_errors.pop(job.id, None)
@@ -446,6 +448,8 @@ class App:
         """Take one recording to the cursor. Returns what to call to show how it ended, and sets job.settled
         unless the sound is still needed: then it can be tried again."""
         show = lambda *a, **k: functools.partial(self._show, *a, **k)  # noqa: E731
+        if self._closing:
+            return show()  # it is kept for the next start; read no selection and ask no model any more
         mic_error = self._mic_errors.get(job.id)
         if is_silent(job.samples):
             peak = int(np.abs(job.samples.astype(np.int32)).max(initial=0))
@@ -486,6 +490,8 @@ class App:
             self._sound("nothing")
             return show("notice", "nothing", "Didn't catch that")
 
+        if self._closing:
+            return show()
         if job.ask:
             result = self.brain.ask(transcript, self._clipboard_for_ask(), selection, app_name)
             if result is None:
@@ -504,7 +510,8 @@ class App:
         provider = self.brain.last_provider or "no model"
         self._remember(job.ask, provider, transcript, result)  # before pasting, so it is never lost
         outcome = self.deliverer.deliver(result, job.target, lambda: self.hotkey.held)
-        job.settled = True
+        job.uncertain = outcome.reason == "half"
+        job.settled = outcome.reason not in ("failed", "half")  # else the sound is still needed
         done = time.monotonic()
         log.info("%s in %s: %.1fs audio, %.2fs from release to %s (recording %.2f, waiting %.2f, speech %.2f%s, "
                  "clean-up %.2f %s, paste %.2f), microphone ready after %.2fs",
@@ -513,14 +520,16 @@ class App:
                  job.recorded_at - job.released_at, started - job.recorded_at, heard - started,
                  " already done" if job.live.reused else "", cleaned - heard, provider, done - cleaned,
                  self.recorder.open_seconds)
-        if mic_error:
+        if mic_error and job.settled:
             return show("notice", "info", "The microphone stopped", "pasted what was heard", seconds=4)
         return self._ending(outcome, self.brain.last_error)
 
     def _ending(self, outcome: Outcome, brain_error: str | None):
         if outcome.how == "copied":
             if outcome.reason == "failed":
-                return functools.partial(self._fail, "Couldn't paste. It's in Copy last result")
+                return functools.partial(self._fail, "Couldn't paste", retry=True)
+            if outcome.reason == "half":
+                return functools.partial(self._fail, "Only part was typed. It's all in Copy last result")
             why = {"window": "Copied", "admin": "Windows blocks pasting here", "keys": "Copied",
                    "partial": "The rest is copied"}.get(outcome.reason, "Copied")
             return functools.partial(self._show, "notice", "copied", why, "press Ctrl+V to paste", seconds=4)

@@ -389,11 +389,10 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
         return None
     keys.send_copy()
     deadline = time.monotonic() + wait
-    while clipboard.sequence_number() == sequence:
+    while (first := clipboard.sequence_number()) == sequence:
         if time.monotonic() > deadline:
             return None  # nothing selected: the app copied nothing, the clipboard is untouched
         time.sleep(0.01)
-    first = clipboard.sequence_number()
     time.sleep(0.03)  # some apps put several formats on the clipboard one after another
     copied = clipboard.sequence_number()
     owner = _copied_by(app)
