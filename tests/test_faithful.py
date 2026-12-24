@@ -45,6 +45,10 @@ from local_wisper.faithful import changed_too_much
     ("a hundred people came", "100 people came."),
     ("it is no where near the sea and no one knows", "It is nowhere near the sea, and no one knows."),
     ("one and a half hours", "1.5 hours."),
+    ("calculate x times y plus z", "Calculate x*y + z."),
+    ("calculate x/y", "Calculate x / y."),
+    ("the shopping list is milk eggs", "The shopping list is:\n* milk\n* eggs"),
+    ("open docs slash plan or https colon slash slash example dot com", "Open docs/plan or https://example.com."),
     ("the flat is 90 m\u00b2", "The flat is 90 m\u00b2."),
     ("wake me at nine a m", "Wake me at 9 a.m."),
     ("wake me at nine thirty pm", "Wake me at 9:30 PM."),
@@ -122,6 +126,12 @@ def test_a_real_clean_up_is_accepted(heard, cleaned):
     ("Take half a tablet", "Take a tablet."),
     ("we use version three point ten", "We use version 3.1."),
     ("Open the door", "Close the door."),
+    ("Calculate x/y", "Calculate x*y."),
+    ("Use x / y", "Use x * y."),
+    ("Calculate x+y", "Calculate x-y."),
+    ("Calculate (a+b)*c", "Calculate (a+b)/c."),
+    ("We need 1000-2000 units", "We need 10002000 units."),
+    ("The price is $1,000-2,000", "The price is $10,002,000."),
     ("Wake me at 9am", "Wake me at 9."),
     ("Wake me at 9 am", "Wake me at 9 pm."),
     ("It is 2^3", "It is 23."),
@@ -206,3 +216,22 @@ def test_only_the_snippet_that_was_said_is_put_in_where_it_was_said(heard, clean
 def test_a_mistake_in_the_check_only_costs_the_clean_up(monkeypatch):
     monkeypatch.setattr("local_wisper.faithful._tokens", lambda *a, **k: 1 / 0)
     assert changed_too_much("hello", "Hello.") == "the comparison failed"
+
+
+INSIDE = ["my address", "my address in London", "signature", "my work signature", "colour", "color code"]
+
+
+@pytest.mark.parametrize("heard, cleaned, fine", [
+    ("send my address in London", "Send \u27e6S2\u27e7.", True),
+    ("send my address in London", "Send \u27e6S1\u27e7 in London.", False),
+    ("send my address in Londen", "Send \u27e6S1\u27e7 in London.", False),
+    ("send my address in Paris", "Send \u27e6S1\u27e7 in Paris.", True),
+    ("use my work signature", "Use \u27e6S4\u27e7.", True),
+    ("use my work signature", "Use my work \u27e6S3\u27e7.", False),
+    ("use my home signature", "Use my home \u27e6S3\u27e7.", True),
+    ("send my address", "Send my address.", False),  # it was asked for
+    ("send my address no my work signature", "Send \u27e6S4\u27e7.", True),
+    ("send my my address", "Send \u27e6S1\u27e7.", True),
+])
+def test_a_trigger_inside_another_is_not_used(heard, cleaned, fine):
+    assert (changed_too_much(heard, cleaned, [], INSIDE) == "") == fine

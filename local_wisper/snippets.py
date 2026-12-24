@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-_TOKEN = re.compile(r"⟦\s*S\s*(\d+)\s*⟧")
+_TOKEN = re.compile(r"⟦\s*S\s*(\d+)\s*⟧", re.IGNORECASE)
 
 
 def token(index: int) -> str:

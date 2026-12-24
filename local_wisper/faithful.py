@@ -33,7 +33,7 @@ _CHATTER_PAIRS = {("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of")
 _TAKE_BACK = {"no", "sorry", "wait", "actually", "rather", "instead", "correction"}
 _TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make", "that")}
 _SYMBOLS = {"dash": r"[-\u2013\u2014]", "hyphen": "-", "minus": r"[-\u2212]", "dot": r"\.", "period": r"\.", "comma": ",", "colon": ":",
-            "semicolon": ";", "slash": "/", "underscore": "_", "hash": "#", "sign": "[@#=+$%&]", "equals": "=", "plus": r"\+",
+            "semicolon": ";", "underscore": "_", "hash": "#", "sign": "[@#=+$%&]",
             "quote": "[\"'\u2018\u2019\u201c\u201d]", "unquote": "[\"'\u2018\u2019\u201c\u201d]"}
 _DAYS = set("""monday tuesday wednesday thursday friday saturday sunday today tomorrow yesterday january february march april
     may june july august september october november december""".split())
@@ -67,14 +67,13 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (r"\b(first|second|third|fourth) quarter\b", r"q \1"),
     (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^", " to the power of "),
     (r"(?<=\d)e-(?=\d)", " e minus "), (rf"(?:(?<=\d)|\b({_NUMBER_WORD}) )\s*([ap])\.? ?m\b", r"\1 \2m-time"),
-    (r"(?<=\d)\s*/\s*(?=\d)", " slash "), (r"(?<=\d)\s*[*\u00d7]\s*(?=\d)", " times "),
-    (r"(?<=\d)(\s*)\+\s*(?=\d)|(?<=\s)\+(?=\s)|\+(?=\+)|(?<=\+)\+", " plus "),
+    ("/", " slash "), (r"\+", " plus "), (r"(?<=[\w)]) *(?:\*+|\u00d7) *(?=[\w(])", " times "),
     ("<=|\u2264", " less than or equal to "), (">=|\u2265", " greater than or equal to "), ("!=|\u2260", " does not equal "),
     ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
     (r"(?<![\w-])-(?=[$\u20ac\u00a3]?\d)|(?<=\d )- (?=\d)", " minus "),
     # 5-10 are two numbers (555-1234 was handled before).
-    (r"(?<=\d)[-/\u2013](?=\d{1,2}\b)|(?<=\b\d\d)[-/\u2013](?=\d)|(?<=\b\d)[-/\u2013](?=\d)", " | "),
+    (r"(?<=\d)[-\u2013](?=[$\u20ac\u00a3]?\d)", " | "),
     (r"\bper cent\b", "percent"),
     # Spellings that count as the same, written one way.
     (r"\bwon't\b", "will not"), (r"\b(?:can't|cannot)\b", "can not"), (r"n't\b", " not"), (r"\b(?:let's|lets)\b", "let us"),
@@ -301,6 +300,10 @@ class _Comparison:
         self.content = [i for i, t in enumerate(before) if not self._free(t)]
         self._places = {i: n for n, i in enumerate(self.content)}
         self._cues = self._find_cues()
+        self._asked = self._find_triggers()
+        # What was said to the letter must become its snippet, as a whole.
+        self._due = {start for start, (_, _, to_the_letter) in self._asked.items() if to_the_letter}
+        self._within = {k for start in self._due for k in range(start + 1, self._asked[start][0])}
 
     @staticmethod
     def _free(token: _Token) -> bool:
@@ -323,7 +326,7 @@ class _Comparison:
             if state[1] < goal[1] and self._insertable(state[1]):
                 steps.append((state[0], state[1] + 1))
             for step in (*steps, *self._matched(*state)):  # the last one is tried first
-                if step not in seen:
+                if step not in seen and step[0] not in self._within:
                     seen.add(step)
                     waiting.append(step)
         i, j = furthest
@@ -338,8 +341,11 @@ class _Comparison:
             return
         a, b = before[i], after[j]
         if b.kind == "snippet":
-            if n := self._trigger_said(i, int(b.text)):
-                yield i + n, j + 1
+            end, number, _ = self._asked.get(i, (0, 0, False))
+            if number and number == int(b.text):
+                yield end, j + 1
+            return
+        if i in self._due:
             return
         if a.kind == b.kind == "number":
             yield from self._matched_numbers(i, j)
@@ -350,7 +356,7 @@ class _Comparison:
             if _same_word(a.text, b.text):
                 yield i + 1, j + 1
             for n in range(2, 5):  # "front end", "frontend"
-                if self._joined(before[i:i + n], b, n):
+                if self._joined(before[i:i + n], b, n) and not self._due.intersection(range(i, i + n)):
                     yield i + n, j + 1
                 if self._joined(after[j:j + n], a, n):
                     yield i + 1, j + n
@@ -359,31 +365,57 @@ class _Comparison:
                 continue
             n = _best_match(before, i, "".join(t.text for t in spelling))
             texts = {t.text for t in spelling}
-            if n and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
+            if n and not self._due.intersection(range(i, i + n)) and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
                 yield i + n, j + len(spelling)
 
-    def _trigger_said(self, i: int, number: int) -> int:
-        """How many tokens from `i` are the trigger of that snippet; 0 if it was not said here. Strict, because
-        the wrong one puts in something else entirely ("my home address", "my work address")."""
-        if not 1 <= number <= len(self.triggers):
-            return 0
-        def exact(phrase: list[_Token]) -> bool:
-            return [t[:2] for t in self.before[i:i + len(phrase)]] == [t[:2] for t in phrase]
+    def _find_triggers(self) -> dict[int, tuple[int, int, bool]]:
+        """Where a snippet was asked for: start -> (end, its number, whether it was said to the letter). As without
+        a model, the first and longest counts: "my address in London" is not "my address". One that was only nearly
+        said gives way, unless it is longer; if two were equally nearly said, neither may be used (number 0)."""
+        spans: dict[int, tuple[int, int, bool]] = {}
+        sizes = {(i, number): self._said_at(i, trigger) for i in range(len(self.before))
+                 for number, trigger in enumerate(self.triggers, 1)}
+        taken = 0
+        for i in range(len(self.before)):
+            exact = [(size, -number) for number in range(1, len(self.triggers) + 1)
+                     for size, to_the_letter in [sizes[i, number]] if to_the_letter]
+            if exact and i >= taken:
+                size, number = max(exact)
+                taken = i + size
+                spans[i] = taken, -number, True
+        taken = 0
+        for i in range(len(self.before)):
+            nearly = [(size, number) for number in range(1, len(self.triggers) + 1)
+                      for size, to_the_letter in [sizes[i, number]] if size and not to_the_letter]
+            if not nearly or i < taken:
+                continue
+            size = max(nearly)[0]
+            crossed = [start for start, (end, *_) in spans.items() if start < i + size and i < end]
+            if any(spans[start][0] - start >= size for start in crossed):
+                continue
+            for start in crossed:
+                del spans[start]
+            numbers = [number for n, number in nearly if n == size]
+            taken = i + size
+            spans[i] = taken, numbers[0] if len(numbers) == 1 else 0, False
+        return spans
 
-        trigger = self.triggers[number - 1]
-        size = len(trigger)
-        if not size or exact(trigger):
-            return size
-        if any(other and exact(other) for other in self.triggers):
-            return 0  # another one was said to the letter
+    def _said_at(self, i: int, trigger: list[_Token]) -> tuple[int, bool]:
+        """How many tokens from `i` are this trigger, 0 if it was not said here, and whether to the letter. Strict,
+        because the wrong one puts in something else entirely ("my home address", "my work address")."""
+        row = self.before[i:i + len(trigger)]
+        if not trigger or self.before[i].text[0] != trigger[0].text[0]:
+            return 0, False
+        if [t[:2] for t in row] == [t[:2] for t in trigger]:
+            return len(trigger), True
         joined = "".join(t.text for t in trigger)
-        for n in range(1, size + 4):
+        for n in range(1, len(trigger) + 4):
             if "".join(t.text for t in self.before[i:i + n]) == joined:  # "sign off", "signoff"
-                return n
-        row = self.before[i:i + size]
-        close = len(row) == size and all(a.kind == kind and (a.text == text or kind == "word" and _same_word(a.text, text))
-                                         for a, (kind, text, *_) in zip(row, trigger))
-        return size if close else 0
+                return n, False
+        close = len(row) == len(trigger) and all(
+            a.kind == b.kind and (a.text == b.text or a.kind == "word" and _same_word(a.text, b.text))
+            for a, b in zip(row, trigger))
+        return (len(trigger) if close else 0), False
 
     @staticmethod
     def _joined(parts: list[_Token], whole: _Token, n: int) -> bool:
@@ -431,13 +463,16 @@ class _Comparison:
         if i == len(before):
             return
         token, following = before[i], before[i + 1].text if i + 1 < len(before) else ""
+        yield from self._repeated(i)
+        yield from self._taken_back(i)
+        if i in self._due:
+            return
         if self._free(token) or token.text in _CHATTER or self._shared_unit(before, i) or self._carried_out(i):
             yield i + 1
         if (token.text, following) in _CHATTER_PAIRS:
             yield i + 2
-        yield from self._repeated(i)
         yield from self._said_again(i)
-        yield from self._taken_back(i)
+
     def _carried_out(self, i: int) -> bool:
         """A symbol that was spelled out ("dash b") and now stands next to the same word."""
         symbol = _SYMBOLS.get(self.before[i].text)

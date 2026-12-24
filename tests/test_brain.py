@@ -184,3 +184,11 @@ def test_nothing_is_sent_while_the_model_is_off(mac):
     assert brain.meeting_notes("x") is None and brain.clean("um hi") == "um hi"
     brain.warm()
     assert mac.requests == []
+
+
+@pytest.mark.parametrize("answer", ["Send \u27e6s1\u27e7 in London.", "Send \u27e6S1\u27e7 in London.", "Send my address in London.",
+                                    "Send \u27e6s2\u27e7.", "Send \u27e6 S 2 \u27e7."])
+def test_the_right_snippet_is_pasted_whatever_the_model_does(mac, answer):
+    stored = [{"trigger": "my address", "text": "1 Home Street"}, {"trigger": "my address in London", "text": "2 Work Road"}]
+    mac.answer = lambda body: reply(answer)
+    assert mac.brain.clean("Send my address in London.", "", [], stored) == "Send 2 Work Road."
