@@ -31,3 +31,34 @@
 3. Clean-up on the owner's Mac Studio (LM Studio, over Tailscale), with simple local tidying if it does not answer.
 4. One place that decides what the pill shows; plain-words messages; try again.
 5. Measure again, review, then switch the daily copy.
+
+## Results (24 December 2026)
+
+Measured with the real app, speech engine and Mac, with public recordings played at normal speed in
+place of the microphone, and without pasting into a real window (0.05 s is counted for that).
+"Before" comes from the timings in the app's own log.
+
+| What | Before | After |
+|---|---|---|
+| 10 s dictation, release to text | 3.7 s | 1.0 to 1.7 s (three clips; one missed the 1.5 s target) |
+| 2 s dictation | about 2.5 s | 0.4 s |
+| 49 to 57 s dictation | 9.3 s | 2.5 s |
+| Clean-up computer not answering | 4 s extra, every time | no extra; the press already found out |
+| Pill | 30 frames a second, 17 to 41 ms each | 60 a second, 0.4 to 2.2 ms (3.0 ms while words arrive, 6.4 ms at worst 5%) |
+
+Clean-up, 18 made-up dictations (numbers written as digits count as right):
+
+| Model | Size | Right | Also does requests, edits and meeting notes |
+|---|---|---|---|
+| Claude Haiku 5.5 (before) | cloud | 18 | yes |
+| Qwen3.5 35B-A3B on the Mac | 34 GB | 17 | yes |
+| Qwen3.5 4B | 2.7 GB | 17 | yes |
+| Superwhisper S1-mini | 0.5 GB | 16 | no |
+| LFM3 1.7B | 1.8 GB | 9 | not tried |
+
+The one miss of both Qwen models was the same mis-heard dictionary word. The 4B, S1-mini and LFM3 were
+tested on this computer's processor, so their speed on the Mac is not known yet.
+
+Not tested: a real microphone (Bluetooth above all), pasting into real apps and Jump Desktop, and
+listening to the sounds. If the Mac's model has been idle for hours its first answer took 9.7 s; a
+short dictation then gets simple tidying only.
