@@ -224,3 +224,11 @@ def test_a_failed_final_request_is_tried_again(monkeypatch):
     with pytest.raises(SpeechError) as caught:
         http.stt.transcribe_final(tone(1))
     assert "CURL" not in str(caught.value) and "CURL" in caught.value.detail
+
+
+@pytest.mark.parametrize("size", [0, 1, 320, 500, 640, 960, 1280])
+def test_a_very_short_recording(size):
+    samples = tone(1)[:size]
+    assert speech_end(samples) <= size and cut_point(samples) == 0
+    fake = FakeStt()
+    assert LiveTranscript(fake, lambda: samples).finish(samples) == (f"<{size}>" if size >= 320 else "")

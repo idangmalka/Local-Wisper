@@ -12,6 +12,7 @@ from local_wisper.tidy import tidy
     ("We need a new line of credit.", "We need a new line of credit."),
     ("we are launching a new line today", "We are launching a new line today"),
     ("start a new paragraph for each topic", "Start a new paragraph for each topic"),
+    ("New Line Cinema made the film", "New Line Cinema made the film"),
     ("um", "um"),  # nothing else was said: keep it rather than paste nothing
 ])
 def test_tidy(heard, expected):

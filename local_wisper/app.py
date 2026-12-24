@@ -334,7 +334,8 @@ class App:
         """Transcribe failed recordings again, in the order they were made, and paste them where the cursor is
         now: those that failed since the last one that worked, or all of them."""
         with self._lock:
-            jobs = [job for job in self._failed if everything or job.fresh] or self._failed[-1:]
+            certain = [job for job in self._failed if not job.uncertain]
+            jobs = self._failed if everything else [job for job in certain if job.fresh] or certain[-1:]
             self._failed = [job for job in self._failed if job not in jobs]
             app = self._front_app()
             for job in jobs:
@@ -363,7 +364,7 @@ class App:
                 self._next_id += 1
                 live = LiveTranscript(self.stt, lambda: samples[:0])
                 self._failed.append(Job(self._next_id, samples, ask, live, None, None, samples.size / SAMPLE_RATE,
-                                        0.0, 0.0, made_at, fresh=False, saved=path))
+                                        0.0, 0.0, made_at, fresh=False, uncertain=True, saved=path))
 
     def _stop_working(self) -> None:
         """On quit: nothing new is pasted, and what was not written down yet is kept for the next start."""

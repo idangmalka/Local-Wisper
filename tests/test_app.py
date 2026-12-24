@@ -534,6 +534,10 @@ def test_a_recording_whose_text_did_not_arrive_is_kept(app, monkeypatch, problem
     assert len(app._failed) == 1 and len(app_module.unfinished.load()) == 1 and app.last_text == "Hello there."
     shown = [c for c in app.overlay.calls if c[0] == "error"][-1]
     assert shown[2]["retry"] == (problem == "failed")  # the others may have arrived in part
+    if problem != "failed":
+        app._on_action("retry")  # a click that comes late
+        settled(app)
+        assert len(app._failed) == 1 and len(app.deliverer.done) == (problem == "half")
 
 
 def test_a_request_still_waiting_at_quit_does_nothing_more(app, monkeypatch):

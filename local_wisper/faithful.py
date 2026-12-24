@@ -10,6 +10,7 @@ without the model; a wrong pass pastes something the user did not say. So in dou
 from __future__ import annotations
 
 import functools
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from difflib import SequenceMatcher
@@ -18,6 +19,8 @@ from itertools import product
 from typing import NamedTuple
 
 from .tidy import FILLER, without_commands
+
+log = logging.getLogger(__name__)
 
 NEGATIONS = {"not", "never", "without", "nothing", "nobody", "none", "neither", "nor", "no", "nowhere", "noone"}
 # Grammar words that may come and go.
@@ -55,16 +58,22 @@ _MEASURES = {"$": "dollar", "dollar": "dollar", "dollars": "dollar", "buck": "do
 
 _NUMBER_WORD = "|".join([*_UNITS, *_TENS, *_SCALES, r"\d+"])
 _REWRITES = [(re.compile(pattern), new) for pattern, new in (
-    (r"(?<=\d),(?=\d{3})", ""), (r"(?<=\d):00\b", ""), (r"\s*\bo'?clock\b", ""), (r"(?<=\d)(?:st|nd|rd|th)\b", ""),
+    (r"(?<=\d),(?=\d{3})", ""), (r"(?<![\w.])\.(?=\d)", "0."), (r"\s*\bo'?clock\b", ""), (r"(?<=\d)(?:st|nd|rd|th)\b", ""),
     (r"(?<=\d)\s*\u00bd", " and a half"), (r"(?<=\d)\s*\u00bc", " and a quarter"), (r"(?<=\d)\s*\u00be", " and three quarters"),
     ("\u00bd", " half "), ("\u00bc", " quarter "),
     (rf"\b({_NUMBER_WORD}) and (?:a|one) half\b", r"\1 point five"),
     (rf"\b({_NUMBER_WORD}) and (?:a|one) quarter\b", r"\1 point two five"),
     (rf"\b({_NUMBER_WORD}) and three quarters\b", r"\1 point seven five"),
     (r"\b(first|second|third|fourth) quarter\b", r"q \1"),
+    (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^", " to the power of "),
+    (r"(?<=\d)e-(?=\d)", " e minus "), (rf"(?:(?<=\d)|\b({_NUMBER_WORD}) )\s*([ap])\.? ?m\b", r"\1 \2m-time"),
+    (r"(?<=\d)\s*/\s*(?=\d)", " slash "), (r"(?<=\d)\s*[*\u00d7]\s*(?=\d)", " times "),
+    (r"(?<=\d)(\s*)\+\s*(?=\d)|(?<=\s)\+(?=\s)|\+(?=\+)|(?<=\+)\+", " plus "),
+    ("<=|\u2264", " less than or equal to "), (">=|\u2265", " greater than or equal to "), ("!=|\u2260", " does not equal "),
+    ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
     (r"(?<![\w-])-(?=[$\u20ac\u00a3]?\d)|(?<=\d )- (?=\d)", " minus "),
-    # 5-10 are two numbers, 555-1234 is one.
+    # 5-10 are two numbers (555-1234 was handled before).
     (r"(?<=\d)[-/\u2013](?=\d{1,2}\b)|(?<=\b\d\d)[-/\u2013](?=\d)|(?<=\b\d)[-/\u2013](?=\d)", " | "),
     (r"\bper cent\b", "percent"),
     # Spellings that count as the same, written one way.
@@ -80,7 +89,7 @@ _MOST_EFFORT = 30_000  # steps, about half a second; 800 ordinary words take a f
 
 
 class _Token(NamedTuple):
-    kind: str  # "word", "number" or "unit"
+    kind: str  # "word", "number", "unit" or "snippet" (its number)
     text: str
     run: int = -1  # numbers said or written without a word between them share this
     pause: bool = False  # punctuation follows
@@ -89,11 +98,17 @@ class _Token(NamedTuple):
 # --- reading a text -----------------------------------------------------------------
 
 
-def _tokens(text: str) -> list[_Token]:
-    text = FILLER.sub("", text.lower().replace("\u2019", "'").replace("\u2212", "-"))
+def _tokens(text: str, written: bool = False) -> list[_Token]:
+    """`written`: digits in groups, as in 555-1234 and 9:05, may stand for digits said one by one."""
+    text = FILLER.sub("", text.lower().replace("\u2019", "'").replace("\u2212", "-").replace("|", " pipe "))
+    text = re.sub(r"(?<![\d:])(\d{1,2}):00(?![\d:])", r"\1", text)  # 3:00
+    if written:
+        text = re.sub(r"(?<![\d-])((?:\d{3}-)?\d{3})-(\d{4})(?![\d-])", lambda m: m[1].replace("-", " ") + " " + m[2], text)
+        text = re.sub(r"(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])", r"\1 \2", text)
+    text = re.sub(r"(?<=\d):(?=\d)", " | ", text)
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
-    raw = re.findall(r"\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014]+", text)
+    raw = re.findall(r"\u27e6\s*s\s*\d+\s*\u27e7|\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014]+", text)
     found: list[_Token] = []
     sign = symbol = ""
     i = 0
@@ -105,6 +120,8 @@ def _tokens(text: str) -> list[_Token]:
                 found[-1] = found[-1]._replace(pause=True)
         elif word == "|":
             pass
+        elif word[0] == "\u27e6":
+            found.append(_Token("snippet", re.search(r"\d+", word)[0]))
         elif word in ("minus", "negative") and (_numeric(following) or following in ("$", "\u20ac", "\u00a3")):
             sign = "-"
         elif word in ("$", "\u20ac", "\u00a3") and _numeric(following):
@@ -113,10 +130,9 @@ def _tokens(text: str) -> list[_Token]:
             end = i + 1
             while end < len(raw) and (_numeric(raw[end]) or end + 1 < len(raw) and (
                     raw[end] == "point" and _numeric(raw[end + 1])
-                    or raw[end] == "and" and raw[end - 1] in _SCALES and _numeric(raw[end + 1])
-                    or raw[end] == ":" and raw[end - 1][0].isdigit() and raw[end + 1][0].isdigit())):
+                    or raw[end] == "and" and raw[end - 1] in _SCALES and _numeric(raw[end + 1]))):
                 end += 1
-            run = [w for w in raw[i:end] if w != ":"]
+            run = raw[i:end]
             while len(run) > 1 and run[0] == "oh":
                 run = run[1:]
             pieces = _read_number(run)
@@ -134,11 +150,11 @@ def _tokens(text: str) -> list[_Token]:
         else:
             found.append(_Token("word", word))
         i += 1
-    return _with_cents(found)
+    return _plain_amounts(_with_cents(found))
 
 
 def _numeric(word: str) -> bool:
-    return word in _VALUES or word in _SCALES or word[:1].isdigit()
+    return word in _VALUES or word in _SCALES or word[:1].isdecimal()
 
 
 def _read_number(run: list[str]) -> list[str]:
@@ -166,7 +182,7 @@ def _read_number(run: list[str]) -> list[str]:
                     break
                 written = ""
                 i += 1
-            elif word[0].isdigit():
+            elif word[0].isdecimal():
                 if started:
                     break
                 i += 1
@@ -179,7 +195,7 @@ def _read_number(run: list[str]) -> list[str]:
                     break
                 decimals = ""
                 i += 1
-                while i < len(run) and (run[i] in _UNITS or run[i].isdigit()):
+                while i < len(run) and (run[i] in _UNITS or run[i].isdecimal()):
                     decimals += str(_UNITS.get(run[i], run[i]))
                     i += 1
                 if not started and out:  # "three point fifteen point two"
@@ -210,13 +226,19 @@ def _with_cents(tokens: list[_Token]) -> list[_Token]:
         rest = [t for t in tokens[i:i + 5] if t.text != "and"][:4]
         if ([(t.kind, t.text if t.kind == "unit" else "") for t in rest] ==
                 [("number", ""), ("unit", "dollar"), ("number", ""), ("unit", "cent")]
-                and rest[0].text.isdigit() and rest[2].text.isdigit() and int(rest[2].text) < 100):
+                and rest[0].text.isdecimal() and rest[2].text.isdecimal() and int(rest[2].text) < 100):
             result += [rest[0]._replace(text=f"{rest[0].text}.{int(rest[2].text):02d}"), rest[1]]
             i += 4 + (tokens[i + 2].text == "and")
         else:
             result.append(tokens[i])
             i += 1
     return result
+
+
+def _plain_amounts(tokens: list[_Token]) -> list[_Token]:
+    """5.00 dollars as 5 dollars. Without a unit it may be a version, where 3.10 is not 3.1."""
+    return [t._replace(text=t.text.rstrip("0").rstrip(".")) if t.kind == "number" and t.text.count(".") == 1
+            and i + 1 < len(tokens) and tokens[i + 1].kind == "unit" else t for i, t in enumerate(tokens)]
 
 
 def _clock_times(text: str) -> str:
@@ -259,9 +281,9 @@ def _same_word(a: str, b: str) -> bool:
     return max(len(a), len(b)) >= 6 and _ratio(a, b) >= 0.8
 
 
-def _best_match(tokens: list[_Token], start: int, target: str, least: float) -> int:
+def _best_match(tokens: list[_Token], start: int, target: str) -> int:
     """How many tokens from `start` together sound most like `target`; 0 if none do."""
-    best, length = least, 0
+    best, length = 0.5, 0
     joined = ""
     for n, token in enumerate(tokens[start:start + 6], 1):
         joined += token.text
@@ -270,17 +292,11 @@ def _best_match(tokens: list[_Token], start: int, target: str, least: float) -> 
     return length
 
 
-def heard_phrase(phrase: str, heard: str) -> bool:
-    """Whether the phrase was said, allowing for a mis-hearing."""
-    tokens, target = _tokens(heard), "".join(t.text for t in _tokens(phrase))
-    return any(_best_match(tokens, i, target, 0.75) for i in range(len(tokens)))
-
-
 class _Comparison:
     def __init__(self, before: list[_Token], after: list[_Token], cleaned: str,
-                 spellings: Sequence[list[_Token]], replaced: Sequence[str], effort: int = 0) -> None:
+                 spellings: Sequence[list[_Token]], triggers: Sequence[list[_Token]], effort: int = 0) -> None:
         self.before, self.after, self.cleaned = before, after, cleaned.lower()
-        self.spellings, self.replaced = spellings, replaced
+        self.spellings, self.triggers = spellings, triggers
         self.effort = effort
         self.content = [i for i, t in enumerate(before) if not self._free(t)]
         self._places = {i: n for n, i in enumerate(self.content)}
@@ -321,6 +337,10 @@ class _Comparison:
         if i == len(before) or j == len(after):
             return
         a, b = before[i], after[j]
+        if b.kind == "snippet":
+            if n := self._trigger_said(i, int(b.text)):
+                yield i + n, j + 1
+            return
         if a.kind == b.kind == "number":
             yield from self._matched_numbers(i, j)
         elif a.kind == b.kind == "unit":
@@ -337,10 +357,33 @@ class _Comparison:
         for spelling in self.spellings:
             if [t.text for t in after[j:j + len(spelling)]] != [t.text for t in spelling]:
                 continue
-            n = _best_match(before, i, "".join(t.text for t in spelling), 0.5)
+            n = _best_match(before, i, "".join(t.text for t in spelling))
             texts = {t.text for t in spelling}
             if n and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
                 yield i + n, j + len(spelling)
+
+    def _trigger_said(self, i: int, number: int) -> int:
+        """How many tokens from `i` are the trigger of that snippet; 0 if it was not said here. Strict, because
+        the wrong one puts in something else entirely ("my home address", "my work address")."""
+        if not 1 <= number <= len(self.triggers):
+            return 0
+        def exact(phrase: list[_Token]) -> bool:
+            return [t[:2] for t in self.before[i:i + len(phrase)]] == [t[:2] for t in phrase]
+
+        trigger = self.triggers[number - 1]
+        size = len(trigger)
+        if not size or exact(trigger):
+            return size
+        if any(other and exact(other) for other in self.triggers):
+            return 0  # another one was said to the letter
+        joined = "".join(t.text for t in trigger)
+        for n in range(1, size + 4):
+            if "".join(t.text for t in self.before[i:i + n]) == joined:  # "sign off", "signoff"
+                return n
+        row = self.before[i:i + size]
+        close = len(row) == size and all(a.kind == kind and (a.text == text or kind == "word" and _same_word(a.text, text))
+                                         for a, (kind, text, *_) in zip(row, trigger))
+        return size if close else 0
 
     @staticmethod
     def _joined(parts: list[_Token], whole: _Token, n: int) -> bool:
@@ -353,7 +396,8 @@ class _Comparison:
         return not any(_same_word(p.text, whole.text) for p in parts) and len(joined) >= 6 and _ratio(joined, whole.text) >= 0.9
 
     def _matched_numbers(self, i: int, j: int) -> Iterator[tuple[int, int]]:
-        """The same digits, however they are grouped, as long as nothing was said in between."""
+        """The same digits, however they are grouped: "nine oh five" and 905. Only for single digits, pairs, and
+        long numbers such as a phone number, so that 100 and 200 do not become 100200."""
         a, b = self.before[i].text, self.after[j].text
         m, n = i + 1, j + 1
         while a != b:
@@ -364,7 +408,9 @@ class _Comparison:
                 a, m = a + tokens[end].text, m + 1
             else:
                 b, n = b + tokens[end].text, n + 1
-        yield m, n
+        parts = [t.text for t in (*(self.before[i:m] if m > i + 1 else ()), *(self.after[j:n] if n > j + 1 else ()))]
+        if not parts or all(p.lstrip("-").isdecimal() for p in parts) and (len(a) >= 7 or max(map(len, parts)) <= 2):
+            yield m, n
 
     def _insertable(self, j: int) -> bool:
         return self._free(self.after[j]) or self._shared_unit(self.after, j)
@@ -392,10 +438,6 @@ class _Comparison:
         yield from self._repeated(i)
         yield from self._said_again(i)
         yield from self._taken_back(i)
-        for phrase in self.replaced:
-            if n := _best_match(before, i, "".join(t.text for t in _tokens(phrase)), 0.75):
-                yield i + n
-
     def _carried_out(self, i: int) -> bool:
         """A symbol that was spelled out ("dash b") and now stands next to the same word."""
         symbol = _SYMBOLS.get(self.before[i].text)
@@ -438,11 +480,15 @@ class _Comparison:
         for k in range(i, min(len(before), i + 14)):
             end, strong = self._cues.get(k, (0, False))
             if end and spoken and end < len(before):
-                paused = before[k - 1].pause and before[end - 1].pause and spoken <= 3 and not negated
+                paused = before[k - 1].pause and before[end - 1].pause and spoken <= 3
                 replaced = before[i].kind == before[end].kind != "word" or (
                     before[i].kind == "word" and before[i].text == before[end].text and spoken <= 6) or (
                     before[i].text in _DAYS and before[end].text in _DAYS)
-                if strong or paused or replaced:
+                if negated:  # "we are not sorry we came": a "not" only goes if the speaker clearly stopped
+                    allowed = before[k - 1].pause and (strong or replaced)
+                else:
+                    allowed = strong or paused or replaced
+                if allowed:
                     yield end
             if not self._free(before[k]):
                 spoken += 1
@@ -461,29 +507,38 @@ class _Comparison:
             while count < 6 and (n := length(end)):
                 end, count = end + n, count + 1
             if count:
-                cues[start] = end, count > 1 or self.before[start].text in ("scratch", "correction")
+                cues[start] = end, count > 1
         return cues
 
 
 # --- the check ------------------------------------------------------------------------
 
 
-def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), replaced: Sequence[str] = ()) -> str:
+def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), triggers: Sequence[str] = ()) -> str:
     """Why `cleaned` cannot be a clean-up of `heard`, or "". `dictionary` holds spellings that may replace what
-    sounds like them; `replaced` holds phrases that rightly disappeared (snippet triggers)."""
-    if not re.search(r"\w", cleaned) and not replaced:
+    sounds like them. In `cleaned`, ⟦S1⟧ stands for the first of the snippet `triggers`."""
+    if not re.search(r"\w", cleaned):
         return "empty"
+    try:
+        return _problem(heard, cleaned, dictionary, triggers)
+    except Exception:  # whatever is wrong here must not cost the user their text
+        log.exception("Could not compare the clean-up with what was heard")
+        return "the comparison failed"
+
+
+def _problem(heard: str, cleaned: str, dictionary: Sequence[str], triggers: Sequence[str]) -> str:
     # What was said can be written in more than one way.
     said = {t for text in {heard, without_commands(heard)} for t in (text, _clock_times(text))}
     written = {cleaned, re.sub(r"(?<![\d/])1/2(?![\d/])", "half", cleaned)}
     if len(re.findall(r"^\s*\d+[.)]\s", cleaned, re.MULTILINE)) > 1:  # the numbers of a list may be mere layout
         written |= {re.sub(r"^\s*\d+[.)]\s", "", text, flags=re.MULTILINE) for text in written}
-    after = [(text, _tokens(text)) for text in sorted(written, key=len, reverse=True)]
+    after = [(text, _tokens(text, written=True)) for text in sorted(written, key=len, reverse=True)]
     spellings = [t for word in dictionary if (t := _tokens(word))]
+    phrases = [_tokens(t) for t in triggers]
     reason, effort = "", 0
     for before, (text, row) in product([_tokens(t) for t in sorted(said, key=lambda t: t != heard)], after):
         present = {t.text for t in row}
-        comparison = _Comparison(before, row, text, [s for s in spellings if s[0].text in present], replaced, effort)
+        comparison = _Comparison(before, row, text, [s for s in spellings if s[0].text in present], phrases, effort)
         problem = comparison.problem()
         effort = comparison.effort
         if not problem:

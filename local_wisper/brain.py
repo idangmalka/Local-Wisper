@@ -221,7 +221,8 @@ class Brain:
                            timeout=DEADLINE + len(transcript) / 250)
         if result is not None:
             result = _unwrap(result, "transcript")
-            if problem := _unfaithful(transcript, result, words, snippet_list):
+            if problem := faithful.changed_too_much(transcript, result, words,
+                                                       [s["trigger"] for s in snippet_list]):
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
                 self.last_provider = ""
                 result = None
@@ -322,17 +323,6 @@ def _chunks(text: str, size: int) -> list[str]:
         current.append(line)
         length += len(line) + 1
     return [*chunks, "\n".join(current)]
-
-
-def _unfaithful(heard: str, cleaned: str, words: Sequence[str], snippet_list: Sequence[dict]) -> str:
-    """Why the model's reply must not be pasted, "" if it is a fair clean-up."""
-    used = snippets.used_tokens(cleaned)
-    if any(not 1 <= n <= len(snippet_list) for n in used):
-        return "an unknown snippet"
-    triggers = [snippet_list[n - 1]["trigger"] for n in used]
-    if len(set(used)) < len(used) or not all(faithful.heard_phrase(t, heard) for t in triggers):
-        return "a snippet nobody asked for"
-    return faithful.changed_too_much(heard, snippets.without_tokens(cleaned), words, triggers)
 
 
 def _unwrap(text: str, tag: str) -> str:

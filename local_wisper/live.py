@@ -43,7 +43,7 @@ def _loud_blocks(samples: np.ndarray) -> np.ndarray:
     loud = peaks > max(250.0, min(1.7 * noise_level(peaks), 0.04 * float(np.percentile(peaks, 95))))
     # A word hardly louder than the room hides among the peaks, but its energy over 60 ms still stands out.
     energy = (blocks ** 2).mean(axis=1)
-    level = np.sqrt(np.convolve(energy, np.ones(3) / 3, mode="same"))
+    level = np.sqrt(np.convolve(np.pad(energy, 1), np.ones(3) / 3, mode="valid"))
     return loud | (level > max(100.0, min(1.3 * noise_level(level), 0.04 * float(np.percentile(level, 95)))))
 
 

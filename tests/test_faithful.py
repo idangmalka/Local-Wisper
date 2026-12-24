@@ -45,6 +45,21 @@ from local_wisper.faithful import changed_too_much
     ("a hundred people came", "100 people came."),
     ("it is no where near the sea and no one knows", "It is nowhere near the sea, and no one knows."),
     ("one and a half hours", "1.5 hours."),
+    ("the flat is 90 m\u00b2", "The flat is 90 m\u00b2."),
+    ("wake me at nine a m", "Wake me at 9 a.m."),
+    ("wake me at nine thirty pm", "Wake me at 9:30 PM."),
+    ("we are open 24/7", "We are open 24/7."),
+    ("the fee is .5 percent", "The fee is 0.5%."),
+    ("the fee is point five percent", "The fee is .5%."),
+    ("pay five dollars", "Pay $5.00."),
+    ("the rent is 1,500 dollars", "The rent is $1,500.00."),
+    ("call 555 1234", "Call 555-1234."),
+    ("the ratio is 1:2", "The ratio is 1:2."),
+    ("if x is less than 5", "If x < 5"),
+    ("two plus two equals four", "2 + 2 = 4"),
+    ("i write c plus plus", "I write C++."),
+    ("meet at 3:30 not 4:30", "Meet at 3:30, not 4:30."),
+    ("New Line Cinema made the film", "New Line Cinema made the film."),
     ("check if it's the database or if it's something else", "Check whether it's the database or something else."),
     ("pay five dollars and five cents", "Pay $5.05."),
     ("take half a tablet", "Take ½ a tablet."),
@@ -107,6 +122,26 @@ def test_a_real_clean_up_is_accepted(heard, cleaned):
     ("Take half a tablet", "Take a tablet."),
     ("we use version three point ten", "We use version 3.1."),
     ("Open the door", "Close the door."),
+    ("Wake me at 9am", "Wake me at 9."),
+    ("Wake me at 9 am", "Wake me at 9 pm."),
+    ("It is 2^3", "It is 23."),
+    ("They are 5'10 tall", "They are 510 tall."),
+    ("Set it to 1e-5", "Set it to 1e5."),
+    ("The fee is .5 percent", "The fee is 5%."),
+    ("The fee is five percent", "The fee is .5%."),
+    ("Use .5 mg", "Use 5 mg."),
+    ("The ratio is 1:2", "The ratio is 12."),
+    ("The ratio is 1:20", "The ratio is 120."),
+    ("Set the timer for 1:00:30", "Set the timer for 1:30."),
+    ("We need 100-200 units", "We need 100200 units."),
+    ("We need 100 200 units", "We need 100200 units."),
+    ("version 3.10", "Version 3.1."),
+    ("we are not sorry we came", "We came."),
+    ("do not scratch that paint", "Do paint."),
+    ("this is not a correction to the contract", "This is to the contract."),
+    ("if x < 5", "If x > 5"),
+    ("if x <= 5", "If x < 5"),
+    ("5 + 3", "5 * 3"),
     ("stop marking or scratching the wall", "Stop marking scratching the wall."),
     ("Do not open the door", "Do not close the door."),
     ("Not 5 but 6", "5 but not 6."),
@@ -142,3 +177,32 @@ def test_a_stuck_repeat_is_compared_quickly(stuck):
     assert changed_too_much(heard, heard) == ""
     assert changed_too_much(heard, heard + "extra banana")
     assert time.perf_counter() - started < 5  # about one second, on a computer with nothing else to do
+
+
+SNIPPETS = ["my home address", "my work address", "my old address", "my personal signature", "my professional signature",
+            "my first signature", "my signature", "sign off"]
+
+
+@pytest.mark.parametrize("heard, cleaned, fine", [
+    ("send my home address to Bob", "Send ⟦S1⟧ to Bob.", True),
+    ("thanks um my signature", "Thanks.\n\n⟦S7⟧", True),
+    ("thanks signoff", "Thanks. ⟦S8⟧", True),
+    ("send my home addres", "Send ⟦S1⟧.", True),  # a small mis-hearing
+    ("send my home address and my work address", "Send ⟦S1⟧ and ⟦S2⟧.", True),
+    ("send my home address and my work address", "Send ⟦S2⟧ and ⟦S1⟧.", False),
+    ("send my home address", "Send ⟦S2⟧.", False),
+    ("send my new address", "Send ⟦S3⟧.", False),
+    ("use my personal signature", "Use ⟦S5⟧.", False),
+    ("insert my second signature", "Insert ⟦S6⟧.", False),
+    ("that is not my signature", "That is ⟦S7⟧.", False),
+    ("send my signature to Bob", "Send to Bob ⟦S7⟧.", False),
+    ("send my signature", "Send ⟦S7⟧ ⟦S7⟧.", False),
+    ("send my signature", "Send ⟦S99⟧.", False),
+])
+def test_only_the_snippet_that_was_said_is_put_in_where_it_was_said(heard, cleaned, fine):
+    assert (changed_too_much(heard, cleaned, [], SNIPPETS) == "") == fine
+
+
+def test_a_mistake_in_the_check_only_costs_the_clean_up(monkeypatch):
+    monkeypatch.setattr("local_wisper.faithful._tokens", lambda *a, **k: 1 / 0)
+    assert changed_too_much("hello", "Hello.") == "the comparison failed"

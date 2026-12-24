@@ -21,6 +21,8 @@ def _commands(text: str) -> list[re.Match]:
     for match in _COMMAND.finditer(text):
         earlier = re.findall(r"\w+", text[:match.start()])[-1:]
         later = re.match(r"\w*", text[match.end():])[0]
+        if match[1].split()[1][0].isupper() and re.match(r"\s*[A-Z]", text[match.end(1):]):
+            continue  # a name: "New Line Cinema"
         paused = re.search(r"[,.]", match[0][:match.start(1) - match.start()])
         if (paused or not earlier or earlier[0].lower() not in _NAMED_BY) and later.lower() not in _NAMED_WITH:
             found.append(match)

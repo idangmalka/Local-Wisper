@@ -20,15 +20,6 @@ def prompt_lines(snippets: list[dict]) -> str:
     return "\n".join(f'{token(i)} = "{s["trigger"]}"' for i, s in enumerate(snippets, 1))
 
 
-def used_tokens(text: str) -> list[int]:
-    """The numbers of the tokens in the text, in order."""
-    return [int(n) for n in _TOKEN.findall(text)]
-
-
-def without_tokens(text: str) -> str:
-    return _TOKEN.sub(" ", text)
-
-
 def expand_tokens(text: str, snippets: list[dict]) -> str:
     """Replace each placeholder token with its snippet text; unknown tokens are dropped."""
     def replace(match: re.Match) -> str:
