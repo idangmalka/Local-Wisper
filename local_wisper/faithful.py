@@ -58,7 +58,7 @@ _MEASURES = {"$": "dollar", "dollar": "dollar", "dollars": "dollar", "buck": "do
              "mm": "mm", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
              "%": "percent", "percent": "percent", "cent": "cent", "cents": "cent", "\u00a2": "cent"}
 
-_VARIABLE = r"(?:[b-hj-z](?![\w'])|[ai](?:$|[^\w' ]| (?:[^a-z]|(?:equals?|is|plus|minus|times|over|divided)\b)))"
+_VARIABLE = r"(?:[b-hj-z](?![\w'])|[ai](?:$|[^\w' ]| (?:[^a-z]|(?:equals?|is|plus|minus|times|over|divided|and|or|then)\b)))"
 _NUMBER_WORD = "|".join([*_UNITS, *_TENS, *_SCALES, r"\d+"])
 _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (r"(?<![\w.])[a-z](?:\.[a-z])+(?!\w)", lambda m: m[0].replace(".", "")),  # U.K.

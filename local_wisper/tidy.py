@@ -11,11 +11,8 @@ _LAST_FILLER = re.compile(rf"(?<=[^\s,.;:?!\u2026])[\s,]+{_UM}(?:[\s,]+{_UM})*[\
                           rf"([.?!](?![.?!\d])|(?:\.\.+|\u2026)(?=\s+(?!I\b)(?-i:[A-Z])))[^\S\n]*", re.IGNORECASE)
 _NUMBER = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
            "nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand zero oh").replace(" ", "|")
-_MILLIMETRES = re.compile(rf"((?:\d|\b(?:{_NUMBER}|half|few|in|of|per))[\s,]+m)(?=m\b)", re.IGNORECASE)  # not a hesitation
-_LENGTH = r"(?:[ck]?m|inch(?:es)?|feet|microns?|(?:centi|kilo)?met(?:er|re)s?)"
-_LINK = r"\s+(?:to|into|from|and|or|not|than|vs)\s+"
-_CONVERSION = re.compile(rf"(\b{_LENGTH}{_LINK}m)(?=m\b)|(\bm)(?=m{_LINK}{_LENGTH}\b)|"  # "cm to mm", "mm to inches"
-                         r"(\bconvert\s+m)(?=m\s+(?:to|into)\b)|(\b(?:to|into)\s+m)(?=m\s*(?:[.?!;:]|$))", re.IGNORECASE)
+_AFTER_NUMBER = re.compile(rf"(?:\d|\b(?:{_NUMBER}|half))[\s,]*$", re.IGNORECASE)
+_LENGTH = r"(?:[cmk]?m|inch(?:es)?|feet|microns?|(?:milli|centi|kilo)?met(?:er|re)s?)\b"
 # Only words nobody means twice; "that that" and "had had" can be right.
 _STUTTER = re.compile(r"\b(the|a|an|i|to|we|is|in|and|it|of|you|my|for|on|this|with)(?:[,\s]+\1\b)+", re.IGNORECASE)
 _COMMAND = re.compile(r"[\s,.]*\b(bullet point|new line|new paragraph|question mark|exclamation (?:mark|point)|"
@@ -59,10 +56,22 @@ def tidy(text: str) -> str:
     return (result + _tidy(text[start:])).strip() or text.strip()
 
 
+def _hesitates(mm: re.Match) -> bool:
+    """Whether this "mm" is a sound and not millimetres. Only if it clearly is: a sound too many is a blemish, a unit
+    too few is a mistake."""
+    before, after = mm.string[:mm.start()].rstrip(" "), mm.string[mm.end():]
+    if _AFTER_NUMBER.search(before):
+        return False
+    if not before or before[-1] in ".!?\u2026\n":  # "Mm, I think so", but "mm to inches"
+        return not re.match(rf"[\s,]+(?:to|into|and|or|not|from|than|vs|is|are|{_LENGTH})\b", after, re.IGNORECASE)
+    return (before[-1] == "," and bool(re.match(r"\s*(?:[,.!?;\u2026]|$)", after))  # "so, mm, yes", but "cm, mm, or inches"
+            and not re.search(rf"\b{_LENGTH},$", before, re.IGNORECASE)
+            and not re.match(rf"[\s,]+(?:(?:and|or|not)\s+)?{_LENGTH}", after, re.IGNORECASE))
+
+
 def without_fillers(text: str) -> str:
     """The text without "um"s. One that ends a sentence leaves the end there: "send it, um. Then call"."""
-    text = _CONVERSION.sub(lambda m: m[0] + "\ue000", text)
-    text = _MILLIMETRES.sub("\\1\ue000", text)
+    text = re.sub(r"\bmm\b", lambda m: m[0] if _hesitates(m) else m[0][0] + "\ue000" + m[0][1], text, flags=re.IGNORECASE)
     return _FILLER.sub("", _LAST_FILLER.sub(r"\1 ", text)).replace("\ue000", "")
 
 
