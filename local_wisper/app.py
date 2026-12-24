@@ -305,8 +305,8 @@ class App:
                 self._retry()
         slow = {"meeting": self._toggle_meeting, "open_meeting": self.hub.open, "stop_meeting": self.stop_meeting,
                 "take_notes": self._take_notes}.get(action)
-        if slow:  # opens sound devices or a window: not on the pill's own thread
-            threading.Thread(target=slow, daemon=True).start()
+        if slow:  # opens sound devices or a window, so without the lock
+            slow()
         elif action == "dismiss_offer":
             self._offered_call = None
             self.overlay.clear_offer()

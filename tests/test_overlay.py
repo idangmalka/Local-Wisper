@@ -104,12 +104,12 @@ class Pill:
 
     def click(self, action):
         x, y = self.button(action)
+        before = set(threading.enumerate())
         self.point(x, y)
         self.point(x, y, 0x0201)
         self.point(x, y, 0x0202)
-        for thread in threading.enumerate():
-            if thread is not threading.main_thread():
-                thread.join(1)
+        for thread in set(threading.enumerate()) - before:
+            thread.join(1)
 
     def has(self, colour, tolerance=12):
         pixels = self.win.image.convert("RGB").get_flattened_data()
