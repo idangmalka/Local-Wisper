@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-_FILLER = re.compile(r"(?:(?<=[\s,])|^)(?:um+|uh+|uhm+|erm+|hmm+|mm+)\b[,.…]*\s*", re.IGNORECASE)
+_UM = r"(?:um+|uh+|uhm+|erm+|hmm+|mm+)\b"
+_FILLER = re.compile(rf"(?:(?<=[\s,])|^){_UM}[,.\u2026]*[^\S\n]*", re.IGNORECASE)
+_LAST_FILLER = re.compile(rf"(?<=[^\s,.;:?!\u2026])[\s,]+{_UM}(?:[\s,]+{_UM})*[\s,]*"
+                          # Dots are only a hesitation ("um... work"), unless a new sentence may follow.
+                          rf"([.?!](?![.?!])|(?:\.\.+|\u2026)(?=\s+(?!I\b)(?-i:[A-Z])))[^\S\n]*", re.IGNORECASE)
 # Only words nobody means twice; "that that" and "had had" can be right.
 _STUTTER = re.compile(r"\b(the|a|an|i|to|we|is|in|and|it|of|you|my|for|on|this|with)(?:[,\s]+\1\b)+", re.IGNORECASE)
 _COMMAND = re.compile(r"[\s,.]*\b(bullet point|new line|new paragraph|question mark|exclamation (?:mark|point)|"
@@ -49,19 +53,17 @@ def tidy(text: str) -> str:
 
 
 def without_fillers(text: str) -> str:
-    """The text without "um"s. A full stop after one ("send it um. Then call") still ends the sentence."""
-    def replace(match: re.Match) -> str:
-        said = match[0].rstrip()
-        earlier = text[:match.start()].rstrip()
-        ends = said.endswith(".") and not said.endswith("..") and earlier and earlier[-1] not in ".?!,;:\u2026"
-        return ". " if ends else ""
+    """The text without "um"s. One that ends a sentence leaves the end there: "send it, um. Then call"."""
+    return _FILLER.sub("", _LAST_FILLER.sub(r"\1 ", text))
 
-    return _FILLER.sub(replace, text)
+
+def _one_space(text: str) -> str:
+    return "\n".join(" ".join(line.split()) for line in text.split("\n") if line.strip())
 
 
 def _tidy(text: str) -> str:
     result = without_fillers(text)
     result = _STUTTER.sub(r"\1", result)
-    result = re.sub(r"\s+([,.;:?!])", r"\1", " ".join(result.split())).lstrip(",.;: ")
+    result = re.sub(r"\s+([,.;:?!])", r"\1", _one_space(result)).lstrip(",.;: ")
     result = re.sub(r"((?<!\.\w)[.?!]\s+)([a-z])", lambda m: m[1] + m[2].upper(), result)
     return result[:1].upper() + result[1:] if result else text.strip()

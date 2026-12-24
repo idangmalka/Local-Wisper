@@ -228,7 +228,27 @@ def test_line_breaks_and_initials_around_snippets(mac, answer, heard, expected):
     stored = [{"trigger": "my email", "text": "HOME"}, {"trigger": "my email work", "text": "WORK"},
               {"trigger": "my email in the U.K.", "text": "UK"}]
     mac.answer = fail if answer is None else lambda body: reply(f"{answer} starts Monday.")
-    if answer == "off":
-        assert Brain(Config(claude_enabled=False)).clean("My email in the UK", "", [], stored) == "UK"
+    if answer == "off":  # then nothing is tidied, and spoken formatting stays as it was said
+        pasted = Brain(Config(claude_enabled=False)).clean(heard, "", [], stored)
+        assert pasted == heard.replace("My email in the U.K.", "UK").replace("My email in the UK", "UK").replace("My email", "HOME")
     else:
         assert mac.brain.clean(heard, "", [], stored) == expected
+
+
+@pytest.mark.parametrize("reply_text", ["\u27e6S1\u27e7. Work starts Monday.", "\u27e6S2\u27e7 starts Monday.", "My email. Work starts Monday.", None, "off"])
+@pytest.mark.parametrize("heard", ["My email, um. Work starts Monday.", "My email, uh. Work starts Monday.", "My email\nWork starts Monday."])
+def test_the_end_of_a_sentence_survives_a_filler(mac, reply_text, heard):
+    stored = [{"trigger": "my email", "text": "HOME"}, {"trigger": "my email work", "text": "WORK"}]
+    mac.answer = fail if reply_text is None else lambda body: reply(reply_text)
+    brain = Brain(Config(claude_enabled=False)) if reply_text == "off" else mac.brain
+    assert "WORK" not in brain.clean(heard, "", [], stored)
+
+
+@pytest.mark.parametrize("key, message", [("", lmstudio.NO_KEY), ("wrong", lmstudio.BAD_KEY)])
+def test_a_missing_and_a_refused_key_say_what_to_do(mac, monkeypatch, key, message):
+    monkeypatch.setenv(lmstudio.KEY_VAR, key)
+    mac.answer = lambda body: httpx.Response(401, json={"error": "secret detail"})
+    for _ in range(2):  # the second time it is not even asked
+        assert mac.brain.clean("um send it to Bob") == "Send it to Bob"
+        assert mac.brain.last_error == message
+    assert len(mac.requests) == 1

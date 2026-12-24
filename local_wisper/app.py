@@ -18,7 +18,7 @@ import numpy as np
 import pystray
 from PIL import Image, ImageDraw
 
-from . import clipboard, context, dictionary, keys, sounds, unfinished
+from . import clipboard, context, dictionary, keys, lmstudio, sounds, unfinished
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -87,7 +87,7 @@ class App:
         self.hub = Hub(self)
         self.jobs: queue.Queue[Job] = queue.Queue()
         self._busy = 0  # recordings released but not yet pasted
-        self._offline = False  # the last dictation went without the language model, and the pill said so
+        self._offline = ""  # why the last dictation went without the language model, which the pill has said
         self._failed: list[Job] = []  # recordings that could not be transcribed, kept until they are or are forgotten
         self._pending: list[Job] = []  # released recordings that have not ended yet, wherever they are
         self._closing = False
@@ -534,9 +534,11 @@ class App:
             why = {"window": "Copied", "admin": "Windows blocks pasting here", "keys": "Copied",
                    "partial": "The rest is copied"}.get(outcome.reason, "Copied")
             return functools.partial(self._show, "notice", "copied", why, "press Ctrl+V to paste", seconds=4)
-        offline, self._offline = self._offline, bool(brain_error)
-        if brain_error and not offline:  # once per outage; the text is there either way
-            return functools.partial(self._show, "notice", "offline", "Pasted without clean-up")
+        said, self._offline = self._offline, brain_error or ""
+        key = brain_error in (lmstudio.NO_KEY, lmstudio.BAD_KEY)  # waiting does not help: say what to do
+        if brain_error and (not said or key and said != brain_error):  # once per outage; the text is there either way
+            return functools.partial(self._show, "notice", "offline", "Pasted without clean-up",
+                                     brain_error if key else "", seconds=6 if key else 1.6)
         return functools.partial(self._show, "done")
 
     def _clipboard_for_ask(self) -> str:

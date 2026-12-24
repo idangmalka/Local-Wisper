@@ -447,6 +447,20 @@ def test_missing_clean_up_is_mentioned_once_per_outage(app):
     assert seen == ["notice", "done", "done", "notice"]
 
 
+def test_a_key_problem_is_explained_and_the_text_still_pasted(app):
+    settled(app)
+    seen = []
+    for error in ("The clean-up computer isn't answering", app_module.lmstudio.NO_KEY, app_module.lmstudio.NO_KEY,
+                  app_module.lmstudio.BAD_KEY):
+        app.brain.last_error = error
+        hold(app)
+        settled(app)
+        seen.append(app.overlay.state)
+    assert len(app.deliverer.done) == 4 and seen == ["notice", "notice", "done", "notice"]
+    details = [c[1][2] for c in app.overlay.calls if c[0] == "notice" and c[1][0] == "offline"]
+    assert details == ["", app_module.lmstudio.NO_KEY, app_module.lmstudio.BAD_KEY]
+
+
 def test_text_left_on_the_clipboard_is_explained(app):
     app.deliverer.outcome = Outcome("copied", "window")
     hold(app)

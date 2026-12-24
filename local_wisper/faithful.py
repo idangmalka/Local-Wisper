@@ -614,7 +614,6 @@ def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), t
 
 
 def _problem(heard: str, cleaned: str, dictionary: Sequence[str], triggers: Sequence[str]) -> str:
-    heard = " ".join(heard.split())
     # What was said can be written in more than one way.
     said = {t for text in {heard, without_commands(heard)} for t in (text, _clock_times(text))}
     written = {cleaned, re.sub(r"(?<![\d/])1/2(?![\d/])", "half", cleaned)}

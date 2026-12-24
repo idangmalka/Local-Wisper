@@ -43,7 +43,7 @@ A small pill floats at the bottom of the screen and always says what is going on
 | Dots | You let go; the text is on its way |
 | A tick | The text has been pasted |
 | "Didn't hear anything" | The microphone (named on the pill) picked up no sound |
-| "Pasted without clean-up" | The Mac did not answer, so the text got simple tidying only. Said once, not every time |
+| "Pasted without clean-up" | The Mac did not answer, so the text got simple tidying only. Said once, not every time. If the Mac needs a key or refused it, it says so: put it in Settings > Mac key |
 | "Copied, press Ctrl+V to paste" | You moved to another window before the text was ready |
 | A red message with **Retry** | It could not be written down. The recording is kept: Retry tries again |
 | "The rest is copied" | You switched windows while text was being typed into a remote desktop. Ctrl+V adds the rest |

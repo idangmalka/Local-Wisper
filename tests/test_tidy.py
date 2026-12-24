@@ -13,7 +13,12 @@ from local_wisper.tidy import tidy
     ("we are launching a new line today", "We are launching a new line today"),
     ("start a new paragraph for each topic", "Start a new paragraph for each topic"),
     ("New Line Cinema made the film", "New Line Cinema made the film"),
-    ("send it um. then call uh... Bob in the U.K. today", "Send it. Then call Bob in the U.K. today"),
+    ("send it um. then call uh... bob in the U.K. today", "Send it. Then call bob in the U.K. today"),
+    ("Send it, um. Then call", "Send it. Then call"),
+    ("Is it ready, um, uh? I think so", "Is it ready? I think so"),
+    ("My email\nwork  starts um\nMonday", "My email\nwork starts\nMonday"),
+    ("call, um... work today, uh... I think", "Call, work today, I think"),
+    ("Send my email, um... Work starts", "Send my email... Work starts"),
     ("um", "um"),  # nothing else was said: keep it rather than paste nothing
 ])
 def test_tidy(heard, expected):

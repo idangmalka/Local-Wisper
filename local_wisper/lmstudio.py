@@ -22,7 +22,8 @@ DOWN_SECONDS = 60.0
 _WARM_EVERY = 20.0  # also how often a Mac that is down is looked for
 LATE_SECONDS = 15.0
 REFUSED_SECONDS = 600.0  # after a refused key; saving a new one restarts the app
-BAD_KEY = "The clean-up computer didn't accept the key"
+NO_KEY = "The Mac needs its key: Settings > Mac key"
+BAD_KEY = "The Mac refused the key: Settings > Mac key"
 _WARM_TIMEOUT = 30.0  # the first answer after hours of quiet took 10 s
 
 
@@ -34,6 +35,7 @@ class LmStudio:
             timeout=httpx.Timeout(30.0, connect=2.0), limits=httpx.Limits(keepalive_expiry=120.0))
         self._down_until = 0.0
         self._refused_until = 0.0
+        self._key_problem = BAD_KEY
         self._warmed_at = float("-inf")
         self._lock = threading.Lock()
         self._warming = False
@@ -69,7 +71,7 @@ class LmStudio:
     def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
         """(reply, "") or (None, a plain message)."""
         if time.monotonic() < self._refused_until:
-            return None, BAD_KEY
+            return None, self._key_problem
         if self.down:
             return None, NO_ANSWER
         return self._send(system, messages, timeout, max_tokens)
@@ -90,7 +92,8 @@ class LmStudio:
         if response.status_code in (401, 403):
             log.warning("LM Studio refused the key (%d)", response.status_code)
             self._refused_until = time.monotonic() + REFUSED_SECONDS
-            return None, BAD_KEY
+            self._key_problem = BAD_KEY if key else NO_KEY
+            return None, self._key_problem
         if response.status_code >= 500:
             self.mark_down(f"error {response.status_code}")
             return None, NO_ANSWER
