@@ -96,6 +96,7 @@ class Deliverer:
         self._original: clipboard.Snapshot | None = None  # the user's clipboard, while ours is on it
         self._ours = 0  # clipboard sequence number of our last write
         self._timer: threading.Timer | None = None
+        self._stopping = threading.Event()
         self._read_by = float("-inf")  # monotonic: by then the app has read what the last Ctrl+V pasted
 
     def deliver(self, text: str, target: ForegroundApp | None,
@@ -103,10 +104,18 @@ class Deliverer:
         """Put `text` into `target`. If that is unknown (None) it goes to the clipboard: whatever is in front
         by now may not be where the user was typing."""
         self._let_app_read()
+        if self._stopping.is_set():
+            return self._leave(text, "keys", target)
+        stop = self._stopping.is_set
+        held, hotkey_held = hotkey_held, lambda: not stop() and held()
         if target is None:
             return self._leave(text, "window", None)
         outcome = self._type_remote(text, target, hotkey_held) if context.is_remote(target) else None
         return outcome or self._paste(text, target, hotkey_held)
+
+    def stop(self) -> None:
+        """The app is closing: stop typing and waiting. What is left of the text goes to the clipboard."""
+        self._stopping.set()
 
     def flush(self) -> None:
         """Bring the user's clipboard back now if that is still pending: on quit, and before anything
@@ -127,7 +136,7 @@ class Deliverer:
         if groups is None:
             log.info("Text has characters not on the keyboard layout; pasting into the remote desktop instead")
             return None
-        reason, sent = _type(lambda group: keys.send_keys(*group), groups, app, hotkey_held, REMOTE_KEY_SECONDS)
+        reason, sent = _type(lambda group: not self._stopping.is_set() and keys.send_keys(*group), groups, app, hotkey_held, REMOTE_KEY_SECONDS)
         return self._after_typing(text, typeable.replace("\r\n", "\n"), reason, sent, app)
 
     def _after_typing(self, text: str, typed: str, reason: str, sent: int, app: ForegroundApp) -> Outcome:
@@ -169,7 +178,7 @@ class Deliverer:
         without a scan code, nor for text with line breaks or tabs, which could send a message or move on."""
         if context.is_remote(app) or len(text) > LOCAL_TYPE_MAX_CHARS or re.search(r"[\r\n\t]", text):
             return self._leave(text, "failed", app)
-        reason, sent = _type(keys.send_character, text, app, hotkey_held)
+        reason, sent = _type(lambda ch: not self._stopping.is_set() and keys.send_character(ch), text, app, hotkey_held)
         return self._after_typing(text, text, reason, sent, app)
 
     def _leave(self, text: str, reason: str, app: ForegroundApp | None) -> Outcome:

@@ -89,6 +89,26 @@ def test_a_quiet_word_after_loud_ones_is_not_lost():
     assert lt.finish(final) == f"<{final.size}>"
 
 
+def room(seconds, level):
+    return np.random.default_rng(3).integers(-level, level, int(seconds * SAMPLE_RATE)).astype(np.int16)
+
+
+@pytest.mark.parametrize("noise", [100, 280, 400])
+def test_a_quiet_word_in_a_noisy_room_is_not_lost(noise):
+    recording = [np.concatenate([tone(2, level=20000), room(0.4, noise)])]
+    fake = FakeStt()
+    lt = LiveTranscript(fake, lambda: recording[0])
+    lt.start()
+    run_until(lambda: fake.calls)
+    final = np.concatenate([recording[0], tone(0.3, level=750), room(0.2, noise)])
+    assert lt.finish(final) == f"<{final.size}>"
+
+
+def test_quiet_speech_is_not_a_place_to_cut():
+    samples = np.concatenate([tone(19, level=20000), room(0.3, 280), tone(0.6, level=650), room(0.1, 280), tone(2, level=20000)])
+    assert cut_point(samples) == 0
+
+
 @pytest.mark.parametrize("seconds", [2, 24])
 def test_an_empty_live_result_is_not_final(seconds):
     samples = np.concatenate([tone(seconds - 2), quiet(0.6), tone(1), quiet(0.4)])
@@ -147,6 +167,8 @@ def test_thank_you_is_dropped_only_without_speech():
     assert drop_phantom("Call Dana.", clicks) == "Call Dana."
     short_word = np.concatenate([quiet(0.2), tone(0.24), quiet(0.2)])
     assert drop_phantom("Thanks.", short_word) == "Thanks."
+    for seconds in (1, 1.02, 3):
+        assert drop_phantom("Thanks.", tone(seconds)) == "Thanks."
     after_a_bang = np.concatenate([tone(0.02, level=32000), quiet(0.3), tone(0.24, level=3000), quiet(0.2)])
     assert drop_phantom("OK", after_a_bang) == "OK"
 

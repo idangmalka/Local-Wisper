@@ -354,6 +354,25 @@ def test_something_the_user_copies_during_a_selection_read_wins(desktop, monkeyp
     assert desktop.clip == "from the user"
 
 
+def test_a_second_copy_by_an_unknown_program_is_left_alone(desktop, monkeypatch):
+    def copy_twice():
+        desktop.copy("the selection")
+        desktop.at(desktop.now + 0.02, lambda: desktop.copy("from elsewhere"))
+
+    monkeypatch.setattr(keys, "send_copy", copy_twice)
+    assert context.copy_selection(EDITOR) is None and desktop.clip == "from elsewhere"
+    monkeypatch.setattr(context, "_copied_by", lambda app: True)  # known to be the app: it added a format
+    desktop.clip = IMAGE
+    assert context.copy_selection(EDITOR) == "from elsewhere" and desktop.clip == IMAGE
+
+
+def test_closing_stops_typing_and_keeps_the_rest(desktop, monkeypatch):
+    deliverer = Deliverer(True)
+    typed = remote_typing(desktop, monkeypatch, lambda count: count == 15 and deliverer.stop())
+    assert deliverer.deliver("z" * 40, JUMP) == Outcome("copied", "partial")
+    assert len(typed) == 15 and desktop.clip == "z" * 25
+
+
 def test_a_copy_made_while_waiting_for_the_keys_is_kept(desktop, monkeypatch):
     desktop.down = {0x11}
     desktop.at(1, lambda: desktop.down.clear() or desktop.copy("from the user"))

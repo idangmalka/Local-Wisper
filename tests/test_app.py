@@ -95,11 +95,18 @@ class Model:
 
 class Paste:
     def __init__(self, restore):
-        self.done, self.outcome = [], Outcome("pasted")
+        self.done, self.outcome, self.slow = [], Outcome("pasted"), False
+        self.started, self.stopped = threading.Event(), threading.Event()
 
     def flush(self): ...
 
+    def stop(self):
+        self.stopped.set()
+
     def deliver(self, text, target, hotkey_held):
+        self.started.set()
+        if self.slow:
+            assert self.stopped.wait(5)
         self.done.append((text, target))
         return self.outcome
 
@@ -218,13 +225,15 @@ def test_every_failed_recording_is_kept(app):
 
 
 def test_retry_on_the_pill_leaves_old_failures_to_the_tray_menu(app):
+    app_module.unfinished.save(TONE, False, 1000.0)
+    app._load_unfinished()
     app.stt.fail = 1
     hold(app)
-    wait(lambda: app._failed)
-    hold(app)  # works
+    wait(lambda: len(app._failed) == 2)
+    app._on_action("retry")
     wait(lambda: app.deliverer.done)
-    app._retry()
-    assert len(app._failed) == 1
+    settled(app)
+    assert len(app.deliverer.done) == 1 and [job.made_at for job in app._failed] == [1000.0]
     app._retry(everything=True)
     wait(lambda: len(app.deliverer.done) == 2)
 
@@ -255,8 +264,90 @@ def test_what_is_unfinished_at_quit_is_there_after_a_restart(app, monkeypatch):
     assert app_module.unfinished.load() == []
 
 
+def restarted(app):
+    new = app_module.App(app.cfg)
+    new._load_unfinished()
+    return new
+
+
+def test_quitting_just_as_a_recording_is_picked_up_does_not_lose_it(app, monkeypatch):
+    settled(app)
+    monkeypatch.setattr(app_module, "QUIT_WAIT", 0.0)
+    picked, go = threading.Event(), threading.Event()
+    get = app.jobs.get
+
+    def slow_get():
+        job = get()
+        picked.set()
+        assert go.wait(5)
+        return job
+
+    hold(app)  # wakes the worker out of the original get
+    settled(app)
+    app.jobs.get = slow_get
+    app.deliverer.done.clear()
+    hold(app)
+    settled_once = app.deliverer.done
+    wait(lambda: picked.is_set() or settled_once)
+    if not picked.is_set():
+        hold(app)
+        wait(picked.is_set)
+    app.deliverer.done.clear()
+    app._quit()
+    go.set()
+    time.sleep(0.1)
+    assert app.deliverer.done == [] and len(restarted(app)._failed) == 1
+
+
+def test_text_being_typed_at_quit_is_not_offered_again(app, monkeypatch):
+    monkeypatch.setattr(app_module, "QUIT_WAIT", 0.0)
+    app_module.unfinished.save(TONE, False, 1000.0)
+    app._load_unfinished()
+    app.deliverer.slow = True
+    app._retry(everything=True)
+    assert app.deliverer.started.wait(3)
+    app._quit()
+    assert len(app.deliverer.done) == 1 and restarted(app)._failed == []
+
+
+@pytest.mark.parametrize("problem", ["long selection", "selection error", "no words", "no answer"])
+def test_a_saved_recording_stays_until_it_has_worked(app, monkeypatch, problem):
+    app_module.unfinished.save(TONE, True, 1000.0)
+    app._load_unfinished()
+    if problem == "long selection":
+        monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "x" * (limit + 1))
+    elif problem == "selection error":
+        monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: 1 / 0)
+    elif problem == "no words":
+        app.stt.text = ""
+    else:
+        app.brain.answer = None
+    app._retry(everything=True)
+    settled(app)
+    assert len(app._failed) == 1 and len(app_module.unfinished.load()) == 1 and app.deliverer.done == []
+
+
+def test_recordings_come_back_in_the_order_they_were_made(app):
+    for made_at, samples in ((3000.0, TONE[:16000]), (1000.0, TONE[:8000]), (2000.0, TONE[:12000])):
+        app_module.unfinished.save(samples, False, made_at)
+    assert [job.samples.size for job in restarted(app)._failed] == [8000, 12000, 16000]
+
+
+def test_retry_works_even_if_a_later_dictation_did(app):
+    settled(app)
+    app.stt.gate.clear()
+    app.stt.fail = 1
+    hold(app)
+    hold(app)
+    app.stt.gate.set()
+    wait(lambda: app.deliverer.done)
+    settled(app)
+    app._on_action("retry")
+    wait(lambda: len(app.deliverer.done) == 2)
+
+
 def test_forgotten_recordings_are_deleted(app):
-    app_module.unfinished.save(TONE, False)
+    app_module.unfinished.save(TONE, False, 1000.0)
     app._load_unfinished()
     app._forget_failed()
     assert app._failed == [] and app_module.unfinished.load() == []

@@ -393,9 +393,12 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
         if time.monotonic() > deadline:
             return None  # nothing selected: the app copied nothing, the clipboard is untouched
         time.sleep(0.01)
+    first = clipboard.sequence_number()
     time.sleep(0.03)  # some apps put several formats on the clipboard one after another
     copied = clipboard.sequence_number()
-    ours = in_front(app) and _copied_by(app)
+    owner = _copied_by(app)
+    # A second change may be the app adding formats, but only if the clipboard is known to be the app's.
+    ours = in_front(app) and (owner is True or (owner is None and copied == first))
     try:
         text = clipboard.read_text() if ours else ""
         if clipboard.sequence_number() != copied:
@@ -414,15 +417,17 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
                 log.warning("Could not bring the old clipboard back", exc_info=True)
 
 
-def _copied_by(app: ForegroundApp) -> bool:
-    """Whether the clipboard's contents may come from the app. Its helper processes count as the app, and an
-    unknown owner is given the benefit of the doubt."""
+def _copied_by(app: ForegroundApp) -> bool | None:
+    """Whether the clipboard's contents come from the app; None if that cannot be told for sure (no owner, or
+    another process of the same program)."""
     owner = user32.GetClipboardOwner()
     pid = _window_pid(owner) if owner else 0
-    if not pid or pid == app.pid:
+    if not pid:
+        return None
+    if pid == app.pid:
         return True
     exe = Path(_process_path(pid)).name.lower()
-    return not exe or not app.exe or exe == app.exe.lower()
+    return None if not exe or not app.exe or exe == app.exe.lower() else False
 
 
 def selected_text(app: ForegroundApp | None, max_chars: int) -> str:

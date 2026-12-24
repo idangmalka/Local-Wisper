@@ -39,6 +39,15 @@ NOT_ANSWERING = "Speech engine isn't answering"
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "you", "bye", "okay", "ok"}
 
 
+def noise_level(peaks: np.ndarray) -> float:
+    """The room's noise, from the peaks of 20 ms blocks: the loudest block of the quietest 0.1 s. Every natural
+    recording has a moment like that. Blocks of pure zeros are the driver starting up, not the room."""
+    peaks = peaks[peaks > 0]
+    if peaks.size < 5:
+        return 0.0
+    return float(np.lib.stride_tricks.sliding_window_view(peaks, 5).max(axis=1).min())
+
+
 def drop_phantom(text: str, samples: np.ndarray) -> str:
     """"" for text Whisper made up from noise: no letters or digits, or a stock phrase without speech."""
     words = re.sub(r"[^\w\s]", "", text).strip().lower()
@@ -49,7 +58,7 @@ def drop_phantom(text: str, samples: np.ndarray) -> str:
         blocks = np.abs(samples[: samples.size // 320 * 320].reshape(-1, 320).astype(np.int32)).max(axis=1)
         if not blocks.size:
             return ""
-        loud = blocks > max(600.0, 3.0 * float(np.percentile(blocks, 10)) if blocks.size > 50 else 600.0)
+        loud = blocks > max(600.0, min(3.0 * noise_level(blocks), 1500.0))
         if np.convolve(loud, np.ones(12, dtype=int)).max() < 7:  # of 12 blocks of 20 ms
             return ""
     return text

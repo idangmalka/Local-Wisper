@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 
 from .audio import SAMPLE_RATE
-from .stt import SpeechError, Transcriber
+from .stt import SpeechError, Transcriber, noise_level
 
 log = logging.getLogger(__name__)
 
@@ -33,13 +33,13 @@ _MIN_SPEECH = int(0.5 * SAMPLE_RATE)
 def _loud_blocks(samples: np.ndarray) -> np.ndarray:
     """For every 20 ms block, whether it may hold speech. Errs towards speech: a quiet last word must never
     be mistaken for silence, however loud the words before it, so what counts is the room's own noise. The
-    speaking level only limits that, for recordings without a quiet moment to measure the noise in."""
+    speaking level only limits that, for recordings without a quiet moment to measure the noise in. In a
+    noisy room this finds speech everywhere: then nothing is cut or reused, which only costs time."""
     count = samples.size // _BLOCK
     if not count:
         return np.zeros(0, dtype=bool)
     peaks = np.abs(samples[:count * _BLOCK].reshape(count, _BLOCK).astype(np.int32)).max(axis=1)
-    noise, speaking = np.percentile(peaks, (10, 95))
-    return peaks > max(250.0, min(3.0 * float(noise), 0.04 * float(speaking)))
+    return peaks > max(250.0, min(1.7 * noise_level(peaks), 0.04 * float(np.percentile(peaks, 95))))
 
 
 def speech_end(samples: np.ndarray) -> int:

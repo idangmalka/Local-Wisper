@@ -108,6 +108,8 @@ def test_a_hanging_mac_is_given_up_on_in_time(mac, monkeypatch):
     assert mac.brain.clean("um hello") == "Hello"
     assert time.monotonic() - started < 1.0
     assert mac.client.down
+    time.sleep(1.5)  # the late answer shows that it is up after all
+    assert not mac.client.down
 
 
 def test_an_answer_instead_of_a_clean_up_is_not_pasted(mac):

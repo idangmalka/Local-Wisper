@@ -20,6 +20,7 @@ KEY_VAR = "LM_STUDIO_API_KEY"  # in .env, if LM Studio asks for one
 NO_ANSWER = "The clean-up computer isn't answering"
 DOWN_SECONDS = 60.0
 _WARM_EVERY = 20.0  # also how often a Mac that is down is looked for
+LATE_SECONDS = 15.0
 REFUSED_SECONDS = 600.0  # after a refused key; saving a new one restarts the app
 BAD_KEY = "The clean-up computer didn't accept the key"
 _WARM_TIMEOUT = 30.0  # the first answer after hours of quiet took 10 s
@@ -80,7 +81,9 @@ class LmStudio:
         try:
             response = self._http.post("/v1/chat/completions", json=body,
                                        headers={"Authorization": f"Bearer {key}"} if key else {},
-                                       timeout=httpx.Timeout(timeout, connect=2.0))
+                                       # The caller stops waiting at `timeout`. An answer that comes a little
+                                       # later still shows that the Mac is up, which clears the mark below.
+                                       timeout=httpx.Timeout(timeout + LATE_SECONDS, connect=2.0))
         except httpx.HTTPError as exc:
             self.mark_down(repr(exc))
             return None, NO_ANSWER

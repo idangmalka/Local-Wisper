@@ -8,6 +8,7 @@ from local_wisper.tidy import changed_too_much, tidy
     ("Um, yes. uh we can.", "Yes. We can."),
     ("I know that that is fine and she had had enough", "I know that that is fine and she had had enough"),
     ("the umbrella hummed", "The umbrella hummed"),
+    ("hi Dana new paragraph um thanks, new line Idan", "Hi Dana\n\nThanks\nIdan"),
     ("um", "um"),  # nothing else was said: keep it rather than paste nothing
 ])
 def test_tidy(heard, expected):
@@ -35,6 +36,24 @@ def test_tidy(heard, expected):
     ("first open the door second close it", "1. Open the door\n2. Close it"),
     ("it's gonna rain, you know", "It's going to rain."),
     ("their is a problem hear", "There is a problem here."),
+    ("go to the second floor", "Go to the 2nd floor."),
+    ("let us meet on the twenty first", "Let us meet on the 21st."),
+    ("the meeting starts at three", "The meeting starts at 3:00."),
+    ("it is a quarter past five", "It is 5:15."),
+    ("it is a quarter to one", "It is 12:45."),
+    ("the temperature is minus five degrees", "The temperature is -5 degrees."),
+    ("we raised one point five million dollars", "We raised $1.5 million."),
+    ("it costs twenty three thousand dollars", "It costs $23k."),
+    ("call five five five one two three four", "Call 555-1234."),
+    ("it takes five to six days", "It takes 5-6 days."),
+    ("open twenty four seven", "Open 24/7."),
+    ("send it to Mark no to Sarah", "Send it to Sarah."),
+    ("buy two loaves and three eggs", "- 2 loaves\n- 3 eggs"),
+    ("pay ten no wait twelve dollars", "Pay $12."),
+    ("oh I see two of them", "I see two of them."),
+    ("I don't think we should, um, I don't think we should go", "I don't think we should go."),
+    ("a hundred people came", "100 people came."),
+    ("it is no where near the sea and no one knows", "It is nowhere near the sea, and no one knows."),
 ])
 def test_a_real_clean_up_is_accepted(heard, cleaned):
     assert changed_too_much(heard, cleaned) == ""
@@ -57,6 +76,19 @@ def test_a_real_clean_up_is_accepted(heard, cleaned):
     ("what's the capital of France", "The capital of France is Paris."),
     ("the first call is at ten and the second at eleven", "The first call is at 10."),
     ("call Dana", "Email Dana."),
+    ("pay twenty five dollars", "Pay $5."),
+    ("pay one hundred dollars", "Pay $1."),
+    ("pay one hundred dollars", "Pay $1,100."),
+    ("pay Alice 15 and Bob 50", "Pay Alice 50 and Bob 15."),
+    ("pay Alice 15 and Bob 50", "Pay Bob 15 and Alice 50."),
+    ("the temperature is minus five degrees", "The temperature is 5 degrees."),
+    ("it grew three point five percent", "It grew 35%."),
+    ("it costs fifteen dollars", "It costs \u20ac15."),
+    ("no payment is required", "Payment required."),
+    ("no funds are available", "Funds available."),
+    ("do not email Bob, email Alice", "Email Bob, do not email Alice."),
+    ("no I agree", "I agree."),
+    ("pay ten dollars, no payment after that", "Pay dollars, no payment after that."),
 ])
 def test_an_answer_or_a_loss_is_refused(heard, cleaned):
     assert changed_too_much(heard, cleaned)
