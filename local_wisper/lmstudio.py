@@ -37,6 +37,7 @@ class LmStudio:
         self._refused_until = 0.0
         self._key_problem = BAD_KEY
         self._warmed_at = float("-inf")
+        self.answers = 0  # good replies so far
         self._lock = threading.Lock()
         self._warming = False
         self._context, self._context_at = 8192, float("-inf")
@@ -49,10 +50,14 @@ class LmStudio:
         """Ask again at once, whatever went wrong before: the user pressed Test."""
         self._down_until = self._refused_until = 0.0
 
-    def mark_down(self, reason: str) -> None:
-        if not self.down:
+    def mark_down(self, reason: str, answers: int | None = None) -> None:
+        """Not if there was a good reply since `answers` were counted: it came late, but the Mac is up."""
+        with self._lock:
+            if answers is not None and answers != self.answers:
+                return
+            was_down, self._down_until = self.down, time.monotonic() + DOWN_SECONDS
+        if not was_down:
             log.warning("LM Studio: %s; not asking again for %.0f s", reason, DOWN_SECONDS)
-        self._down_until = time.monotonic() + DOWN_SECONDS
 
     def context(self) -> int:
         """Tokens the loaded model can take at once, question and answer together."""
@@ -107,7 +112,9 @@ class LmStudio:
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             log.warning("LM Studio sent an unexpected reply: %s", response.text[:200])
             return None, "The clean-up model had a problem"
-        self._down_until = 0.0
+        with self._lock:
+            self.answers += 1
+            self._down_until = 0.0
         if choice.get("finish_reason") == "length":
             return None, "The clean-up model stopped early"
         return (text, "") if text else (None, "The clean-up model returned no text")

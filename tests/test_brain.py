@@ -112,6 +112,20 @@ def test_a_hanging_mac_is_given_up_on_in_time(mac, monkeypatch):
     assert not mac.client.down
 
 
+def test_an_answer_just_after_the_time_limit_does_not_leave_the_mac_down(mac, monkeypatch):
+    def too_late(_seconds, call):
+        assert call() == ("Hello.", "")  # arrives between the limit and the mark
+        return None, "timeout"
+
+    monkeypatch.setattr(brain_module, "_within", too_late)
+    mac.answer = lambda body: reply("Hello.")
+    assert mac.brain.clean("um hello") == "Hello"
+    assert not mac.client.down
+    monkeypatch.setattr(brain_module, "_within", lambda _seconds, call: (None, "timeout"))
+    mac.brain.clean("um hello")
+    assert mac.client.down
+
+
 def test_an_answer_instead_of_a_clean_up_is_not_pasted(mac):
     mac.answer = lambda body: reply("The capital of France is Paris, a lovely city on the river Seine.")
     assert mac.brain.clean("uh what's the capital of France") == "What's the capital of France"
