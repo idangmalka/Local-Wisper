@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import webbrowser
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -152,7 +153,8 @@ class Hub:
         if method == "GET" and path == "/api/settings":
             return 200, {"values": settings.read_values(), "keyNames": list(KEY_NAMES),
                          "overlayModes": list(settings.OVERLAY_MODES),
-                         "apiKey": settings.api_key_status(), "meeting": self._app.meeting is not None}
+                         "apiKey": settings.api_key_status(),
+                         "macKey": settings.api_key_status("mac"), "meeting": self._app.meeting is not None}
         if method == "POST" and path == "/api/settings":
             values, errors = settings.validate(body.get("values") if isinstance(body, dict) else None)
             if errors:
@@ -172,21 +174,27 @@ class Hub:
             return 200, {"ok": True, "restarting": True}
         if method == "POST" and path == "/api/apikey":
             key = body.get("key") if isinstance(body, dict) else None
-            problem = settings.validate_api_key(key)
+            which = body.get("which", "claude") if isinstance(body, dict) else ""
+            if which not in settings.KEYS:
+                return 400, {"error": "Unknown key."}
+            problem = settings.validate_api_key(key, which)
             if problem:
                 return 400, {"error": problem}
             if self._app.meeting is not None:
                 return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save the key."}
             try:
-                settings.write_api_key(key)
+                settings.write_api_key(key, which)
             except OSError as exc:
                 return 500, {"error": f"Could not write .env: {exc}"}
             error = self._app.restart()
             if error:
                 return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
-            return 200, {"ok": True, "restarting": True, "apiKey": settings.api_key_status()}
+            return 200, {"ok": True, "restarting": True}
         if method == "POST" and path == "/api/apikey/test":
-            brain = Brain(self._app.cfg)
+            # Only the one asked about: otherwise the Mac would answer for a broken Claude key.
+            claude = isinstance(body, dict) and body.get("which") == "claude"
+            change = {"mac_server": "", "claude_backup": True} if claude else {"claude_backup": False}
+            brain = Brain(replace(self._app.cfg, **change))
             reply = brain.ask("Reply with the single word: ready")
             return 200, {"ok": bool(reply), "error": "" if reply else (brain.last_error or "No reply")}
         if method == "GET" and path == "/api/engine":
@@ -240,7 +248,7 @@ class Hub:
 
     def _ask(self, path: str, body: dict) -> tuple[dict, int]:
         """POST /api/ask/meeting {id, question, thread: [{q, a}]} or /api/ask/all {question}.
-        Blocks until Claude answers; the server is threaded, so polling carries on meanwhile."""
+        Blocks until the model answers; the server is threaded, so polling carries on meanwhile."""
         question = body.get("question")
         if not isinstance(question, str) or not question.strip():
             return {"error": "Type a question first"}, 400

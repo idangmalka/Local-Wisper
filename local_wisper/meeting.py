@@ -1,6 +1,6 @@
 """Meeting notes: record the microphone ("Me") and system audio ("Others") separately,
 transcribe in short chunks while the meeting runs, keep a rolling summary, and have
-Claude write the final notes when it ends."""
+the language model write the final notes when it ends."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def notes_folder(cfg: Config) -> Path:
 
 
 def _split_title(notes: str) -> tuple[str, str]:
-    """Claude starts the notes with a '# Title' line; separate it from the body."""
+    """The model starts the notes with a '# Title' line; separate it from the body."""
     first, _, rest = notes.strip().partition("\n")
     if first.startswith("# "):
         return first[2:].strip(), rest.strip()
@@ -131,7 +131,7 @@ def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | No
 
 
 def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
-    """A meeting (as load_meeting returns it) as text for Claude: notes, then the transcript.
+    """A meeting (as load_meeting returns it) as text for the model: notes, then the transcript.
     Past max_chars the end of the transcript is left out."""
     notes = f"<notes>\n{meeting['notes'] or '(no notes were written)'}\n</notes>\n"
     lines, size = [], len(notes)
@@ -265,6 +265,16 @@ class MeetingRecorder:
         return "\n\n".join(self._line(*entry) for entry in sorted(self.entries))
 
     def _transcribe_and_finish(self) -> None:
+        """Whatever goes wrong, the app must hear that the meeting is over: it can start no other until then."""
+        try:
+            self._on_done(*self._write_up())
+        except Exception:
+            log.exception("Could not finish the meeting")
+            saved = self.path if self.entries and self.path.exists() else None
+            self._on_done(saved, "The notes failed, but the transcript is saved" if saved
+                          else "Something went wrong with the meeting")
+
+    def _write_up(self) -> tuple[Path | None, str]:
         def feed_end() -> None:
             for thread in self._threads:
                 thread.join()
@@ -277,7 +287,7 @@ class MeetingRecorder:
             try:
                 text = self._stt.transcribe_meeting(samples)
             except SpeechError as exc:
-                log.error("Meeting chunk lost: %s", exc)
+                log.error("Meeting chunk lost: %s", exc.detail)
                 continue
             if text and text.lower().strip(" .!") not in _PHANTOMS:
                 if speakers is not None and label == "Others":
@@ -290,7 +300,7 @@ class MeetingRecorder:
                     fh.write(self._line(when, label, text) + "\n\n")
         if speakers is not None:
             self._merge_speakers(speakers)
-        self._finish()
+        return self._finish()
 
     def _speaker_tracker(self):
         """A tracker that tells the voices coming through the speakers apart, or None."""
@@ -338,11 +348,10 @@ class MeetingRecorder:
             if notes and not self._stop.is_set():
                 self.notes = notes
 
-    def _finish(self) -> None:
+    def _finish(self) -> tuple[Path | None, str]:
         if not self.entries:
             self.path.unlink(missing_ok=True)
-            self._on_done(None, "Meeting ended: no speech was captured")
-            return
+            return None, "Meeting ended: no speech was captured"
         transcript = self._transcript()
         minutes = max(1, round((datetime.now() - self.started).total_seconds() / 60))
         title, body, message = "", "", "Meeting notes are ready"
@@ -361,4 +370,4 @@ class MeetingRecorder:
         parts.append("## Transcript\n\n" + transcript)
         self.path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
         log.info("Meeting finished: %d segments, %s", len(self.entries), self.path)
-        self._on_done(self.path, message)
+        return self.path, message

@@ -1,4 +1,4 @@
-"""Editing settings from the window: config.toml, the API key in .env, Lemonade's speech backend,
+"""Editing settings from the window: config.toml, the keys in .env, Lemonade's speech backend,
 and restarting the app so new settings take effect.
 
 config.toml is updated in place with tomlkit, so the user's comments and layout survive.
@@ -20,6 +20,7 @@ import tomlkit
 
 from . import config
 from .keys import KEY_NAMES
+from .lmstudio import KEY_VAR
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ FIELDS: list[tuple[str, str, str, type, object]] = [
     ("ask_modifier", "hotkey", "ask_modifier", str, "alt"),
     ("language", "speech", "language", str, "auto"),
     ("hebrew_model", "speech", "hebrew_model", str, "Whisper-Large-v3-Turbo-ivrit"),
+    ("microphone", "app", "microphone", str, ""),
     ("sounds", "app", "sounds", bool, True),
     ("keep_mic_open", "app", "keep_mic_open", bool, False),
     ("restore_clipboard", "app", "restore_clipboard", bool, True),
@@ -36,8 +38,9 @@ FIELDS: list[tuple[str, str, str, type, object]] = [
     ("live_preview", "app", "live_preview", bool, True),
     ("claude_enabled", "claude", "enabled", bool, True),
     ("claude_model", "claude", "model", str, "claude-haiku-5-5"),
-    ("nvidia_model", "claude", "nvidia_model", str, "nvidia/nemotron-3-ultra-550b-a55b"),
-    ("nvidia_fallback_model", "claude", "nvidia_fallback_model", str, ""),
+    ("claude_backup", "claude", "backup", bool, False),
+    ("mac_server", "mac", "server", str, config.Config.mac_server),
+    ("mac_model", "mac", "model", str, config.Config.mac_model),
     ("use_selection", "claude", "use_selection", bool, True),
     ("app_aware", "claude", "app_aware", bool, True),
     ("ask_uses_clipboard", "claude", "ask_uses_clipboard", bool, False),
@@ -135,11 +138,12 @@ def validate(data: object) -> tuple[dict, dict]:
         errors["overlay"] = f"Choose one of: {', '.join(OVERLAY_MODES)}."
     if "claude_model" in values and not _MODEL.match(values["claude_model"]):
         errors["claude_model"] = "Use a model id such as claude-haiku-5-5."
-    nvidia_id = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
-    if "nvidia_model" in values and not re.fullmatch(nvidia_id, values["nvidia_model"]):
-        errors["nvidia_model"] = "Use an NVIDIA model id such as nvidia/nemotron-3-ultra-550b-a55b."
-    if values.get("nvidia_fallback_model") and not re.fullmatch(nvidia_id, values["nvidia_fallback_model"]):
-        errors["nvidia_fallback_model"] = "Use an NVIDIA model id, or leave empty to go straight to Claude."
+    if values.get("mac_server") and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?(/v1)?/?", values["mac_server"]):
+        errors["mac_server"] = "Use an address such as https://my-mac.example.ts.net, or leave empty."
+    if values.get("mac_server") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@/-]{0,150}", values.get("mac_model", "")):
+        errors["mac_model"] = "Use the model name LM Studio shows, such as qwen/qwen3.5-35b-a3b."
+    if len(values.get("microphone", "")) > 100:
+        errors["microphone"] = "Use part of the microphone's name."
     if "meeting_folder" in values:
         folder = values["meeting_folder"]
         if len(folder) > 260 or any(c in folder for c in '\0\r\n<>"|?*'):
@@ -183,55 +187,59 @@ def _atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-# --- API key in .env -------------------------------------------------------------
+# --- keys in .env -------------------------------------------------------------
 
-API_KEY_VAR = "ANTHROPIC_API_KEY"
-_KEY = re.compile(r"^sk-ant-[A-Za-z0-9_-]{10,300}$")
+KEYS = {  # which key -> (variable in .env, pattern, what is wrong when it does not match)
+    "claude": ("ANTHROPIC_API_KEY", re.compile(r"sk-ant-[A-Za-z0-9_-]{10,300}"),
+               "That does not look like an Anthropic API key (it starts with sk-ant-)."),
+    "mac": (KEY_VAR, re.compile(r"[A-Za-z0-9._:~+/=-]{8,300}"), "That does not look like an LM Studio key."),
+}
 
 
-def _env_file_has_key(path: Path) -> bool:
+def _env_file_has_key(path: Path, var: str) -> bool:
     if not path.exists():
         return False
     for line in path.read_text(encoding="utf-8").splitlines():
         name, sep, value = line.strip().partition("=")
-        if sep and name.strip() == API_KEY_VAR and value.strip().strip("\"'"):
+        if sep and name.strip() == var and value.strip().strip("\"'"):
             return True
     return False
 
 
-def api_key_status(path: Path | None = None) -> dict:
+def api_key_status(which: str = "claude", path: Path | None = None) -> dict:
     """Whether a key is configured and where it comes from. Never includes the key."""
-    path = path or env_path()
-    in_file = _env_file_has_key(path)
-    in_env = bool(os.environ.get(API_KEY_VAR))
-    from_system = in_env and API_KEY_VAR not in config.ENV_FILE_KEYS
+    path, var = path or env_path(), KEYS[which][0]
+    in_file = _env_file_has_key(path, var)
+    in_env = bool(os.environ.get(var))
+    from_system = in_env and var not in config.ENV_FILE_KEYS
     return {"configured": in_env or in_file,
             "source": "environment" if from_system else ".env" if in_file or in_env else ""}
 
 
-def validate_api_key(key: object) -> str | None:
+def validate_api_key(key: object, which: str = "claude") -> str | None:
     if not isinstance(key, str) or not key.strip():
         return "Paste a key."
-    if not _KEY.match(key.strip()):
-        return "That does not look like an Anthropic API key (it starts with sk-ant-)."
+    _var, pattern, problem = KEYS[which]
+    if not pattern.fullmatch(key.strip()):
+        return problem
     return None
 
 
-def write_api_key(key: str, path: Path | None = None) -> None:
-    """Set ANTHROPIC_API_KEY in .env, keeping every other line."""
-    path = path or env_path()
+def write_api_key(key: str, which: str = "claude", path: Path | None = None) -> None:
+    """Set a key in .env, keeping every other line."""
+    path, var = path or env_path(), KEYS[which][0]
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     out, done = [], False
     for line in lines:
         name, sep, _ = line.strip().partition("=")
-        if sep and name.strip() == API_KEY_VAR:
+        if sep and name.strip() == var:
             if not done:
-                out.append(f"{API_KEY_VAR}={key.strip()}")
+                out.append(f"{var}={key.strip()}")
                 done = True
             continue  # drop duplicates
         out.append(line)
     if not done:
-        out.append(f"{API_KEY_VAR}={key.strip()}")
+        out.append(f"{var}={key.strip()}")
     _atomic_write(path, ("\n".join(out) + "\n").encode("utf-8"))
 
 

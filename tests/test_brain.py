@@ -133,7 +133,7 @@ def test_edited_selection_keeps_its_surrounding_whitespace(mac):
 
 
 def test_long_meetings_are_noted_in_parts_and_merged(mac, monkeypatch):
-    monkeypatch.setattr(brain_module, "NOTES_CHUNK", 100)
+    monkeypatch.setattr(Brain, "room", lambda self: 100)
     mac.answer = lambda body: reply(f"# Notes {len(mac.requests)}")
     transcript = "\n".join(f"line {i} " + "x" * 30 for i in range(6))
     assert mac.brain.meeting_notes(transcript) == "# Notes 4"

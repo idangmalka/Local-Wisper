@@ -1,29 +1,31 @@
-"""The background app: overlay, tray icon, hotkey, and the record > transcribe > Claude > paste pipeline."""
+"""The background app: pill, tray icon, hotkey, and the record > transcribe > clean up > paste pipeline."""
 
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import logging
 import os
 import queue
 import threading
 import time
-import winsound
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-import pyperclip
 import pystray
 from PIL import Image, ImageDraw
 
-from . import context, dictionary, keys
+from . import clipboard, context, dictionary, keys, sounds
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
-from .config import HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
+from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
+from .deliver import Deliverer, Outcome
 from .detect import Call, MeetingDetector
 from .hub import Hub
+from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
 from .stt import SpeechError, Transcriber
@@ -32,13 +34,11 @@ log = logging.getLogger(__name__)
 
 MIN_SECONDS = 0.35
 TAP_SECONDS = 0.3  # a hotkey press shorter than this is a tap, not a hold
-REMOTE_TYPE_MAX_CHARS = 4000  # remote desktop: type text up to this long (about 20 s); paste longer text
-REMOTE_SYNC_SECONDS = 1.5  # remote desktop paste: time for the clipboard to reach the other computer
-REMOTE_RESTORE_SECONDS = 4.0  # ...and for the remote app to read it, before the old clipboard returns
 DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dictation on (hands-free)
+MEANT_SECONDS = 1.0  # say "nothing heard" only after holding this long: shorter ones are mostly accidents
+QUIT_WAIT = 15.0  # on quit, how long dictations already spoken may take to be pasted
 MAX_CLIPBOARD_CHARS = 50_000
 MAX_SELECTION_CHARS = 20_000
-PREVIEW_SECONDS = 28  # the live preview re-transcribes at most this much of the tail
 _COLORS = {"idle": "#8a8f98", "recording": "#e5484d", "working": "#f5a524", "error": "#7d1d20"}
 
 
@@ -52,38 +52,60 @@ def _icon(state: str) -> Image.Image:
     return img
 
 
+@dataclass
+class Job:
+    """One finished recording on its way to the cursor."""
+
+    id: int
+    samples: np.ndarray
+    ask: bool
+    live: LiveTranscript
+    pressed_in: context.ForegroundApp | None  # the app in front when recording started: its selection is edited
+    target: context.ForegroundApp | None  # the app in front at release: it gets the text
+    held: float  # seconds from press to release
+    released_at: float  # monotonic
+    recorded_at: float  # monotonic, when the last sound had arrived
+
+
 class App:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.recorder = Recorder(keep_open=cfg.keep_mic_open)
+        self.recorder = Recorder(keep_open=cfg.keep_mic_open, device=cfg.microphone)
         self.stt = Transcriber(cfg)
         self.brain = Brain(cfg)
         self.meeting_brain = Brain(cfg)  # separate instance: meeting summaries run alongside dictation
+        self.deliverer = Deliverer(cfg.restore_clipboard)
         self.overlay = Overlay(cfg.overlay, lambda: self.recorder.level, self._on_action)
         self.hub = Hub(self)
-        self.jobs: queue.Queue[tuple[np.ndarray, bool, context.ForegroundApp | None]] = queue.Queue()
-        self._target: context.ForegroundApp | None = None  # the app in front when recording started
+        self.jobs: queue.Queue[Job] = queue.Queue()
+        self._busy = 0  # recordings released but not yet pasted
+        self._offline = False  # the last dictation went without the language model, and the pill said so
+        self._failed: Job | None = None  # the last recording that could not be transcribed, for Retry
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
         self.detector = MeetingDetector(self._call_started, self._call_ended) if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
         self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
-        self._lock = threading.RLock()  # guards starting/stopping recordings and meetings
+        self._lock = threading.RLock()  # guards everything about the current recording, and _busy
+        self._meeting_lock = threading.RLock()  # opening the sound devices takes a while: dictation must not wait
+        self._recording_id = 0  # bumped per recording; 0 while not recording
+        self._next_id = 0
+        self._live: LiveTranscript | None = None
+        self._pressed_in: context.ForegroundApp | None = None
+        self._mic_errors: dict[int, str] = {}  # recording id -> what went wrong with the microphone
         self._manual = False  # hands-free: started from the pill or locked on by a double tap
         self._manual_ask = False  # a hands-free recording locked on with the ask modifier
         self._swallow_release = False
         self._pressed_at = 0.0  # monotonic time the hotkey went down for the current recording
         self._tap_until = 0.0  # a quick tap was released: a second press before this locks recording on
         self._tap_ask = False
-        self._recording_id = 0  # bumped per recording; 0 while not recording
-        self._next_id = 0
-        self._warned_brain = False
+        self._tray_wanted: queue.SimpleQueue[str] = queue.SimpleQueue()
         self.hotkey = keys.PushToTalk(cfg.dictate_hotkey, cfg.ask_modifier,
-                                      self._on_start, self._on_stop, self.overlay.set_ask)
+                                      self._on_start, self._on_stop, self._on_ask)
         hint = f"hold {cfg.dictate_hotkey} to dictate (double-tap: hands-free)"
         if cfg.ask_modifier:
-            hint += f", add {cfg.ask_modifier} to ask Claude"
+            hint += f", add {cfg.ask_modifier} to ask"
         self.tray = pystray.Icon(
             "local-wisper", _icon("idle"), f"Local Wisper: {hint}",
             menu=pystray.Menu(
@@ -94,6 +116,8 @@ class App:
                 pystray.MenuItem("Open meeting notes folder", self._open_notes_folder),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Copy last result", self._copy_last),
+                pystray.MenuItem("Try the last recording again", lambda: self._retry(),
+                                 visible=lambda _: self._failed is not None),
                 pystray.MenuItem("Reset pill position", lambda: self.overlay.reset_position()),
                 pystray.MenuItem("Settings", lambda: self.hub.open("settings")),
                 pystray.MenuItem("Open config.toml", lambda: os.startfile(PROJECT_DIR / "config.toml")),
@@ -103,17 +127,34 @@ class App:
         )
 
     # --- feedback ---
+    #
+    # What the pill shows follows from two facts, in this order: a recording is running, or released
+    # recordings are being worked on (_busy). Only when neither is true does it show how the last one
+    # ended. The overlay keeps errors and notices that arrive during a recording until it is over.
 
     def _tray_state(self, state: str) -> None:
-        self.tray.icon = _icon(state)
+        self._tray_wanted.put(state)
 
-    def _idle(self) -> None:
-        self._tray_state("idle")
-        self.overlay.idle()
+    def _tray_loop(self) -> None:
+        """Icon changes go through the Windows shell, which can take half a second."""
+        shown = ""
+        while True:
+            wanted = [self._tray_wanted.get()]
+            while not self._tray_wanted.empty():
+                wanted.append(self._tray_wanted.get())
+            state = next((w for w in reversed(wanted) if w != "menu"), shown)
+            if state != shown or "menu" in wanted:
+                try:
+                    if state != shown:
+                        self.tray.icon = _icon(state)
+                    self.tray.update_menu()
+                    shown = state
+                except Exception:
+                    log.debug("Could not change the tray icon", exc_info=True)
 
-    def _beep(self, freq: int, ms: int = 70) -> None:
+    def _sound(self, name: str) -> None:
         if self.cfg.sounds:
-            threading.Thread(target=winsound.Beep, args=(freq, ms), daemon=True).start()
+            sounds.play(name, DATA_DIR / "sounds")
 
     def _notify(self, message: str) -> None:
         try:
@@ -121,49 +162,96 @@ class App:
         except Exception:  # notifications are best-effort
             log.debug("Tray notification failed", exc_info=True)
 
-    def _fail(self, message: str) -> None:
-        log.error(message)
-        self._beep(300, 250)
-        self._tray_state("error")
-        self.overlay.error(message)
-        self._notify(message)
+    def _show(self, result: str = "", *args, **kwargs) -> None:
+        """Show how something ended: "done", "notice" or "error" with the overlay's arguments, or
+        nothing. Work that is still going on comes first."""
+        with self._lock:
+            if result:
+                getattr(self.overlay, result)(*args, **kwargs)
+            if self._recording_id:
+                return
+            if self._busy:
+                self.overlay.working()
+                self._tray_state("working")
+            else:
+                self.overlay.idle()  # leaves a result that was just shown alone
+                self._tray_state("idle")
+
+    def _fail(self, message: str, retry: bool = False) -> None:
+        log.error("Shown to the user: %s", message)
+        self._sound("error")
+        self._show("error", message, retry=retry)
+        if self.cfg.overlay == "off":
+            self._notify(message)
 
     # --- starting and stopping a recording (hotkey thread or pill clicks) ---
 
     def _begin(self, manual: bool) -> None:
-        try:
-            self.recorder.start()
-        except Exception as exc:
-            self._fail(f"Microphone error: {exc}")
-            return
-        self._next_id += 1
-        self._recording_id = self._next_id
-        self._manual, self._manual_ask = manual, False
         self._pressed_at, self._tap_until = time.monotonic(), 0.0
+        self._next_id += 1
+        self._recording_id = recording = self._next_id
+        self._manual, self._manual_ask = manual, False
+        self.overlay.arming(manual=manual)
+        self.recorder.start(functools.partial(self._on_live, recording),
+                            functools.partial(self._on_mic_error, recording))
+        self.brain.warm()
+        self._pressed_in = self._front_app()
+        show_text = self.cfg.live_preview and self.cfg.overlay != "off"
+        self._live = LiveTranscript(self.stt, self.recorder.snapshot,
+                                    functools.partial(self._on_live_text, recording) if show_text else None)
+        self._live.start()
+        self._tray_state("recording")
+
+    @staticmethod
+    def _front_app() -> context.ForegroundApp | None:
         try:
-            self._target = context.foreground_app()
+            return context.foreground_app()
         except Exception:
             log.warning("Could not identify the app in front", exc_info=True)
-            self._target = None
-        self._tray_state("recording")
-        self.overlay.recording(manual=manual)
-        self._beep(880)
-        if self.cfg.live_preview and self.cfg.overlay != "off":
-            threading.Thread(target=self._preview, args=(self._recording_id,), daemon=True).start()
+            return None
+
+    def _on_live(self, recording: int) -> None:
+        """The microphone delivers sound (audio thread): now is the time to speak."""
+        with self._lock:
+            if self._recording_id != recording:
+                return
+            self.overlay.recording(manual=self._manual)
+        threading.Thread(target=self._sound, args=("start",), daemon=True).start()
+
+    def _on_live_text(self, recording: int, text: str) -> None:
+        with self._lock:
+            if self._recording_id == recording:
+                self.overlay.set_text(text)
+
+    def _on_mic_error(self, recording: int, message: str) -> None:
+        """The microphone did not open, or stopped (audio thread). What was heard is still used."""
+        with self._lock:
+            self._mic_errors[recording] = message
+            if self._recording_id != recording:
+                return  # already released: the pipeline reports it
+            self._end(self._manual_ask, cancelled=False)
 
     def _end(self, ask: bool, cancelled: bool) -> None:
-        self._recording_id = 0
+        recording, self._recording_id = self._recording_id, 0
         self._manual = self._manual_ask = False
         self._tap_until = 0.0
-        samples = self.recorder.stop()
-        if cancelled or samples.size < MIN_SECONDS * SAMPLE_RATE:
-            if self.jobs.empty():
-                self._idle()
+        released_at = time.monotonic()
+        held = released_at - self._pressed_at
+        live = self._live
+        live.cancel()
+        if cancelled or (held < MIN_SECONDS and recording not in self._mic_errors):
+            self.recorder.cancel()
+            self._show()
             return
-        self._beep(660)
-        self._tray_state("working")
-        self.overlay.working("Asking Claude" if ask else "Transcribing")
-        self.jobs.put((samples, ask, self._target))
+        self._busy += 1
+        pressed_in, target = self._pressed_in, self._front_app()
+
+        def recorded(samples: np.ndarray) -> None:
+            self.jobs.put(Job(recording, samples, ask, live, pressed_in, target, held, released_at, time.monotonic()))
+
+        self.recorder.stop(recorded)
+        self._show()
+        self._sound("stop")
 
     def _on_start(self) -> None:
         with self._lock:
@@ -172,13 +260,21 @@ class App:
                 self._manual, self._manual_ask, self._tap_until = True, self._tap_ask, 0.0
                 self._swallow_release = True
                 self.overlay.hands_free()
-                self._beep(1175, 60)
+                self._sound("lock")
                 log.info("Hands-free dictation on")
             elif self._recording_id:  # pressing the hotkey during a hands-free recording finishes it
                 self._swallow_release = True
                 self._end(self._manual_ask, False)
             else:
                 self._begin(manual=False)
+
+    def _on_ask(self) -> None:
+        """The ask modifier joined the hotkey."""
+        with self._lock:
+            if self._recording_id:
+                if self._manual:  # added on the second tap
+                    self._manual_ask = True
+                self.overlay.set_ask()
 
     def _on_stop(self, ask: bool, cancelled: bool) -> None:
         with self._lock:
@@ -205,32 +301,27 @@ class App:
                 self._begin(manual=True)
             elif action in ("stop", "cancel") and self._recording_id and self._manual:
                 self._end(self._manual_ask, cancelled=action == "cancel")
-            elif action == "meeting":
-                if self.start_meeting():
-                    self.hub.open()
-            elif action == "open_meeting":
-                self.hub.open()
-            elif action == "stop_meeting":
-                self.stop_meeting()
-            elif action == "take_notes":
-                self._take_notes()
-            elif action == "dismiss_offer":
-                self._offered_call = None
-                self.overlay.clear_offer()
+            elif action == "retry":
+                self._retry()
+        slow = {"meeting": self._toggle_meeting, "open_meeting": self.hub.open, "stop_meeting": self.stop_meeting,
+                "take_notes": self._take_notes}.get(action)
+        if slow:  # opens sound devices or a window: not on the pill's own thread
+            threading.Thread(target=slow, daemon=True).start()
+        elif action == "dismiss_offer":
+            self._offered_call = None
+            self.overlay.clear_offer()
 
-    def _preview(self, recording_id: int) -> None:
-        """While the key is held, keep re-transcribing what has been said and show it."""
-        while self._recording_id == recording_id:
-            time.sleep(0.15)
-            samples = self.recorder.snapshot()[-PREVIEW_SECONDS * SAMPLE_RATE:]
-            if samples.size < 0.7 * SAMPLE_RATE or is_silent(samples):
-                continue
-            try:
-                text = self.stt.transcribe(samples, quick=True)
-            except SpeechError:
+    def _retry(self) -> None:
+        """Transcribe the last failed recording again and paste it where the cursor is now."""
+        with self._lock:
+            job, self._failed = self._failed, None
+            if job is None:
                 return
-            if self._recording_id == recording_id and text:
-                self.overlay.set_text(text)
+            job.target = self._front_app()
+            job.released_at = job.recorded_at = time.monotonic()
+            self._busy += 1
+            self.jobs.put(job)
+            self._show()
 
     # --- pipeline (worker thread) ---
 
@@ -238,139 +329,141 @@ class App:
         try:
             self.stt.ensure_server()
             self.stt.warm_up()
-            self._idle()
+            self._show()
         except SpeechError as exc:
+            log.warning("Speech engine: %s", exc.detail)
             self._fail(str(exc))
+        except Exception:
+            log.exception("Speech engine check failed")
         while True:
-            samples, ask, target = self.jobs.get()
-            failed = False
+            job = self.jobs.get()
+            finish = functools.partial(self._show)
             try:
-                failed = not self._process(samples, ask, target)
-            except Exception as exc:
+                finish = self._process(job)
+            except Exception:
                 log.exception("Pipeline failed")
-                self._fail(f"Something went wrong: {exc}")
-                failed = True
-            if self.jobs.empty() and not self._recording_id:
-                if failed:
-                    self._tray_state("idle")  # the overlay clears its own error after a moment
-                else:
-                    self._idle()
+                finish = functools.partial(self._fail, "Something went wrong")
+            with self._lock:
+                self._busy -= 1
+            self._mic_errors.pop(job.id, None)
+            try:
+                finish()
+            except Exception:
+                log.exception("Could not show the result")
 
-    def _selection(self, target: context.ForegroundApp | None) -> str | None:
-        """Text selected in the app the recording was made for, "" if none; None if it is too long."""
-        if target is None or not self.cfg.use_selection or not self.cfg.claude_enabled:
+    def _selection(self, app: context.ForegroundApp | None) -> str:
+        """Text selected in the app the recording was made for, "" if none."""
+        if app is None or not self.cfg.use_selection or not self.cfg.claude_enabled:
             return ""
-        if context.user32.GetForegroundWindow() != target.hwnd:
+        if not context.in_front(app):
             log.info("The window in front changed since recording started; not reading a selection")
             return ""
-        text = context.selected_text(target, MAX_SELECTION_CHARS)
-        if len(text) > MAX_SELECTION_CHARS:
-            self._fail(f"The selection is too long to edit (more than {MAX_SELECTION_CHARS:,} characters)")
-            return None
-        return text
+        return context.selected_text(app, MAX_SELECTION_CHARS)
 
-    def _process(self, samples: np.ndarray, ask: bool, target: context.ForegroundApp | None = None) -> bool:
-        """Run one recording through the pipeline. False if an error was shown."""
-        if is_silent(samples):
-            log.info("Nothing heard; skipped")
-            return True
+    def _process(self, job: Job):
+        """Take one recording to the cursor. Returns what to call to show how it ended."""
+        show = lambda *a, **k: functools.partial(self._show, *a, **k)  # noqa: E731
+        mic_error = self._mic_errors.get(job.id)
+        if is_silent(job.samples):
+            peak = int(np.abs(job.samples.astype(np.int32)).max(initial=0))
+            log.info("Nothing heard; skipped (held %.1fs, %.1fs of audio, peak %d, microphone %s, first sound after %.2fs)",
+                     job.held, job.samples.size / SAMPLE_RATE, peak, self.recorder.mic_name or "?",
+                     self.recorder.open_seconds)
+            if mic_error:
+                return functools.partial(self._fail, mic_error)
+            if job.held < MEANT_SECONDS:
+                return show()
+            self._sound("nothing")
+            return show("notice", "nothing", "Didn't hear anything", self.recorder.mic_name, seconds=2.5)
+        if job.ask:
+            # A restore still pending from the last paste would change what is read here.
+            self.deliverer.flush()
         # Read the selection now, right after release, before anything else can change it.
-        selection = self._selection(target) if ask else ""
-        if selection is None:
-            return False
-        app_name = target.name if target is not None and self.cfg.app_aware else ""
+        selection = self._selection(job.pressed_in) if job.ask else ""
+        if len(selection) > MAX_SELECTION_CHARS:
+            return functools.partial(self._fail, "That selection is too long to edit")
+        app_name = job.target.name if job.target is not None and self.cfg.app_aware else ""
+
         started = time.monotonic()
         try:
-            self.stt.ensure_server(wait=20.0)
-            transcript = self.stt.transcribe(samples)
+            transcript = job.live.finish(job.samples)
         except SpeechError as exc:
-            self._fail(str(exc))
-            return False
+            log.error("Transcription failed: %s", exc.detail)
+            self._failed = job
+            self._tray_state("menu")
+            return functools.partial(self._fail, str(exc), retry=True)
+        except Exception:
+            log.exception("Transcription failed")
+            self._failed = job
+            self._tray_state("menu")
+            return functools.partial(self._fail, "Something went wrong", retry=True)
         heard = time.monotonic()
         if not transcript:
-            log.info("Empty transcript; skipped")
-            return True
-        if not self._recording_id:
-            self.overlay.set_text(transcript)
+            log.info("No words in %.1fs of audio; skipped", job.samples.size / SAMPLE_RATE)
+            if job.held < MEANT_SECONDS:
+                return show()
+            self._sound("nothing")
+            return show("notice", "nothing", "Didn't catch that")
 
-        if ask:
-            clipboard = ""
-            if self.cfg.ask_uses_clipboard:
-                clipboard = pyperclip.paste() or ""
-                if len(clipboard) > MAX_CLIPBOARD_CHARS:
-                    log.warning("Clipboard is too long to send (%d chars); asking without it", len(clipboard))
-                    clipboard = ""
-            if selection and not self._recording_id:
-                self.overlay.working("Editing selection")
-            result = self.brain.ask(transcript, clipboard, selection, app_name)
+        if job.ask:
+            result = self.brain.ask(transcript, self._clipboard_for_ask(), selection, app_name)
             if result is None:
-                self._fail(f"{self.brain.last_error}")
-                return False
+                self.last_text = transcript  # "Copy last result" at least has the words
+                return functools.partial(self._fail, self.brain.last_error or "No answer")
         else:
-            if self.cfg.claude_enabled and not self._recording_id:
-                self.overlay.working("Polishing")
             entries = dictionary.load()  # read every time, so edits apply without a restart
             result = self.brain.clean(transcript, app_name, entries["words"], entries["snippets"])
-            if self.brain.last_error and not self._warned_brain:
-                self._warned_brain = True
-                self._notify(f"{self.brain.last_error}. Pasting raw transcripts for now.")
+        cleaned = time.monotonic()
 
-        done = time.monotonic()
         self.last_text = result
-        if not (context.is_remote(target) and self._type_remote(result, target)):
-            self._paste(result, remote=context.is_remote(target))
-        mode = "edit" if selection else "ask" if ask else "dictate"
-        provider = self.brain.last_provider or "raw transcript (no model)"
-        log.info("%s in %s: %.1fs audio, whisper %.2fs, %s %.2fs", mode, app_name or "unknown app",
-                 samples.size / SAMPLE_RATE, heard - started, provider, done - heard)
-        with HISTORY_FILE.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
-                                 "mode": "ask" if ask else "dictate", "model": provider,
-                                 "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
-        return True
+        provider = self.brain.last_provider or "no model"
+        self._remember(job.ask, provider, transcript, result)  # before pasting, so it is never lost
+        outcome = self.deliverer.deliver(result, job.target, lambda: self.hotkey.held)
+        done = time.monotonic()
+        log.info("%s in %s: %.1fs audio, %.2fs from release to %s (recording %.2f, waiting %.2f, speech %.2f%s, "
+                 "clean-up %.2f %s, paste %.2f), microphone ready after %.2fs",
+                 "edit" if selection else "ask" if job.ask else "dictate", app_name or "unknown app",
+                 job.samples.size / SAMPLE_RATE, done - job.released_at, outcome.how,
+                 job.recorded_at - job.released_at, started - job.recorded_at, heard - started,
+                 " already done" if job.live.reused else "", cleaned - heard, provider, done - cleaned,
+                 self.recorder.open_seconds)
+        if mic_error:
+            return show("notice", "info", "The microphone stopped", "pasted what was heard", seconds=4)
+        return self._ending(outcome, self.brain.last_error)
 
-    def _type_remote(self, text: str, target: context.ForegroundApp) -> bool:
-        """Type the text as keystrokes into a remote-desktop window: the remote computer gets the
-        keys right away, while its copy of the clipboard can lag behind (Jump Desktop pasted the
-        previous clipboard). False if the text cannot be typed on the current keyboard layout."""
-        if len(text) > REMOTE_TYPE_MAX_CHARS:
-            return False
-        groups = keys.keystrokes_for(text, target.hwnd)
-        if groups is None:
-            log.info("Text has characters not on the keyboard layout; pasting into the remote desktop instead")
-            return False
-        keys.wait_for_modifiers_released()
-        keys.type_keys(groups)
-        return True
+    def _ending(self, outcome: Outcome, brain_error: str | None):
+        if outcome.how == "copied":
+            if outcome.reason == "failed":
+                return functools.partial(self._fail, "Couldn't paste. It's in Copy last result")
+            why = {"window": "Copied", "admin": "Windows blocks pasting here", "keys": "Copied"}.get(outcome.reason, "Copied")
+            return functools.partial(self._show, "notice", "copied", why, "press Ctrl+V to paste", seconds=4)
+        offline, self._offline = self._offline, bool(brain_error)
+        if brain_error and not offline:  # once per outage; the text is there either way
+            return functools.partial(self._show, "notice", "offline", "Pasted without clean-up")
+        return functools.partial(self._show, "done")
 
-    def _paste(self, text: str, remote: bool = False) -> None:
-        """Paste via the clipboard. Remote-desktop windows (Jump Desktop, RDP, AnyDesk...) sync the
-        clipboard to the other computer in the background, so wait for that before Ctrl+V and keep
-        the text on the clipboard longer before restoring the old contents."""
-        keys.wait_for_modifiers_released()
-        previous = None
-        if self.cfg.restore_clipboard:
-            try:
-                previous = pyperclip.paste()
-            except pyperclip.PyperclipException:
-                previous = None
-        pyperclip.copy(text)
-        time.sleep(REMOTE_SYNC_SECONDS if remote else 0.05)
-        keys.send_paste(remote=remote)
-        if not previous:
-            return
-        if remote:
-            # Restore later without blocking the next dictation; skip it if something else was copied meanwhile.
-            def restore() -> None:
-                try:
-                    if pyperclip.paste() == text:
-                        pyperclip.copy(previous)
-                except pyperclip.PyperclipException:
-                    pass
-            threading.Timer(REMOTE_RESTORE_SECONDS, restore).start()
-            return
-        time.sleep(0.4)  # let the target app read the clipboard first
-        pyperclip.copy(previous)
+    def _clipboard_for_ask(self) -> str:
+        if not self.cfg.ask_uses_clipboard:
+            return ""
+        try:
+            text = clipboard.read_text()
+        except clipboard.ClipboardError:
+            log.warning("Could not read the clipboard; asking without it", exc_info=True)
+            return ""
+        if len(text) > MAX_CLIPBOARD_CHARS:
+            log.warning("Clipboard is too long to send (%d chars); asking without it", len(text))
+            return ""
+        return text
+
+    @staticmethod
+    def _remember(ask: bool, provider: str, transcript: str, result: str) -> None:
+        try:
+            with HISTORY_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
+                                     "mode": "ask" if ask else "dictate", "model": provider,
+                                     "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
+        except OSError:
+            log.warning("Could not write the history", exc_info=True)
 
     # --- meeting notes ---
 
@@ -378,29 +471,29 @@ class App:
         return self.meeting is not None and self.meeting.status == "recording"
 
     def start_meeting(self) -> bool:
-        with self._lock:
+        with self._meeting_lock:
             if self.meeting is not None:
                 return self._meeting_recording()
             try:
                 meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done)
                 meeting.start()
-            except Exception as exc:
+            except Exception:
                 log.exception("Could not start meeting recording")
-                self._fail(f"Could not start meeting recording: {exc}")
+                self._fail("Couldn't start the meeting recording")
                 return False
             self.meeting = meeting
         self.overlay.set_meeting(time.monotonic())
-        self._beep(880)
-        self.tray.update_menu()
+        self._sound("start")
+        self._tray_state("menu")
         return True
 
     def stop_meeting(self) -> None:
-        with self._lock:
+        with self._meeting_lock:
             if not self._meeting_recording():
                 return
             self.meeting.stop()
         self.overlay.set_meeting(None, writing=True)
-        self.tray.update_menu()
+        self._tray_state("menu")
 
     def _toggle_meeting(self) -> None:
         if self._meeting_recording():
@@ -414,7 +507,7 @@ class App:
         self.meeting = None
         self._auto_call = None
         self.overlay.set_meeting(None)
-        self.tray.update_menu()
+        self._tray_state("menu")
         self._notify(message)
         if path is not None and not was_open:
             self.hub.open(path.name)
@@ -431,7 +524,7 @@ class App:
             return
         self._offered_call = call
         self.overlay.offer(call.app)
-        self._beep(660)
+        self._sound("offer")
 
     def _take_notes(self) -> None:
         call, self._offered_call = self._offered_call, None
@@ -444,7 +537,7 @@ class App:
         if self._offered_call is call:
             self._offered_call = None
             self.overlay.clear_offer()
-        with self._lock:
+        with self._meeting_lock:
             if self._auto_call is not call or not self._meeting_recording():
                 return
             self._auto_call = None
@@ -455,10 +548,20 @@ class App:
 
     def _copy_last(self) -> None:
         if self.last_text:
-            pyperclip.copy(self.last_text)
+            try:
+                clipboard.write_text(self.last_text, private=False)
+            except clipboard.ClipboardError:
+                self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
         self.hotkey.stop()
+        with self._lock:
+            if self._recording_id:
+                self._end(self._manual_ask, cancelled=False)
+        deadline = time.monotonic() + QUIT_WAIT
+        while self._busy and time.monotonic() < deadline:  # paste what was already said
+            time.sleep(0.05)
+        self.deliverer.flush()
         meeting = self.meeting
         if meeting is not None:  # do not lose a meeting in progress
             self.overlay.set_meeting(None, writing=True)
@@ -471,7 +574,7 @@ class App:
         """Start a fresh copy (which waits for this one to exit) and quit. Returns an error, or None."""
         from .settings import spawn_replacement
 
-        with self._lock:
+        with self._meeting_lock:
             if self.meeting is not None:
                 return "A meeting is being recorded. Stop the meeting first, then save again."
             try:
@@ -484,19 +587,24 @@ class App:
         return None
 
     def run(self) -> None:
-        self._tray_state("working")
-        self.overlay.working("Loading speech model")
+        self.overlay.working("Getting ready")
         self.tray.run_detached()
+        threading.Thread(target=self._tray_loop, name="tray", daemon=True).start()
+        self._tray_state("working")
+        if self.cfg.sounds:
+            threading.Thread(target=sounds.prepare, args=(DATA_DIR / "sounds",), daemon=True).start()
         self.hub.start()
         threading.Thread(target=self._worker, name="pipeline", daemon=True).start()
+        self.brain.warm()
         if self.cfg.use_selection and self.cfg.claude_enabled:
             context.warm_up()
         self.hotkey.start()
         if self.detector is not None:
             self.detector.start()
-        log.info("Local Wisper running: dictate=%s ask=+%s model=%s",
-                 self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model)
-        self.overlay.run()  # Tk main loop; returns on Quit
+        log.info("Local Wisper running: dictate=%s ask=+%s model=%s language=%s clean-up=%s",
+                 self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model, self.cfg.language,
+                 self.cfg.mac_model if self.cfg.claude_enabled else "off")
+        self.overlay.run()  # main loop; returns on Quit
 
 
 def already_running(wait: float = 0.0, name: str = "LocalWisperSingleInstance") -> bool:

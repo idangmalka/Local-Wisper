@@ -1,6 +1,6 @@
 """Spoken snippets: saying a trigger phrase inserts the stored text, verbatim.
 
-Claude only sees the triggers and writes a placeholder token (⟦S1⟧) where one was said;
+The model only sees the triggers and writes a placeholder token (⟦S1⟧) where one was said;
 the stored text is put in here, so long or exact text is never retyped by the model.
 """
 
@@ -16,7 +16,7 @@ def token(index: int) -> str:
 
 
 def prompt_lines(snippets: list[dict]) -> str:
-    """One line per snippet for the Claude message: token and trigger phrase."""
+    """One line per snippet for the model: token and trigger phrase."""
     return "\n".join(f'{token(i)} = "{s["trigger"]}"' for i, s in enumerate(snippets, 1))
 
 
@@ -30,7 +30,7 @@ def expand_tokens(text: str, snippets: list[dict]) -> str:
 
 
 def replace_triggers(text: str, snippets: list[dict]) -> str:
-    """Without Claude: case-insensitive replacement of whole trigger phrases, longest first.
+    """Without a model: case-insensitive replacement of whole trigger phrases, longest first.
 
     One pass, so text that was just inserted is never matched again.
     """

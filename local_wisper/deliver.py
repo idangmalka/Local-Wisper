@@ -1,0 +1,233 @@
+"""Puts finished text into the app the user dictated to, or leaves it on the clipboard if it cannot."""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+from . import clipboard, context, keys
+from .clipboard import ClipboardError
+from .context import ForegroundApp
+
+log = logging.getLogger(__name__)
+
+HOTKEY_SECONDS = 120.0  # longest wait for the user to finish holding the hotkey for the next recording
+SETTLE_SECONDS = 0.05  # between writing the clipboard and Ctrl+V
+READ_SECONDS = 0.3  # the least time an app gets to read a paste before the clipboard changes again
+RESTORE_SECONDS = 0.8  # time for the app to read the text before the old clipboard returns
+PASTE_ATTEMPTS = 3  # rewrites when something else is copied just before Ctrl+V
+REMOTE_TYPE_MAX_CHARS = 4000  # remote desktop: type text up to this long (about 20 s); paste longer text
+REMOTE_KEY_SECONDS = 0.004  # remote desktop: pause after each character, so the link keeps up
+REMOTE_SYNC_SECONDS = 1.5  # remote desktop paste: time for the clipboard to reach the other computer
+REMOTE_RESTORE_SECONDS = 4.0  # ...and for the remote app to read it, before the old clipboard returns
+LOCAL_TYPE_MAX_CHARS = 500  # typing instead of pasting when the clipboard is unavailable
+CHECK_EVERY = 10  # characters typed between checks that the same window is still in front
+
+_KEYBOARD_CHARS = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"',
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u2026": "...", "\u00a0": " ", "\u2007": " ", "\u2009": " ", "\u202f": " ",
+})
+
+
+@dataclass(frozen=True)
+class Outcome:
+    how: str          # "pasted", "typed" or "copied" (left for the user to paste)
+    reason: str = ""  # for "copied": "window" (another window is in front now), "admin" (the window runs
+                      # as administrator), "keys" (modifier keys stayed held), "failed" (nothing worked, and
+                      # the text may not be on the clipboard either)
+
+
+def keyboard_text(text: str) -> str:
+    """Typographic quotes, dashes, ellipses and spaces as the characters found on a keyboard."""
+    text = re.sub(r"(?<=\S) ?\u2014 ?(?=\S)", " - ", text)  # "one\u2014two" must not become "one-two"
+    return text.translate(_KEYBOARD_CHARS)
+
+
+def _wait_for_keys(hotkey_held: Callable[[], bool]) -> bool:
+    """Wait until no hotkey or modifier is held: our keys would mix with them and end a recording that
+    is already running. False if they stay down."""
+    deadline = time.monotonic() + HOTKEY_SECONDS
+    while time.monotonic() < deadline:
+        if hotkey_held():
+            time.sleep(0.01)
+        elif keys.wait_for_modifiers_released():
+            if not hotkey_held():
+                return True
+        elif not hotkey_held():
+            return False
+    return False
+
+
+def _obstacle(app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> str:
+    """Why keys may not be sent to `app` right now (an Outcome reason), "" if they may."""
+    if not _wait_for_keys(hotkey_held):
+        return "keys"
+    if app is None or not context.in_front(app):
+        return "window"
+    return "admin" if context.is_elevated(app) else ""
+
+
+def _type(send: Callable, characters: Sequence, app: ForegroundApp | None, hotkey_held: Callable[[], bool],
+          pause: float = 0.0) -> str:
+    """Send one character at a time. Returns the obstacle that stopped it, "" if everything was typed."""
+    for i, character in enumerate(characters):
+        # Typing can take seconds: the user may switch windows or start the next recording meanwhile.
+        if i % CHECK_EVERY == 0 or hotkey_held() or keys.modifiers_down():
+            if reason := _obstacle(app, hotkey_held):
+                return reason
+        if not send(character):
+            return "window"  # the lock screen or an administrator prompt has the keyboard
+        time.sleep(pause)
+    return ""
+
+
+class Deliverer:
+    """Delivers text, one call at a time, and brings the user's own clipboard back afterwards."""
+
+    def __init__(self, restore: bool) -> None:
+        self._restore = restore
+        self._lock = threading.RLock()  # guards the fields below against the restore timer
+        self._original: clipboard.Snapshot | None = None  # the user's clipboard, while ours is on it
+        self._ours = 0  # clipboard sequence number of our last write
+        self._timer: threading.Timer | None = None
+        self._pasted_at = float("-inf")  # monotonic time of the last Ctrl+V
+
+    def deliver(self, text: str, target: ForegroundApp | None,
+                hotkey_held: Callable[[], bool] = lambda: False) -> Outcome:
+        """Put `text` into `target`, or into whatever is in front if that is None."""
+        self._let_app_read()
+        app = target
+        if app is None:
+            if not _wait_for_keys(hotkey_held):
+                return self._leave(text, "keys", None)
+            app = context.foreground_app()
+        outcome = self._type_remote(text, app, hotkey_held) if context.is_remote(app) else None
+        return outcome or self._paste(text, app, hotkey_held)
+
+    def flush(self) -> None:
+        """Bring the user's clipboard back now if that is still pending: on quit, and before anything
+        else reads or borrows the clipboard."""
+        self._let_app_read()
+        self._put_back(self._ours)
+
+    # --- ways to deliver ---
+
+    def _type_remote(self, text: str, app: ForegroundApp, hotkey_held: Callable[[], bool]) -> Outcome | None:
+        """Type the text as keystrokes into a remote-desktop window: the remote computer gets the
+        keys right away, while its copy of the clipboard can lag behind (Jump Desktop pasted the
+        previous clipboard). None if the text cannot be typed on the current keyboard layout."""
+        typeable = keyboard_text(text)
+        if len(typeable) > REMOTE_TYPE_MAX_CHARS:
+            return None
+        groups = keys.keystrokes_for(typeable, app.hwnd)
+        if groups is None:
+            log.info("Text has characters not on the keyboard layout; pasting into the remote desktop instead")
+            return None
+        reason = _type(lambda group: keys.send_keys(*group), groups, app, hotkey_held, REMOTE_KEY_SECONDS)
+        return self._leave(text, reason, app) if reason else Outcome("typed")
+
+    def _paste(self, text: str, app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> Outcome:
+        """Paste via the clipboard. Remote-desktop windows (Jump Desktop, RDP, AnyDesk...) sync the
+        clipboard to the other computer in the background, so wait for that before Ctrl+V and keep
+        the text on the clipboard longer before restoring the old contents."""
+        remote = context.is_remote(app)
+        written = False
+        for _ in range(PASTE_ATTEMPTS + 1):
+            # Checked before touching the clipboard and again right before the keys go out.
+            if reason := _obstacle(app, hotkey_held):
+                return self._leave(text, reason, app)
+            if written and self._holds(text):
+                if not keys.send_paste(remote=remote):
+                    return self._leave(text, "window", app)
+                self._pasted_at = time.monotonic()
+                self._put_back_later(REMOTE_RESTORE_SECONDS if remote else RESTORE_SECONDS)
+                return Outcome("pasted")
+            try:
+                self._borrow(text, private=not remote)
+            except ClipboardError as exc:
+                log.warning("Could not write the clipboard: %s", exc)
+                self._put_back_later(RESTORE_SECONDS)  # an earlier delivery may still be waiting for it
+                return self._type_local(text, app, hotkey_held)
+            written = True
+            time.sleep(REMOTE_SYNC_SECONDS if remote else SETTLE_SECONDS)
+        return self._leave(text, "failed", app)
+
+    def _type_local(self, text: str, app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> Outcome:
+        """Type short text when the clipboard is unavailable. Not for remote desktops, which drop keys
+        without a scan code, nor for text with line breaks or tabs, which could send a message or move on."""
+        if context.is_remote(app) or len(text) > LOCAL_TYPE_MAX_CHARS or re.search(r"[\r\n\t]", text):
+            return self._leave(text, "failed", app)
+        reason = _type(keys.send_character, text, app, hotkey_held)
+        return self._leave(text, reason, app) if reason else Outcome("typed")
+
+    def _leave(self, text: str, reason: str, app: ForegroundApp | None) -> Outcome:
+        """Keep the text on the clipboard for the user to paste; their old clipboard does not come back."""
+        with self._lock:
+            try:
+                if not self._holds(text):
+                    clipboard.write_text(text, private=not context.is_remote(app))
+                self._cancel_timer()
+                self._original = None
+            except ClipboardError as exc:
+                log.warning("Could not leave the text on the clipboard: %s", exc)
+                self._put_back_later(RESTORE_SECONDS)  # an earlier delivery may still be waiting for it
+                reason = "failed"
+        log.info("Text not put into the app (%s)", reason)
+        return Outcome("copied", reason)
+
+    # --- borrowing the clipboard ---
+
+    def _let_app_read(self) -> None:
+        """Ctrl+V only asks the app to paste: changing the clipboard at once would paste the wrong thing."""
+        time.sleep(max(0.0, self._pasted_at + READ_SECONDS - time.monotonic()))
+
+    def _holds(self, text: str) -> bool:
+        try:
+            return clipboard.read_text() == text
+        except ClipboardError:
+            return False
+
+    def _borrow(self, text: str, private: bool) -> None:
+        """Write our text. If an earlier delivery's text is still there, its saved original is kept.
+        Remote text is not marked private: the remote client might then not send it across."""
+        with self._lock:
+            self._cancel_timer()
+            if self._restore and (self._original is None or clipboard.sequence_number() != self._ours):
+                self._original = clipboard.save()
+                if self._original is None:
+                    log.warning("The clipboard could not be saved, so it will not come back after this paste")
+            self._ours = clipboard.write_text(text, private=private)
+
+    def _put_back_later(self, delay: float) -> None:
+        with self._lock:
+            if self._original is None:
+                return
+            self._cancel_timer()
+            self._timer = threading.Timer(delay, self._put_back, args=(self._ours,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _put_back(self, ours: int) -> None:
+        with self._lock:
+            if self._original is None or ours != self._ours:
+                return  # nothing pending, or this timer fired just as a newer delivery took over
+            self._cancel_timer()
+            original, self._original = self._original, None
+            if clipboard.sequence_number() != ours:
+                log.info("Something else was copied meanwhile; leaving it on the clipboard")
+                return
+            try:
+                clipboard.restore(original)
+            except ClipboardError as exc:
+                log.warning("Could not bring the old clipboard back: %s", exc)
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None

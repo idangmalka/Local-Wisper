@@ -1,0 +1,209 @@
+"""The Windows clipboard: borrow it for a paste and give back everything that was on it."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import threading
+import time
+from contextlib import contextmanager
+from ctypes import wintypes
+from dataclasses import dataclass
+from typing import Iterator
+
+log = logging.getLogger(__name__)
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                   *[ctypes.c_int] * 4, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE,
+                                   ctypes.c_void_p]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+
+LOCKED_SECONDS = 0.5  # how long to keep trying while another program has the clipboard open
+SAVE_SECONDS = 0.3  # reading makes the owner produce its formats; a hung or slow one must not hold up a paste
+SAVE_MAX_BYTES = 64 << 20
+
+CF_TEXT, CF_OEMTEXT, CF_DIB, CF_UNICODETEXT, CF_LOCALE, CF_DIBV5 = 1, 7, 8, 13, 16, 17
+# Windows makes each of these from the others, so one of each group is enough.
+_TEXT_COPIES = {CF_TEXT, CF_OEMTEXT, CF_LOCALE}
+_IMAGES = {CF_DIB, CF_DIBV5}
+# Not plain memory: bitmap, metafiles, palette, owner-drawn, and the private and GDI ranges.
+_HANDLE_FORMATS = {2, 3, 9, 14, *range(0x80, 0x90), *range(0x200, 0x400)}
+# Pointers into the program that copied; meaningless once it no longer owns the clipboard.
+_OLE_FORMATS = {user32.RegisterClipboardFormatW(name) for name in ("DataObject", "Ole Private Data")}
+
+_NO_MONITORS = user32.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+_NO_HISTORY = user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
+_NO_CLOUD = user32.RegisterClipboardFormatW("CanUploadToCloudClipboard")
+_NO = bytes(4)  # DWORD 0
+
+
+class ClipboardError(Exception):
+    """The clipboard could not be opened, read or written."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    formats: tuple[tuple[int, bytes], ...]  # in the owner's order of preference; empty: nothing was copied
+
+
+@contextmanager
+def _opened() -> Iterator[None]:
+    """The clipboard, opened by this thread. It needs a window of our own: without one, writing can fail."""
+    hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)  # -3: message-only
+    if not hwnd:
+        raise ClipboardError(f"no window for the clipboard (error {ctypes.get_last_error()})")
+    try:
+        deadline = time.monotonic() + LOCKED_SECONDS
+        while not user32.OpenClipboard(hwnd):
+            if time.monotonic() >= deadline:
+                raise ClipboardError("another program is using the clipboard")
+            time.sleep(0.005)
+        try:
+            yield
+        finally:
+            user32.CloseClipboard()
+    finally:
+        user32.DestroyWindow(hwnd)
+
+
+def _read(fmt: int, limit: int = SAVE_MAX_BYTES) -> bytes | None:
+    """One format's bytes from the open clipboard; None if it has none. Too big raises."""
+    handle = user32.GetClipboardData(fmt)
+    size = kernel32.GlobalSize(handle) if handle else 0
+    if size > limit:
+        raise ClipboardError("the clipboard holds too much to keep")
+    pointer = kernel32.GlobalLock(handle) if size else None
+    if not pointer:
+        return None
+    try:
+        return ctypes.string_at(pointer, size)
+    finally:
+        kernel32.GlobalUnlock(handle)
+
+
+def _allocate(data: bytes) -> int:
+    handle = kernel32.GlobalAlloc(0x0002, max(1, len(data)))  # GMEM_MOVEABLE
+    pointer = kernel32.GlobalLock(handle) if handle else None
+    if not pointer:
+        raise ClipboardError("not enough memory for the clipboard")
+    ctypes.memmove(pointer, data, len(data))
+    kernel32.GlobalUnlock(handle)
+    return handle
+
+
+def _replace(formats: list[tuple[int, bytes]]) -> None:
+    blocks: list[tuple[int, int]] = []
+    try:
+        # Allocate before emptying, so that running out of memory leaves the clipboard as it was.
+        for fmt, data in formats:
+            blocks.append((fmt, _allocate(data)))
+        with _opened():
+            if not user32.EmptyClipboard():
+                raise ClipboardError(f"could not empty the clipboard (error {ctypes.get_last_error()})")
+            while blocks:
+                if not user32.SetClipboardData(*blocks[0]):
+                    raise ClipboardError(f"could not write the clipboard (error {ctypes.get_last_error()})")
+                blocks.pop(0)  # Windows owns this block now
+    finally:
+        for _, handle in blocks:
+            kernel32.GlobalFree(handle)
+
+
+def _worth_saving() -> list[int]:
+    """The open clipboard's formats, without handles we cannot copy and duplicates Windows makes itself."""
+    present, fmt = [], 0
+    while fmt := user32.EnumClipboardFormats(fmt):
+        present.append(fmt)
+    skip = _HANDLE_FORMATS | _OLE_FORMATS
+    if CF_UNICODETEXT in present:
+        skip |= _TEXT_COPIES
+    images = [fmt for fmt in present if fmt in _IMAGES]
+    skip.update(images[1:])  # the first one listed is the one the program supplied
+    return [fmt for fmt in present if fmt not in skip]
+
+
+def save() -> Snapshot | None:
+    """Everything on the clipboard, or None if it could not be saved (locked, too big, or too slow)."""
+    result: list[Snapshot] = []
+    opened, done = threading.Event(), threading.Event()
+
+    def read_all() -> None:
+        try:
+            with _opened():
+                opened.set()
+                deadline = time.monotonic() + SAVE_SECONDS
+                formats, room = [], SAVE_MAX_BYTES
+                for fmt in _worth_saving():
+                    data = _read(fmt, room)
+                    if time.monotonic() > deadline:
+                        raise ClipboardError("the program that copied is too slow")
+                    if data is not None:
+                        formats.append((fmt, data))
+                        room -= len(data)
+                if not formats and user32.EnumClipboardFormats(0):
+                    raise ClipboardError("the clipboard holds only things that cannot be copied")
+            result.append(Snapshot(tuple(formats)))
+        except ClipboardError as exc:
+            log.info("Could not save the clipboard: %s", exc)
+        finally:
+            opened.set()
+            done.set()
+
+    # On its own thread because a read cannot be interrupted while the owner is hung.
+    threading.Thread(target=read_all, name="clipboard", daemon=True).start()
+    opened.wait(LOCKED_SECONDS + 0.1)
+    done.wait(SAVE_SECONDS)
+    return result[0] if result else None
+
+
+def restore(snapshot: Snapshot) -> None:
+    """Put a snapshot back. It is kept out of the clipboard history, which already has the original."""
+    formats = dict(snapshot.formats)
+    if formats:
+        formats.setdefault(_NO_HISTORY, _NO)
+        formats.setdefault(_NO_CLOUD, _NO)
+    _replace(list(formats.items()))
+
+
+def read_text() -> str:
+    """The text on the clipboard, "" if there is none."""
+    with _opened():
+        data = _read(CF_UNICODETEXT)
+    return data.decode("utf-16-le", errors="replace").split("\0", 1)[0] if data else ""
+
+
+def write_text(text: str, private: bool = True) -> int:
+    """Replace the clipboard with `text`; returns the new sequence number. Private text stays out of
+    the clipboard history, the cloud clipboard and clipboard managers."""
+    formats = [(CF_UNICODETEXT, (text + "\0").encode("utf-16-le", errors="replace"))]
+    if private:
+        formats += [(_NO_MONITORS, _NO), (_NO_HISTORY, _NO), (_NO_CLOUD, _NO)]
+    _replace(formats)
+    return sequence_number()
+
+
+def sequence_number() -> int:
+    """Changes whenever anything is copied; needs no access to the clipboard itself."""
+    return user32.GetClipboardSequenceNumber()

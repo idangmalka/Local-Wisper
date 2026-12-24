@@ -33,6 +33,7 @@ class LmStudio:
         self._warmed_at = float("-inf")
         self._lock = threading.Lock()
         self._warming = False
+        self._context, self._context_at = 8192, float("-inf")
 
     @property
     def down(self) -> bool:
@@ -42,6 +43,20 @@ class LmStudio:
         if not self.down:
             log.warning("LM Studio: %s; not asking again for %.0f s", reason, DOWN_SECONDS)
         self._down_until = time.monotonic() + DOWN_SECONDS
+
+    def context(self) -> int:
+        """Tokens the loaded model can take at once, question and answer together."""
+        if time.monotonic() - self._context_at > 60.0 and not self.down:
+            key = os.environ.get(KEY_VAR)
+            try:
+                reply = self._http.get("/api/v0/models", timeout=3.0,
+                                       headers={"Authorization": f"Bearer {key}"} if key else {})
+                for model in reply.json()["data"]:
+                    if model["id"] == self._model and model.get("loaded_context_length"):
+                        self._context, self._context_at = int(model["loaded_context_length"]), time.monotonic()
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                log.info("LM Studio did not say how much text the model takes; assuming %d tokens", self._context)
+        return self._context
 
     def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
         """(reply, "") or (None, a plain message)."""

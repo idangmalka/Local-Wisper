@@ -110,7 +110,8 @@ exchange needs a few lines, not a page. Write in the language the meeting was he
 
 DEADLINE = 2.0  # seconds a dictation waits for the clean-up, plus 1 s per 250 characters
 MAX_REPLY = 6000  # tokens
-NOTES_CHUNK = 45_000  # characters of transcript the Mac model can take at once, with room for the notes
+MOST_TEXT = 300_000  # characters of meetings sent at once, however much the model could take
+CHARS_PER_TOKEN = 3  # on the low side for English, so a request never turns out too long
 
 
 def _within(seconds: float, call) -> tuple[str | None, str]:
@@ -256,9 +257,16 @@ class Brain:
 
     # --- meetings ---
 
+    def room(self) -> int:
+        """Characters of meeting text that fit in one request, leaving space for instructions and answer."""
+        if self._mac is None:
+            return MOST_TEXT
+        context = self._mac.context()
+        return min(MOST_TEXT, CHARS_PER_TOKEN * (context - min(context // 2, 6000)))
+
     def meeting_notes(self, transcript: str, in_progress: bool = False) -> str | None:
         """Notes for a transcript. One too long for the model is noted in parts, which are then merged."""
-        chunks = _chunks(transcript, NOTES_CHUNK)
+        chunks = _chunks(transcript, self.room())
         if len(chunks) > 1:
             parts = []
             for i, chunk in enumerate(chunks, 1):

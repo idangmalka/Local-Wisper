@@ -1,9 +1,9 @@
 """Entry point.
 
   local-wisper                 run the tray app
-  local-wisper check           verify Lemonade, the speech model, the microphone and Claude
+  local-wisper check           verify Lemonade, the speech model, the microphone and the clean-up model
   local-wisper file X.wav      run a 16 kHz WAV through the pipeline and print the result
-  local-wisper file X.wav --ask    same, but treat the speech as a request to Claude
+  local-wisper file X.wav --ask    same, but treat the speech as a request
   local-wisper file X.wav --selection TEXT    treat the speech as an instruction to edit TEXT
   local-wisper file X.wav --app NAME          pretend app NAME is in focus ("Slack", "Microsoft Outlook")
 """
@@ -53,7 +53,7 @@ def _check(cfg) -> int:
         ok = False
         print(f"[FAIL] Microphone: {exc}")
     if not cfg.claude_enabled:
-        print("[skip] Claude is disabled in config.toml; raw transcripts will be pasted")
+        print("[skip] The language model is off in config.toml; raw transcripts will be pasted")
     else:
         brain = Brain(cfg)
         reply = brain.ask("Reply with the single word: ready")
@@ -66,14 +66,23 @@ def _check(cfg) -> int:
 
 
 def _file(cfg, path: Path, ask: bool, app: str, selection: str) -> int:
+    import wave
+
+    import numpy as np
+
     from . import dictionary
+    from .audio import SAMPLE_RATE
     from .brain import Brain
     from .stt import Transcriber
 
     stt = Transcriber(cfg)
     stt.ensure_server()
     started = time.monotonic()
-    transcript = stt.transcribe_wav(path.read_bytes())
+    with wave.open(str(path)) as clip:
+        if (clip.getframerate(), clip.getnchannels(), clip.getsampwidth()) != (SAMPLE_RATE, 1, 2):
+            raise SystemExit("The file must be a 16 kHz, 16-bit, mono WAV")
+        samples = np.frombuffer(clip.readframes(clip.getnframes()), dtype=np.int16)
+    transcript = stt.transcribe_final(samples)
     heard = time.monotonic()
     print(f"heard   ({heard - started:.2f}s): {transcript}")
     brain = Brain(cfg)
@@ -83,7 +92,7 @@ def _file(cfg, path: Path, ask: bool, app: str, selection: str) -> int:
         entries = dictionary.load()
         result = brain.clean(transcript, app, entries["words"], entries["snippets"])
     if brain.last_error:
-        print(f"claude  FAILED: {brain.last_error}")
+        print(f"clean-up FAILED: {brain.last_error}")
     print(f"result  ({time.monotonic() - heard:.2f}s): {result}")
     return 0
 
