@@ -61,8 +61,9 @@ copy made before the switch. Putting everything back would remove the newer hist
 1. Only the first time, get the new version ready while the old one keeps running. If the new folder already exists, skip
    this step: it has its own settings and keys by now, and these lines would put the old ones back. If a line fails, the
    rest does not run; do not go on. To finish one that stopped halfway, run `uv sync` in the new folder until it ends without an
-   error (it can be run again at any time; a `.venv` folder alone does not mean it finished), and copy `.env` only if it
-   is not there yet.
+   error (it can be run again at any time; a `.venv` folder alone does not mean it finished), and copy `.env` only if the
+   old folder has one and the new one does not. If the new folder has no `pyproject.toml`, the download itself stopped:
+   there are no settings in it yet, so delete that folder and start this step again.
 
    ```powershell
    & {
@@ -70,7 +71,8 @@ copy made before the switch. Putting everything back would remove the newer hist
    if (Test-Path C:\Users\idang\Apps\Local-Wisper) { throw 'Already there. Skip this step.' }
    git clone --branch smooth-dictation https://github.com/idangmalka/Local-Wisper.git C:\Users\idang\Apps\Local-Wisper
    if ($LASTEXITCODE) { throw 'The download failed.' }
-   Copy-Item C:\Users\idang\Code\HP-Server\Local-Wisper\.env C:\Users\idang\Apps\Local-Wisper\.env
+   $keys = 'C:\Users\idang\Code\HP-Server\Local-Wisper\.env'
+   if (Test-Path $keys) { Copy-Item $keys C:\Users\idang\Apps\Local-Wisper\.env }
    Set-Location C:\Users\idang\Apps\Local-Wisper
    uv sync
    if ($LASTEXITCODE) { throw 'The installation failed.' }

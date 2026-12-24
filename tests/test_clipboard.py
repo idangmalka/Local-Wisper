@@ -116,10 +116,14 @@ assert c.read_text() == "after"
 ''')
 
 
-def test_too_big_or_uncopyable_contents_are_not_half_saved():
+def test_what_is_too_big_or_uncopyable_is_not_saved_but_its_text_is():
     private(r'''
 c.SAVE_MAX_BYTES = 1000
-c._replace([(13, "a\0".encode("utf-16-le")), (fmt("PNG"), b"p" * 5000)])
+text, png = (13, "a\0".encode("utf-16-le")), (fmt("PNG"), b"p" * 5000)
+for formats in ([text, png], [png, text]):
+    c._replace(formats)
+    assert [f for f, _ in c.save().formats] == [13]
+c._replace([png])
 assert c.save() is None
 c._replace([(0x81, b"display text")])    # only a format that is skipped
 assert c.save() is None

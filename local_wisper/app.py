@@ -354,10 +354,10 @@ class App:
     def _forget_failed(self) -> None:
         with self._lock:
             jobs, self._failed = self._failed, []
+            self.overlay.forget_retry()
         for job in jobs:
             if job.saved:
                 unfinished.forget(job.saved)
-        self.overlay.forget_retry()
         self._tray_state("menu")
 
     def _load_unfinished(self) -> None:
@@ -381,7 +381,7 @@ class App:
             while self._pending and any(job in self._pending for job in delivering) and time.monotonic() < deadline:
                 time.sleep(0.02)
             with self._lock:
-                self._keep_on_disk([job for job in delivering if job in self._pending])
+                self._keep_on_disk(delivering)  # also one that failed just now; what arrived is settled
 
     @staticmethod
     def _keep_on_disk(jobs: list[Job]) -> None:
@@ -432,12 +432,12 @@ class App:
                 else:
                     job.fresh = not job.uncertain
                     self._failed = sorted([*self._failed, job], key=lambda j: j.made_at)
+                self._mic_errors.pop(job.id, None)
+                try:
+                    finish()  # still locked: a retry must not come between a failure and its message
+                except Exception:
+                    log.exception("Could not show the result")
             self._tray_state("menu")
-            self._mic_errors.pop(job.id, None)
-            try:
-                finish()
-            except Exception:
-                log.exception("Could not show the result")
 
     def _selection(self, app: context.ForegroundApp | None) -> str:
         """Text selected in the app the recording was made for, "" if none."""

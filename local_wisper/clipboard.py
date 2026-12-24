@@ -162,7 +162,8 @@ def _worth_saving() -> list[int]:
 
 
 def save() -> Snapshot | None:
-    """Everything on the clipboard, or None if it could not be saved (locked, too big, or too slow)."""
+    """Everything on the clipboard, only its text if the rest is too big, or None if it could not be saved (locked,
+    too big, or too slow)."""
     result: list[Snapshot] = []
     opened, done = threading.Event(), threading.Event()
 
@@ -172,8 +173,17 @@ def save() -> Snapshot | None:
                 opened.set()
                 deadline = time.monotonic() + SAVE_SECONDS
                 formats, room = [], SAVE_MAX_BYTES
-                for fmt in _worth_saving():
-                    data = _read(fmt, room)
+                wanted = _worth_saving()
+                for fmt in wanted:
+                    try:
+                        data = _read(fmt, room)
+                    except ClipboardError:
+                        if fmt == CF_UNICODETEXT or CF_UNICODETEXT not in wanted:
+                            raise
+                        log.info("The clipboard holds too much to keep; keeping its text")
+                        text = _read(CF_UNICODETEXT)
+                        formats = [(CF_UNICODETEXT, text)] if text else []
+                        break
                     if time.monotonic() > deadline:
                         raise ClipboardError("the program that copied is too slow")
                     if data is not None:

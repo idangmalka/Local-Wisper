@@ -527,6 +527,14 @@ def test_a_meeting_ends_even_if_saving_what_was_said_breaks(app, monkeypatch, tm
     assert ended == [(None, "The meeting could not be saved")] and recorder._stop.is_set()
 
 
+def test_a_paste_that_fails_while_closing_keeps_the_recording(app):
+    app.deliverer.slow, app.deliverer.outcome = True, Outcome("copied", "failed")
+    hold(app)
+    assert app.deliverer.started.wait(3)
+    app._stop_working()
+    assert len(app_module.unfinished.load()) == 1
+
+
 def test_a_request_tried_again_uses_the_window_in_front(app, monkeypatch):
     selected = []
     monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: selected.append(a.name) or "")
