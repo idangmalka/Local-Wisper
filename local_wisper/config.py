@@ -24,12 +24,14 @@ class Config:
     vocabulary: str = ""
     claude_enabled: bool = True
     claude_model: str = "claude-haiku-5-5"
-    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
-    nvidia_fallback_model: str = ""
+    claude_backup: bool = False
+    mac_server: str = "https://idans-mac-studio.tail801509.ts.net"
+    mac_model: str = "qwen/qwen3.5-35b-a3b"
     ask_uses_clipboard: bool = False
     use_selection: bool = True
     app_aware: bool = True
     sounds: bool = True
+    microphone: str = ""  # part of a microphone's name; empty = the Windows default
     keep_mic_open: bool = False
     restore_clipboard: bool = True
     overlay: str = "always"
@@ -67,7 +69,7 @@ def load_config() -> Config:
     path = PROJECT_DIR / "config.toml"
     raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     hotkey, speech = raw.get("hotkey", {}), raw.get("speech", {})
-    claude, app = raw.get("claude", {}), raw.get("app", {})
+    claude, app, mac = raw.get("claude", {}), raw.get("app", {}), raw.get("mac", {})
     d = Config()
     return Config(
         dictate_hotkey=hotkey.get("dictate", d.dictate_hotkey),
@@ -78,12 +80,14 @@ def load_config() -> Config:
         vocabulary=speech.get("vocabulary", d.vocabulary),
         claude_enabled=claude.get("enabled", d.claude_enabled),
         claude_model=claude.get("model", d.claude_model),
-        nvidia_model=claude.get("nvidia_model", d.nvidia_model),
-        nvidia_fallback_model=claude.get("nvidia_fallback_model", d.nvidia_fallback_model),
+        claude_backup=claude.get("backup", d.claude_backup),
+        mac_server=mac.get("server", d.mac_server).strip(),
+        mac_model=mac.get("model", d.mac_model).strip(),
         ask_uses_clipboard=claude.get("ask_uses_clipboard", d.ask_uses_clipboard),
         use_selection=claude.get("use_selection", d.use_selection),
         app_aware=claude.get("app_aware", d.app_aware),
         sounds=app.get("sounds", d.sounds),
+        microphone=app.get("microphone", d.microphone),
         keep_mic_open=app.get("keep_mic_open", d.keep_mic_open),
         restore_clipboard=app.get("restore_clipboard", d.restore_clipboard),
         overlay=app.get("overlay", d.overlay),

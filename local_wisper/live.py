@@ -1,0 +1,120 @@
+"""Transcribes while the user is still talking, so little is left to do when the key is released.
+
+Two savings, both measured to give the same words as one request at the end:
+- Whisper always works on a 30 s window, so once a recording passes SPLIT_AFTER it is cut at a pause
+  and the finished part is transcribed right away. Only the rest remains at release (0.4 s, not 1.8 s,
+  for a minute of speech).
+- The live preview sends the same request the final transcription would. If nothing was said after
+  the last one, its text is the result.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable
+
+import numpy as np
+
+from .audio import SAMPLE_RATE
+from .stt import SpeechError, Transcriber
+
+log = logging.getLogger(__name__)
+
+_BLOCK = SAMPLE_RATE // 50  # 20 ms
+SPLIT_AFTER = 20 * SAMPLE_RATE  # cutting only this late keeps the text as good as in one piece
+_PAUSE_BLOCKS = 20  # 0.4 s of quiet is a safe place to cut
+_SETTLED_BLOCKS = 12  # after 0.24 s of quiet the user may be about to let go: transcribe at once
+_PREVIEW_GAP = 0.9  # otherwise wait this long between previews, so a release rarely has to queue
+_MIN_SPEECH = int(0.5 * SAMPLE_RATE)
+
+
+def _loud_blocks(samples: np.ndarray, reference: np.ndarray | None = None) -> np.ndarray:
+    """For every 20 ms block, whether it may hold speech. Errs towards speech: a quiet last word
+    must never be mistaken for silence. `reference` sets the speaking level (default: samples)."""
+    count = samples.size // _BLOCK
+    if not count:
+        return np.zeros(0, dtype=bool)
+    peaks = np.abs(samples[:count * _BLOCK].reshape(count, _BLOCK).astype(np.int32)).max(axis=1)
+    level = peaks if reference is None else np.abs(reference.astype(np.int32))
+    return peaks > max(250.0, 0.04 * float(np.percentile(level, 95)))
+
+
+def speech_end(samples: np.ndarray) -> int:
+    """Sample index just after the last sound that may be speech; 0 if there is none."""
+    loud = np.flatnonzero(_loud_blocks(samples))
+    return int(loud[-1] + 1) * _BLOCK if loud.size else 0
+
+
+def cut_point(samples: np.ndarray) -> int:
+    """Middle of the last pause that leaves at least half of SPLIT_AFTER before it; 0 if there is none."""
+    loud = _loud_blocks(samples)
+    run = 0
+    for i in range(loud.size - 1, SPLIT_AFTER // 2 // _BLOCK, -1):
+        run = 0 if loud[i] else run + 1
+        if run == _PAUSE_BLOCKS:
+            return (i + _PAUSE_BLOCKS // 2) * _BLOCK
+    return 0
+
+
+class LiveTranscript:
+    """One recording. start() when it begins; then finish(samples) for the text, or cancel()."""
+
+    def __init__(self, stt: Transcriber, snapshot: Callable[[], np.ndarray],
+                 on_text: Callable[[str], None] | None = None) -> None:
+        self._stt, self._snapshot, self._on_text = stt, snapshot, on_text
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._parts: list[str] = []  # text of the finished parts
+        self._done = 0  # samples those parts cover
+        self._latest = (0, 0, "")  # start and end sample of the newest preview, and its text
+        self.reused = False  # the last preview was the result (for the log)
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="live", daemon=True)
+        self._thread.start()
+
+    def cancel(self) -> None:
+        self._stop.set()
+
+    def finish(self, samples: np.ndarray) -> str:
+        """The whole recording as text. `samples` starts with everything snapshot() returned."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()  # at most one request, which often is the one needed
+        rest = samples[self._done:]
+        start, end, text = self._latest
+        self.reused = start == self._done and end > start and self._done + speech_end(rest) <= end
+        if not self.reused:
+            text = self._stt.transcribe_final(rest) if speech_end(rest) else ""
+        return " ".join(part for part in (*self._parts, text) if part)
+
+    def _run(self) -> None:
+        next_preview = 0.0
+        while not self._stop.wait(0.06):
+            samples = self._snapshot()
+            rest = samples[self._done:]
+            spoken = speech_end(rest)
+            if spoken < _MIN_SPEECH or self._done + spoken <= self._latest[1]:
+                continue  # nothing new was said
+            try:
+                if rest.size > SPLIT_AFTER and (cut := cut_point(rest)):
+                    text = self._stt.transcribe(rest[:cut])
+                    self._parts.append(text)
+                    self._done += cut
+                    continue
+                settled = rest.size - spoken >= _SETTLED_BLOCKS * _BLOCK
+                if not settled and time.monotonic() < next_preview:
+                    continue
+                text = self._stt.transcribe(rest)
+            except SpeechError as exc:
+                log.info("Live transcription stopped (%s); the recording is transcribed at the end", exc.detail)
+                return
+            except Exception:
+                log.exception("Live transcription stopped")
+                return
+            self._latest = (self._done, self._done + rest.size, text)
+            next_preview = time.monotonic() + _PREVIEW_GAP
+            if self._on_text and not self._stop.is_set():
+                self._on_text(" ".join(part for part in (*self._parts, text) if part))

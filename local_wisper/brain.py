@@ -1,36 +1,28 @@
-"""The language model as the brain: cleans up dictation, or answers a spoken instruction.
+"""The language model as the brain: tidies dictation, answers a spoken instruction, writes notes.
 
-NVIDIA's hosted API (NVIDIA_API_KEY, see nvidia_client) is tried first: the configured model,
-then the fallback model. Claude (ANTHROPIC_API_KEY) is the back-up when there is no NVIDIA key
-or both NVIDIA models fail.
+A model in LM Studio on the owner's own Mac does the work (see lmstudio). Claude is only a back-up,
+off by default: `backup = true` under [claude]. When neither answers, dictation still gets pasted,
+with the simple local tidying from tidy.py.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
+import threading
 from collections.abc import Sequence
 
 import anthropic
 import httpx2
 
-from . import nvidia_client, snippets
+from . import lmstudio, snippets, tidy
 from .config import Config
 
 log = logging.getLogger(__name__)
 
-NVIDIA_KEY_VAR = nvidia_client.KEY_VAR
-# Calls allowed this long or more run in the background (meeting notes and questions): they
-# get the full retry budget. Shorter ones are someone waiting for text to paste: one try each.
-BACKGROUND_TIMEOUT = 300.0
-# Dictation cleanup gives NVIDIA this long (plus 1 s per 400 characters for long dictations)
-# before handing over to Claude, which answers in about 1 s: NVIDIA's free tier is usually
-# 2-5 s but sometimes stalls for 10 s or more.
-DICTATION_NVIDIA_TIMEOUT = 4.0
 ANTHROPIC_KEY_VAR = "ANTHROPIC_API_KEY"
-NO_KEY = f"No API key found (set {NVIDIA_KEY_VAR} or {ANTHROPIC_KEY_VAR} in .env)"
+NO_KEY = "Claude has no key. Add one in Settings."
 
 CLEANUP_SYSTEM = """\
 You turn raw speech-to-text into the text the speaker meant to type. The user message holds \
@@ -54,10 +46,12 @@ Discord, WhatsApp and the like): keep the speaker's casual tone; a short message
 lowercase and needs no final period. Email: full sentences with proper capitalization, and \
 longer dictations broken into paragraphs. Code editors, IDEs and terminals: write identifiers, \
 file paths, commands and flags in code form exactly as spoken ("dash b" is -b, "dot py" is \
-.py), keep the speaker's other words as they are rather than turning them into syntax, and \
-add no trailing period. Anywhere else, use normal written punctuation.
+.py), and keep the speaker's other words as they are rather than turning them into syntax. A \
+command alone gets no capital and no trailing period; sentences there (often a request to a \
+coding assistant) are written as normal sentences, starting with a capital. Anywhere else, use normal written punctuation.
 - <dictionary> lists the correct spellings of names and terms the speaker uses. When the \
-transcript has a word or phrase that sounds like one of them, write it the dictionary's way.
+transcript has a word or phrase that sounds like one of them, even split into other words \
+("post gress" for Postgres), write it the dictionary's way.
 - <snippets> lists placeholder tokens such as ⟦S1⟧, each with a trigger phrase. Where the \
 speaker says a trigger phrase (allowing for mis-hearing and surrounding punctuation), write its \
 token exactly as shown in place of the phrase; the token is expanded into stored text later. \
@@ -114,12 +108,28 @@ uncertain, say so in the note. Keep the notes in proportion to the meeting: a tw
 exchange needs a few lines, not a page. Write in the language the meeting was held in."""
 
 
+DEADLINE = 2.0  # seconds a dictation waits for the clean-up, plus 1 s per 250 characters
+MAX_REPLY = 6000  # tokens
+NOTES_CHUNK = 45_000  # characters of transcript the Mac model can take at once, with room for the notes
+
+
+def _within(seconds: float, call) -> tuple[str | None, str]:
+    """call()'s (text, error), or (None, "timeout") after `seconds`, whatever it hangs on. Name
+    lookups and slow trickles are not covered by socket timeouts, hence the thread."""
+    result: list[tuple[str | None, str]] = []
+    thread = threading.Thread(target=lambda: result.append(call()), name="clean-up", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return result[0] if result else (None, "timeout")
+
+
 class Brain:
     def __init__(self, cfg: Config) -> None:
         self._cfg = cfg
+        self._mac = lmstudio.shared(cfg.mac_server, cfg.mac_model) if cfg.mac_server else None
         self._client: anthropic.Anthropic | None = None
-        self.last_error: str | None = None
-        self.last_provider: str = ""  # who produced the last answer, e.g. "NVIDIA (meta/...)"
+        self.last_error: str | None = None  # plain words, fit to show
+        self.last_provider: str = ""  # who produced the last answer, e.g. "Mac (qwen/...)"
 
     def _get_client(self) -> anthropic.Anthropic:
         if self._client is None:
@@ -131,67 +141,44 @@ class Brain:
             )
         return self._client
 
+    def warm(self) -> None:
+        """Called when a recording starts: wakes the model while the user talks, and finds out
+        before the release whether the Mac answers. Returns at once."""
+        if self._cfg.claude_enabled and self._mac is not None:
+            self._mac.warm(CLEANUP_SYSTEM)
+
     # --- providers ---
 
     def _run(self, system: str, messages: list[dict], *, effort: str, timeout: float,
-             field: str, stream: bool, nvidia_timeout: float | None = None) -> str | None:
-        """Try NVIDIA, then Claude. Return the text, or None with last_error set."""
-        self.last_error = None
-        self.last_provider = ""
-        errors = []
-        if os.environ.get(NVIDIA_KEY_VAR):
-            for model in dict.fromkeys(m for m in (self._cfg.nvidia_model, self._cfg.nvidia_fallback_model) if m):
-                text, error = self._nvidia_call(model, system, messages, timeout=timeout, field=field,
-                                                nvidia_timeout=nvidia_timeout)
-                if text:
-                    self.last_provider = f"NVIDIA ({model})"
-                    return text
-                errors.append(error)
-                log.warning("%s; trying the next model" if len(errors) < 2 and self._cfg.nvidia_fallback_model
-                            else "%s; handing over to Claude", error)
-        if os.environ.get(ANTHROPIC_KEY_VAR) or not errors:
-            text, error = self._claude_call(system, messages, effort=effort, timeout=timeout,
-                                            field=field, stream=stream)
+             stream: bool = False) -> str | None:
+        """Ask the Mac, then Claude if it is allowed as back-up. The text, or None with last_error set."""
+        self.last_error, self.last_provider = None, ""
+        error = "The clean-up computer isn't set up"
+        if self._mac is not None:
+            text, error = _within(timeout, lambda: self._mac.chat(system, messages, timeout, MAX_REPLY))
+            if text:
+                self.last_provider = f"Mac ({self._cfg.mac_model})"
+                return text
+            if error == "timeout":
+                self._mac.mark_down("no answer in time")
+                error = lmstudio.NO_ANSWER
+        if self._cfg.claude_backup:
+            text, claude_error = _within(timeout, lambda: self._claude_call(
+                system, messages, effort=effort, timeout=timeout, stream=stream))
             if text:
                 self.last_provider = f"Claude ({self._cfg.claude_model})"
                 return text
-            errors.append(error)
-        self.last_error = "; ".join(errors)
-        log.warning(self.last_error)
+            error = "Claude took too long" if claude_error == "timeout" else claude_error
+        self.last_error = error
+        log.warning("No language model answered: %s", error)
         return None
 
-    def _nvidia_call(self, model: str, system: str, messages: list[dict], *, timeout: float,
-                     field: str, nvidia_timeout: float | None = None) -> tuple[str | None, str]:
-        args: dict = dict(
-            messages=[{"role": "system", "content": system + _json_instruction(field)}, *messages],
-            model=model, max_tokens=16000, temperature=0.2)
-        if field:
-            args["response_format"] = {"type": "json_schema",
-                                       "json_schema": {"name": "reply", "schema": _schema(field), "strict": True}}
-        try:
-            if timeout >= BACKGROUND_TIMEOUT:
-                # Streamed, so the 60 s limit is per piece and long notes are not cut off.
-                text = "".join(nvidia_client.chat(**args, stream=True))
-            else:
-                # Someone is waiting to paste: one try, then the next model.
-                limit = nvidia_timeout if nvidia_timeout is not None else max(10.0, timeout - 20.0)
-                text = nvidia_client.chat(**args, timeout=limit, max_tries=1)
-        except nvidia_client.NvidiaError as exc:
-            return None, str(exc)
-        text = _strip_thinking(text.strip())
-        if field and text:
-            text = _json_field(text, field)
-        return (text, "") if text else (None, f"NVIDIA {model} returned no text")
-
     def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
-                     field: str, stream: bool) -> tuple[str | None, str]:
-        output_config: dict = {"effort": effort}
-        if field:
-            output_config["format"] = {"type": "json_schema", "schema": _schema(field)}
+                     stream: bool) -> tuple[str | None, str]:
         args = dict(model=self._cfg.claude_model, max_tokens=32000 if stream else 16000,
-                    output_config=output_config, system=system, messages=messages)
-        client = self._get_client().with_options(timeout=timeout)
+                    output_config={"effort": effort}, system=system, messages=messages)
         try:
+            client = self._get_client().with_options(timeout=timeout)
             if stream:
                 # Requests that carry many meetings can take longer than a plain request may wait.
                 with client.messages.stream(**args) as s:
@@ -201,31 +188,21 @@ class Brain:
         except Exception as exc:  # noqa: BLE001 - mapped to a message for the user
             return None, _api_error(exc)
         if response.stop_reason in ("refusal", "max_tokens"):
-            return None, f"Claude stopped early ({response.stop_reason})"
+            return None, "Claude stopped early"
         text = "".join(b.text for b in response.content if b.type == "text").strip()
-        if field and text:
-            text = _json_field(text, field)
         return (text, "") if text else (None, "Claude returned no text")
 
-    def _call(self, system: str, user: str, effort: str = "low", timeout: float = 30.0,
-              field: str = "", nvidia_timeout: float | None = None) -> str | None:
-        """Return the model's text, or None when no provider produced a usable answer.
-
-        With `field`, the reply is constrained to {"<field>": "..."} and that value is returned:
-        used for text that gets pasted, so no preamble or commentary can end up in the document.
-        """
-        return self._run(system, [{"role": "user", "content": user}], effort=effort,
-                         timeout=timeout, field=field, stream=False, nvidia_timeout=nvidia_timeout)
+    # --- dictation ---
 
     def clean(self, transcript: str, app: str = "", words: Sequence[str] = (),
               snippet_list: Sequence[dict] = ()) -> str:
-        """Cleaned dictation with snippets expanded.
-
-        Falls back to the raw transcript (with trigger phrases replaced) if Claude is unavailable.
-        App, dictionary and snippets go in the user message so the system prompt stays the same.
+        """Cleaned dictation with snippets expanded. Always returns something to paste: without a
+        usable answer in time, the transcript with simple local tidying (last_error says why).
+        App, dictionary and snippets go in the user message so the system prompt stays the same,
+        which lets the model keep it prepared between requests.
         """
         snippet_list = list(snippet_list)
-        self.last_provider = ""
+        self.last_provider, self.last_error = "", None
         if not self._cfg.claude_enabled:
             return snippets.replace_triggers(transcript, snippet_list)
         parts = []
@@ -236,16 +213,23 @@ class Brain:
         if snippet_list:
             parts.append(f"<snippets>\n{snippets.prompt_lines(snippet_list)}\n</snippets>")
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
-        # Long hands-free dictations need more time to rewrite: about 1 s per 400 characters.
-        result = self._call(CLEANUP_SYSTEM, "\n\n".join(parts), field="cleaned_text",
-                            timeout=30.0 + len(transcript) / 400,
-                            nvidia_timeout=DICTATION_NVIDIA_TIMEOUT + len(transcript) / 400)
+        result = self._run(CLEANUP_SYSTEM, [{"role": "user", "content": "\n\n".join(parts)}], effort="low",
+                           timeout=DEADLINE + len(transcript) / 250)
+        if result is not None:
+            result = _unwrap(result, "transcript")
+            allowed = " ".join([*words, *(s["trigger"] for s in snippet_list)])
+            if problem := tidy.changed_too_much(transcript, result, allowed):
+                log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
+                self.last_provider = ""
+                result = None
         if result is None:
-            return snippets.replace_triggers(transcript, snippet_list)
+            return snippets.replace_triggers(tidy.tidy(transcript), snippet_list)
         return snippets.expand_tokens(result, snippet_list)
 
+    # --- spoken requests ---
+
     def ask(self, request: str, clipboard: str = "", selection: str = "", app: str = "") -> str | None:
-        """Claude's answer to a spoken request; with a selection, the edited selection."""
+        """The answer to a spoken request; with a selection, the edited selection."""
         system = EDIT_SYSTEM if selection else ASK_SYSTEM
         parts = []
         if app:
@@ -258,10 +242,11 @@ class Brain:
             parts.append(f"<instruction>\n{request}\n</instruction>")
         else:
             parts.append(f"<request>\n{request}\n</request>")
-        result = self._call(system, "\n\n".join(parts), field="replacement_text" if selection else "text_to_insert",
-                            timeout=30.0 + (len(request) + len(selection)) / 400)
+        result = self._run(system, [{"role": "user", "content": "\n\n".join(parts)}], effort="low",
+                           timeout=30.0 + (len(request) + len(selection)) / 200)
         if result is not None and selection:
-            # Claude's text is stripped; keep the selection's surrounding whitespace (a selected
+            result = _unwrap(result, "selection")
+            # The reply is stripped; keep the selection's surrounding whitespace (a selected
             # line usually ends with its line break).
             stripped = selection.strip()
             if stripped:
@@ -269,19 +254,32 @@ class Brain:
                 result = selection[:start] + result + selection[start + len(stripped):]
         return result
 
+    # --- meetings ---
+
     def meeting_notes(self, transcript: str, in_progress: bool = False) -> str | None:
-        user = f"<transcript>\n{transcript}\n</transcript>"
+        """Notes for a transcript. One too long for the model is noted in parts, which are then merged."""
+        chunks = _chunks(transcript, NOTES_CHUNK)
+        if len(chunks) > 1:
+            parts = []
+            for i, chunk in enumerate(chunks, 1):
+                notes = self._notes(f"<transcript>\n{chunk}\n</transcript>\n\nThis is part {i} of {len(chunks)} "
+                                    "of one meeting. Write the notes for this part, keeping every decision, name, "
+                                    "number and action item.")
+                if notes is None:
+                    return None
+                parts.append(f"<part number=\"{i}\">\n{notes}\n</part>")
+            user = ("<transcript>\n" + "\n".join(parts) + "\n</transcript>\n\nThese are notes on consecutive parts of "
+                    "one meeting instead of its transcript. Merge them into one set of notes for the whole meeting; "
+                    "a later part overrides an earlier one.")
+        else:
+            user = f"<transcript>\n{transcript}\n</transcript>"
         if in_progress:
             user += ("\n\nThe meeting is still going on and this is the transcript so far. "
                      "Write the notes as they stand now; they will be rewritten as the meeting continues.")
-        return self._call(NOTES_SYSTEM, user, effort="medium", timeout=300.0)
+        return self._notes(user)
 
-    # --- questions about meetings ---
-
-    def _converse(self, system: str, messages: list[dict], effort: str = "medium",
-                  timeout: float = 300.0) -> str | None:
-        """Like _call, but for a whole conversation."""
-        return self._run(system, messages, effort=effort, timeout=timeout, field="", stream=True)
+    def _notes(self, user: str) -> str | None:
+        return self._run(NOTES_SYSTEM, [{"role": "user", "content": user}], effort="medium", timeout=300.0, stream=True)
 
     def ask_meeting(self, meeting: str, question: str, thread: list[tuple[str, str]] = ()) -> str | None:
         """Answer a question about one meeting; thread holds earlier (question, answer) pairs."""
@@ -294,57 +292,47 @@ class Brain:
             messages.append({"role": "user", "content": content})
             if answered:
                 messages.append({"role": "assistant", "content": answered})
-        return self._converse(MEETING_QA_SYSTEM, messages)
+        return self._run(MEETING_QA_SYSTEM, messages, effort="medium", timeout=300.0, stream=True)
 
     def ask_meetings(self, meetings: str, question: str, note: str = "") -> str | None:
         """Answer a question across many meetings (already wrapped in <meeting> tags).
         The reply ends with a "SOURCES: ..." line naming the meetings it drew on."""
         user = "\n\n".join(part for part in (meetings, note, f"<question>\n{question}\n</question>") if part)
-        return self._converse(MEETINGS_QA_SYSTEM, [{"role": "user", "content": user}], timeout=600.0)
+        return self._run(MEETINGS_QA_SYSTEM, [{"role": "user", "content": user}], effort="medium", timeout=600.0,
+                         stream=True)
+
+
+def _chunks(text: str, size: int) -> list[str]:
+    """The text in pieces of at most about `size` characters, cut at line ends."""
+    chunks, current, length = [], [], 0
+    for line in text.splitlines():
+        if current and length + len(line) > size:
+            chunks.append("\n".join(current))
+            current, length = [], 0
+        current.append(line)
+        length += len(line) + 1
+    return [*chunks, "\n".join(current)]
+
+
+def _unwrap(text: str, tag: str) -> str:
+    """Small models sometimes copy the tags around the text into the reply."""
+    return re.sub(rf"^\s*<{tag}>\s*|\s*</{tag}>\s*$", "", text)
 
 
 def _api_error(exc: Exception) -> str:
     if isinstance(exc, anthropic.AuthenticationError):
-        return "Claude rejected the API key"
+        return "Claude didn't accept the key"
     if isinstance(exc, anthropic.RateLimitError):
-        return "Claude rate limit reached"
+        return "Claude is busy"
     if isinstance(exc, anthropic.APIStatusError):
-        return f"Claude API error {exc.status_code}: {exc.message}"
+        log.warning("Claude API error %s: %s", exc.status_code, exc.message)
+        return "Claude had a problem"
     if isinstance(exc, anthropic.APIConnectionError):
-        return "Could not reach the Claude API"
+        return "No connection to Claude"
     if isinstance(exc, (anthropic.AnthropicError, TypeError)):  # TypeError: no credentials
         return NO_KEY
     log.exception("Unexpected error from Claude")
-    return f"Claude call failed: {exc}"
-
-
-def _schema(field: str) -> dict:
-    return {"type": "object", "properties": {field: {"type": "string"}},
-            "required": [field], "additionalProperties": False}
-
-
-def _json_instruction(field: str) -> str:
-    if not field:
-        return ""
-    return (f'\n\nReply with a JSON object of the form {{"{field}": "..."}} and nothing else: '
-            "no code fences, no text before or after it.")
-
-
-def _strip_thinking(text: str) -> str:
-    """Some NVIDIA-hosted models put their reasoning in <think> tags before the answer."""
-    return re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.S).strip()
-
-
-def _json_field(text: str, field: str) -> str:
-    """The value of `field` from a JSON reply, tolerating code fences around it; "" if absent."""
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
-        return ""
-    try:
-        return str(json.loads(text[start:end + 1])[field]).strip()
-    except (ValueError, KeyError, TypeError):
-        return ""
+    return "Claude had a problem"
 
 
 _QA_COMMON = """\

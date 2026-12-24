@@ -1,0 +1,147 @@
+import json
+import time
+
+import httpx
+import pytest
+
+from local_wisper import brain as brain_module
+from local_wisper import lmstudio
+from local_wisper.brain import Brain, _chunks
+from local_wisper.config import Config
+from local_wisper.lmstudio import LmStudio
+
+
+def reply(text, finish="stop", status=200):
+    return httpx.Response(status, json={"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """A Brain whose Mac answers through `mac.answer(request)`; `mac.requests` holds what was sent."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(lmstudio.KEY_VAR, raising=False)
+
+    class Mac:
+        requests: list[dict] = []
+        headers: list = []
+
+        def __init__(self):
+            self.requests, self.headers = [], []
+            self.answer = lambda body: reply("ok")
+            self.client = LmStudio("https://mac.test/v1", "small", httpx.MockTransport(self._handle))
+            monkeypatch.setattr(brain_module.lmstudio, "shared", lambda server, model: self.client)
+            self.brain = Brain(Config(mac_server="https://mac.test"))
+
+        def _handle(self, request):
+            assert request.url == "https://mac.test/v1/chat/completions"
+            body = json.loads(request.content)
+            self.requests.append(body)
+            self.headers.append(request.headers)
+            return self.answer(body)
+
+    return Mac()
+
+
+def fail(_body):
+    raise httpx.ConnectError("refused")
+
+
+def test_clean_uses_the_mac_without_thinking(mac):
+    mac.answer = lambda body: reply("<transcript>\nSend it to Sarah.\n</transcript>")
+    assert mac.brain.clean("um send it to to Sarah", "Slack", ["Sarah"]) == "Send it to Sarah."
+    assert mac.requests[0]["reasoning_effort"] == "none"
+    assert "<app>Slack</app>" in mac.requests[0]["messages"][1]["content"]
+    assert mac.brain.last_error is None and mac.brain.last_provider.startswith("Mac")
+    assert "authorization" not in mac.headers[0]
+
+
+def test_the_key_is_sent_when_there_is_one(mac, monkeypatch):
+    monkeypatch.setenv(lmstudio.KEY_VAR, "secret")
+    mac.brain.clean("hello")
+    assert mac.headers[0]["authorization"] == "Bearer secret"
+
+
+def test_mac_down_pastes_tidied_text_and_does_not_ask_again(mac):
+    mac.answer = fail
+    assert mac.brain.clean("um hello the the world") == "Hello the world"
+    assert mac.brain.last_error == lmstudio.NO_ANSWER
+    mac.brain.clean("again")
+    assert len(mac.requests) == 1
+
+
+def test_warm_notices_the_mac_is_back(mac):
+    mac.answer = fail
+    mac.brain.clean("hello")
+    mac.answer = lambda body: reply("Hello.")
+    mac.brain.warm()
+    deadline = time.monotonic() + 2
+    while mac.client.down and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert mac.brain.clean("hello") == "Hello."
+
+
+def test_a_hanging_mac_is_given_up_on_in_time(mac, monkeypatch):
+    monkeypatch.setattr(brain_module, "DEADLINE", 0.2)
+    mac.answer = lambda body: time.sleep(1.5) or reply("late")
+    started = time.monotonic()
+    assert mac.brain.clean("um hello") == "Hello"
+    assert time.monotonic() - started < 1.0
+    assert mac.client.down
+
+
+def test_an_answer_instead_of_a_clean_up_is_not_pasted(mac):
+    mac.answer = lambda body: reply("The capital of France is Paris, a lovely city on the river Seine.")
+    assert mac.brain.clean("uh what's the capital of France") == "What's the capital of France"
+    assert not mac.client.down  # the Mac works; only this reply was unusable
+
+
+@pytest.mark.parametrize("response, words", [
+    (httpx.Response(401, json={}), "key"),
+    (httpx.Response(400, text='{"error":"exceeds the available context size"}'), "too long"),
+    (httpx.Response(200, text="<html>"), "problem"),
+    (httpx.Response(200, json={"error": "x"}), "problem"),
+    (reply("half", finish="length"), "stopped early"),
+])
+def test_failures_have_plain_messages(mac, response, words):
+    mac.answer = lambda body: response
+    assert mac.brain.ask("write something") is None
+    assert words in mac.brain.last_error
+    assert "{" not in mac.brain.last_error
+
+
+def test_claude_is_not_called_unless_it_is_switched_on(mac, monkeypatch):
+    calls = []
+    monkeypatch.setattr(Brain, "_claude_call", lambda self, *a, **k: calls.append(1) or ("From Claude", ""))
+    mac.answer = fail
+    assert mac.brain.ask("hi") is None and not calls
+    backup = Brain(Config(mac_server="https://mac.test", claude_backup=True))
+    assert backup.ask("hi") == "From Claude"
+    assert backup.last_provider.startswith("Claude")
+
+
+def test_snippets_are_expanded_with_and_without_the_mac(mac):
+    snippets = [{"trigger": "my signature", "text": "Kind regards,\nIdan"}]
+    mac.answer = lambda body: reply("Thanks. ⟦S1⟧")
+    assert mac.brain.clean("thanks my signature", "", [], snippets) == "Thanks. Kind regards,\nIdan"
+    mac.answer = fail
+    assert mac.brain.clean("thanks my signature", "", [], snippets) == "Thanks Kind regards,\nIdan"
+
+
+def test_edited_selection_keeps_its_surrounding_whitespace(mac):
+    mac.answer = lambda body: reply("Good morning")
+    assert mac.brain.ask("make it formal", selection="  hey\r\n") == "  Good morning\r\n"
+
+
+def test_long_meetings_are_noted_in_parts_and_merged(mac, monkeypatch):
+    monkeypatch.setattr(brain_module, "NOTES_CHUNK", 100)
+    mac.answer = lambda body: reply(f"# Notes {len(mac.requests)}")
+    transcript = "\n".join(f"line {i} " + "x" * 30 for i in range(6))
+    assert mac.brain.meeting_notes(transcript) == "# Notes 4"
+    sent = "".join(r["messages"][1]["content"] for r in mac.requests[:3])
+    assert all(f"line {i} " in sent for i in range(6))
+    assert "# Notes 3" in mac.requests[3]["messages"][1]["content"]
+
+
+def test_chunks_lose_nothing():
+    text = "\n".join("abc" * i for i in range(30))
+    assert "\n".join(_chunks(text, 50)) == text

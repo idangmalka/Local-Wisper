@@ -1,0 +1,109 @@
+"""The language model in LM Studio on the owner's Mac, reached over Tailscale.
+
+LM Studio speaks the OpenAI chat format. Thinking is switched off in every request: it takes seconds
+and tidying needs none. If the Mac does not answer, that is remembered for a short while so the next
+dictation does not wait for it again; a successful check when a recording starts clears it at once.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+KEY_VAR = "LM_STUDIO_API_KEY"  # in .env, if LM Studio asks for one
+NO_ANSWER = "The clean-up computer isn't answering"
+DOWN_SECONDS = 60.0
+_WARM_EVERY = 20.0
+_WARM_TIMEOUT = 30.0  # the first answer after hours of quiet took 10 s
+
+
+class LmStudio:
+    def __init__(self, server: str, model: str, transport: httpx.BaseTransport | None = None) -> None:
+        self._model = model
+        self._http = httpx.Client(
+            base_url=server.rstrip("/").removesuffix("/v1"), transport=transport,
+            timeout=httpx.Timeout(30.0, connect=2.0), limits=httpx.Limits(keepalive_expiry=120.0))
+        self._down_until = 0.0
+        self._warmed_at = float("-inf")
+        self._lock = threading.Lock()
+        self._warming = False
+
+    @property
+    def down(self) -> bool:
+        return time.monotonic() < self._down_until
+
+    def mark_down(self, reason: str) -> None:
+        if not self.down:
+            log.warning("LM Studio: %s; not asking again for %.0f s", reason, DOWN_SECONDS)
+        self._down_until = time.monotonic() + DOWN_SECONDS
+
+    def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
+        """(reply, "") or (None, a plain message)."""
+        if self.down:
+            return None, NO_ANSWER
+        return self._send(system, messages, timeout, max_tokens)
+
+    def _send(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
+        key = os.environ.get(KEY_VAR)
+        body = {"model": self._model, "messages": [{"role": "system", "content": system}, *messages],
+                "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none"}
+        try:
+            response = self._http.post("/v1/chat/completions", json=body,
+                                       headers={"Authorization": f"Bearer {key}"} if key else {},
+                                       timeout=httpx.Timeout(timeout, connect=2.0))
+        except httpx.HTTPError as exc:
+            self.mark_down(repr(exc))
+            return None, NO_ANSWER
+        if response.status_code in (401, 403):
+            log.warning("LM Studio refused the key (%d)", response.status_code)
+            return None, "The clean-up computer didn't accept the key"
+        if response.status_code >= 500:
+            self.mark_down(f"error {response.status_code}")
+            return None, NO_ANSWER
+        try:
+            if response.status_code != 200:
+                log.warning("LM Studio error %d: %s", response.status_code, response.text[:300])
+                too_long = "context" in response.text
+                return None, "That was too long for the clean-up model" if too_long else "The clean-up model had a problem"
+            choice = response.json()["choices"][0]
+            text = (choice["message"].get("content") or "").strip()
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            log.warning("LM Studio sent an unexpected reply: %s", response.text[:200])
+            return None, "The clean-up model had a problem"
+        self._down_until = 0.0
+        if choice.get("finish_reason") == "length":
+            return None, "The clean-up model stopped early"
+        return (text, "") if text else (None, "The clean-up model returned no text")
+
+    def warm(self, system: str) -> None:
+        """In the background, have the model read the system prompt, so it is loaded, connected and
+        prepared when the text comes. Also how a Mac that was down is noticed to be back."""
+        with self._lock:
+            if self._warming or (not self.down and time.monotonic() - self._warmed_at < _WARM_EVERY):
+                return
+            self._warming = True
+
+        def run() -> None:
+            try:
+                self._send(system, [{"role": "user", "content": "<transcript>\nok\n</transcript>"}], _WARM_TIMEOUT, 4)
+                self._warmed_at = time.monotonic()
+            finally:
+                self._warming = False
+
+        threading.Thread(target=run, name="warm", daemon=True).start()
+
+
+_shared: dict[tuple[str, str], LmStudio] = {}
+_shared_lock = threading.Lock()
+
+
+def shared(server: str, model: str) -> LmStudio:
+    """One client per server and model, so dictation, meetings and the window share what is known."""
+    with _shared_lock:
+        return _shared.setdefault((server, model), LmStudio(server, model))
