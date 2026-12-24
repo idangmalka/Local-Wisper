@@ -6,7 +6,13 @@ the stored text is put in here, so long or exact text is never retyped by the mo
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Sequence
+
+from . import faithful
+
+log = logging.getLogger(__name__)
 
 _TOKEN = re.compile(r"⟦\s*S\s*(\d+)\s*⟧", re.IGNORECASE)
 
@@ -29,14 +35,14 @@ def expand_tokens(text: str, snippets: list[dict]) -> str:
     return _TOKEN.sub(replace, text)
 
 
-def replace_triggers(text: str, snippets: list[dict]) -> str:
-    """Without a model: case-insensitive replacement of whole trigger phrases, longest first.
-
-    One pass, so text that was just inserted is never matched again.
-    """
-    if not snippets:
+def replace_triggers(text: str, snippets: Sequence[dict]) -> str:
+    """Without a model: put in the snippets whose trigger was said, by the same rules a model's reply is checked
+    with, so that both always mean the same one. What was only nearly said stays as it is."""
+    try:
+        asked = faithful.asked_snippets(text, [s["trigger"] for s in snippets]) if snippets else []
+    except Exception:  # whatever is wrong here must not cost the user their text
+        log.exception("Could not look for snippets")
         return text
-    ordered = sorted(snippets, key=lambda s: len(s["trigger"]), reverse=True)
-    alternatives = ["(" + r"[\s,]+".join(re.escape(w) for w in s["trigger"].split()) + ")" for s in ordered]
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(alternatives) + r")(?!\w)", re.IGNORECASE)
-    return pattern.sub(lambda m: ordered[m.lastindex - 1]["text"], text)
+    for start, end, number in reversed(asked):
+        text = text[:start] + snippets[number - 1]["text"] + text[end:]
+    return text

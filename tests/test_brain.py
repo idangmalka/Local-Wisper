@@ -192,3 +192,26 @@ def test_the_right_snippet_is_pasted_whatever_the_model_does(mac, answer):
     stored = [{"trigger": "my address", "text": "1 Home Street"}, {"trigger": "my address in London", "text": "2 Work Road"}]
     mac.answer = lambda body: reply(answer)
     assert mac.brain.clean("Send my address in London.", "", [], stored) == "Send 2 Work Road."
+
+
+@pytest.mark.parametrize("answer", ["⟦S2⟧", "⟦S1⟧ 2", "My address 2.", None, "off"])
+@pytest.mark.parametrize("heard, expected", [
+    ("my address 2", "WORK"), ("my address two", "WORK"), ("My address", "HOME"), ("my address, please", "HOME, please"),
+])
+def test_every_way_leads_to_the_same_snippet(mac, answer, heard, expected):
+    stored = [{"trigger": "my address", "text": "HOME"}, {"trigger": "my address two", "text": "WORK"}]
+    mac.answer = fail if answer is None else lambda body: reply(answer)
+    brain = Brain(Config(claude_enabled=False)) if answer == "off" else mac.brain
+    assert brain.clean(heard, "", [], stored) == expected
+
+
+@pytest.mark.parametrize("heard, expected", [
+    ("send my address in Londen now", "Send my address in Londen now"),  # which one is not clear: neither
+    ("send my address. In London we meet", "Send HOME. In London we meet"),
+    ("um (my address), my  address in London! 25 my address", "(HOME), WORK! 25 HOME"),
+    ("send twenty five to my address and nine thirty to my address in London", "Send twenty five to HOME and nine thirty to WORK"),
+])
+def test_snippets_without_a_model(mac, heard, expected):
+    stored = [{"trigger": "my address", "text": "HOME"}, {"trigger": "my address in London", "text": "WORK"}]
+    mac.answer = fail
+    assert mac.brain.clean(heard, "", [], stored) == expected

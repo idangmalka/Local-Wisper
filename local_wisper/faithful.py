@@ -9,6 +9,7 @@ without the model; a wrong pass pastes something the user did not say. So in dou
 
 from __future__ import annotations
 
+import bisect
 import functools
 import logging
 import re
@@ -65,9 +66,9 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     (rf"\b({_NUMBER_WORD}) and (?:a|one) quarter\b", r"\1 point two five"),
     (rf"\b({_NUMBER_WORD}) and three quarters\b", r"\1 point seven five"),
     (r"\b(first|second|third|fourth) quarter\b", r"q \1"),
-    (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^", " to the power of "),
+    (r"\b24/7\b", "24 | 7"), (r"(?<=\d)['\u2032](?=\d)", " | "), (r"\^|(?<=[\w)]) *\*\* *(?=[\w(])", " to the power of "),
     (r"(?<=\d)e-(?=\d)", " e minus "), (rf"(?:(?<=\d)|\b({_NUMBER_WORD}) )\s*([ap])\.? ?m\b", r"\1 \2m-time"),
-    ("/", " slash "), (r"\+", " plus "), (r"(?<=[\w)]) *(?:\*+|\u00d7) *(?=[\w(])", " times "),
+    ("/", " slash "), (r"\+", " plus "), (r"(?<=[\w)]) *(?:\*|\u00d7) *(?=[\w(])", " times "),
     ("<=|\u2264", " less than or equal to "), (">=|\u2265", " greater than or equal to "), ("!=|\u2260", " does not equal "),
     ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
@@ -92,6 +93,7 @@ class _Token(NamedTuple):
     text: str
     run: int = -1  # numbers said or written without a word between them share this
     pause: bool = False  # punctuation follows
+    stop: bool = False  # ...that ends a sentence or a line
 
 
 # --- reading a text -----------------------------------------------------------------
@@ -107,16 +109,16 @@ def _tokens(text: str, written: bool = False) -> list[_Token]:
     text = re.sub(r"(?<=\d):(?=\d)", " | ", text)
     for pattern, new in _REWRITES:
         text = pattern.sub(new, text)
-    raw = re.findall(r"\u27e6\s*s\s*\d+\s*\u27e7|\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014]+", text)
+    raw = re.findall(r"\u27e6\s*s\s*\d+\s*\u27e7|\d+(?:\.\d+)*|[^\W\d_]+|[$\u20ac\u00a3\u00a2%|]|[,.;:!?\u2026\u2014\n]+", text)
     found: list[_Token] = []
     sign = symbol = ""
     i = 0
     while i < len(raw):
         word = raw[i]
         following = raw[i + 1] if i + 1 < len(raw) else ""
-        if word[0] in ",.;:!?\u2026\u2014":
+        if word[0] in ",.;:!?\u2026\u2014\n":
             if found:
-                found[-1] = found[-1]._replace(pause=True)
+                found[-1] = found[-1]._replace(pause=True, stop=word.strip(",\u2014") != "")
         elif word == "|":
             pass
         elif word[0] == "\u27e6":
@@ -291,6 +293,97 @@ def _best_match(tokens: list[_Token], start: int, target: str) -> int:
     return length
 
 
+# --- snippets
+
+
+def _find_triggers(row: list[_Token], triggers: Sequence[list[_Token]]) -> dict[int, tuple[int, int, bool]]:
+    """Where a snippet was asked for: start -> (end, its number, whether it was said to the letter). As without
+    a model, the first and longest counts: "my address in London" is not "my address". One that was only nearly
+    said gives way, unless it is longer; if two were equally nearly said, neither may be used (number 0)."""
+    spans: dict[int, tuple[int, int, bool]] = {}
+    sizes = {(i, number): _said_at(row, i, trigger) for i in range(len(row))
+             for number, trigger in enumerate(triggers, 1)}
+    taken = 0
+    for i in range(len(row)):
+        exact = [(size, -number) for number in range(1, len(triggers) + 1)
+                 for size, to_the_letter in [sizes[i, number]] if to_the_letter]
+        if exact and i >= taken:
+            size, number = max(exact)
+            taken = i + size
+            spans[i] = taken, -number, True
+    taken = 0
+    for i in range(len(row)):
+        nearly = [(size, number) for number in range(1, len(triggers) + 1)
+                  for size, to_the_letter in [sizes[i, number]] if size and not to_the_letter]
+        if not nearly or i < taken:
+            continue
+        size = max(nearly)[0]
+        crossed = [start for start, (end, *_) in spans.items() if start < i + size and i < end]
+        if any(spans[start][0] - start >= size for start in crossed):
+            continue
+        for start in crossed:
+            del spans[start]
+        numbers = [number for n, number in nearly if n == size]
+        taken = i + size
+        spans[i] = taken, numbers[0] if len(numbers) == 1 else 0, False
+    return spans
+
+
+def _said_at(before: list[_Token], i: int, trigger: list[_Token]) -> tuple[int, bool]:
+    """How many tokens from `i` are this trigger, 0 if it was not said here, and whether to the letter. Strict,
+    because the wrong one puts in something else entirely ("my home address", "my work address")."""
+    row = before[i:i + len(trigger)]
+    if not trigger or before[i].text[0] != trigger[0].text[0]:
+        return 0, False
+    if any(a.stop and not b.stop for a, b in zip(row[:-1], trigger)):
+        return 0, False  # "Send my address. In London we ..."
+    if [t[:2] for t in row] == [t[:2] for t in trigger]:
+        return len(trigger), True
+    joined = "".join(t.text for t in trigger)
+    for n in range(1, len(trigger) + 4):
+        if "".join(t.text for t in before[i:i + n]) == joined:  # "sign off", "signoff"
+            return n, False
+    close = len(row) == len(trigger) and all(
+        a.kind == b.kind and (a.text == b.text or a.kind == "word" and _same_word(a.text, b.text))
+        for a, b in zip(row, trigger))
+    return (len(trigger) if close else 0), False
+
+
+def asked_snippets(text: str, triggers: Sequence[str]) -> list[tuple[int, int, int]]:
+    """Which snippets the text asks for to the letter: (start, end, number of the trigger from 1), in order."""
+    row = _tokens(text)
+    words = list(re.finditer(r"\S+", text))
+    found = []
+    word = done = 0  # everything before this word and this token is dealt with
+    for start, (end, number, to_the_letter) in sorted(_find_triggers(row, [_tokens(t) for t in triggers]).items()):
+        if not to_the_letter or word == len(words):
+            continue
+
+        def count(until: int) -> int:
+            """The tokens between the last snippet and the end of this word."""
+            return len(_tokens(text[words[word].start():words[until].end()]))
+
+        said = [t[:2] for t in row[start:end]]
+        reach = min(len(words) - 1, word + 2 * (start - done) + 8)
+        while reach < len(words) - 1 and count(reach) <= start - done:
+            reach = min(len(words) - 1, 2 * reach)
+        near = bisect.bisect_right(range(len(words)), start - done, word, reach + 1, key=count)
+        for first in range(min(len(words) - 1, near + 2), max(word, near - 2) - 1, -1):  # the last one: without an "um"
+            last = next((n for n in range(first, min(len(words), first + end - start + 4))
+                         if [t[:2] for t in _tokens(text[words[first].start():words[n].end()])] == said), None)
+            if last is not None and (count(first - 1) if first > word else 0) == start - done:
+                a, b = words[first].start(), words[last].end()
+                a += len(re.match(r"[^\w$\u20ac\u00a3@#/+-]*", text[a:b])[0])
+                b -= len(re.search(r"[^\w%+]*$", text[a:b])[0])
+                found.append((a, b, number))
+                word, done = last + 1, end
+                break
+    return found
+
+
+# --- lining up
+
+
 class _Comparison:
     def __init__(self, before: list[_Token], after: list[_Token], cleaned: str,
                  spellings: Sequence[list[_Token]], triggers: Sequence[list[_Token]], effort: int = 0) -> None:
@@ -300,7 +393,7 @@ class _Comparison:
         self.content = [i for i, t in enumerate(before) if not self._free(t)]
         self._places = {i: n for n, i in enumerate(self.content)}
         self._cues = self._find_cues()
-        self._asked = self._find_triggers()
+        self._asked = _find_triggers(before, triggers)
         # What was said to the letter must become its snippet, as a whole.
         self._due = {start for start, (_, _, to_the_letter) in self._asked.items() if to_the_letter}
         self._within = {k for start in self._due for k in range(start + 1, self._asked[start][0])}
@@ -367,55 +460,6 @@ class _Comparison:
             texts = {t.text for t in spelling}
             if n and not self._due.intersection(range(i, i + n)) and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
                 yield i + n, j + len(spelling)
-
-    def _find_triggers(self) -> dict[int, tuple[int, int, bool]]:
-        """Where a snippet was asked for: start -> (end, its number, whether it was said to the letter). As without
-        a model, the first and longest counts: "my address in London" is not "my address". One that was only nearly
-        said gives way, unless it is longer; if two were equally nearly said, neither may be used (number 0)."""
-        spans: dict[int, tuple[int, int, bool]] = {}
-        sizes = {(i, number): self._said_at(i, trigger) for i in range(len(self.before))
-                 for number, trigger in enumerate(self.triggers, 1)}
-        taken = 0
-        for i in range(len(self.before)):
-            exact = [(size, -number) for number in range(1, len(self.triggers) + 1)
-                     for size, to_the_letter in [sizes[i, number]] if to_the_letter]
-            if exact and i >= taken:
-                size, number = max(exact)
-                taken = i + size
-                spans[i] = taken, -number, True
-        taken = 0
-        for i in range(len(self.before)):
-            nearly = [(size, number) for number in range(1, len(self.triggers) + 1)
-                      for size, to_the_letter in [sizes[i, number]] if size and not to_the_letter]
-            if not nearly or i < taken:
-                continue
-            size = max(nearly)[0]
-            crossed = [start for start, (end, *_) in spans.items() if start < i + size and i < end]
-            if any(spans[start][0] - start >= size for start in crossed):
-                continue
-            for start in crossed:
-                del spans[start]
-            numbers = [number for n, number in nearly if n == size]
-            taken = i + size
-            spans[i] = taken, numbers[0] if len(numbers) == 1 else 0, False
-        return spans
-
-    def _said_at(self, i: int, trigger: list[_Token]) -> tuple[int, bool]:
-        """How many tokens from `i` are this trigger, 0 if it was not said here, and whether to the letter. Strict,
-        because the wrong one puts in something else entirely ("my home address", "my work address")."""
-        row = self.before[i:i + len(trigger)]
-        if not trigger or self.before[i].text[0] != trigger[0].text[0]:
-            return 0, False
-        if [t[:2] for t in row] == [t[:2] for t in trigger]:
-            return len(trigger), True
-        joined = "".join(t.text for t in trigger)
-        for n in range(1, len(trigger) + 4):
-            if "".join(t.text for t in self.before[i:i + n]) == joined:  # "sign off", "signoff"
-                return n, False
-        close = len(row) == len(trigger) and all(
-            a.kind == b.kind and (a.text == b.text or a.kind == "word" and _same_word(a.text, b.text))
-            for a, b in zip(row, trigger))
-        return (len(trigger) if close else 0), False
 
     @staticmethod
     def _joined(parts: list[_Token], whole: _Token, n: int) -> bool:
