@@ -75,7 +75,8 @@ _REWRITES = [(re.compile(pattern), new) for pattern, new in (
     ("==?", " equals "), ("<", " less than "), (">", " greater than "),
     # A minus sign, not the dash of a range (5-6), a word (level-5) or a list.
     (r"(?<![\w-])-(?=[$\u20ac\u00a3]?\d)|(?<=\d )- (?=\d)", " minus "),
-    (r"(?<![\w'])([b-hj-z]) [-\u2013] (?=[b-hj-z](?![\w']))", r"\1 minus "),  # x - y
+    # x - y, x - 5 and 5 - x, but not "plan b - i think" or "step 5 - a new one".
+    (r"(?<![\w'])([a-z]|\d+) [-\u2013] (?=(?:[b-hj-z]|\d+)(?![\w'])|[ai](?:$|[^\w' ]| [^a-z]))", r"\1 minus "),
     # 5-10 are two numbers (555-1234 was handled before).
     (r"(?<=\d)[-\u2013](?=[$\u20ac\u00a3]?\d)", " | "),
     (r"\bper cent\b", "percent"),

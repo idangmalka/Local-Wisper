@@ -469,3 +469,21 @@ def test_a_number_that_reading_the_clipboard_raised_is_not_a_new_copy(desktop, m
     monkeypatch.setattr(clipboard, "save", save)
     monkeypatch.setattr(keys, "send_copy", lambda: desktop.copy("the selection"))
     assert context.copy_selection(EDITOR) == "the selection"
+
+
+def test_a_copy_right_after_ours_is_not_taken_for_ours(desktop, monkeypatch):
+    write = desktop.write_text
+
+    def raced(text, private=True):  # the first time, another program writes before we know our number
+        write(text, private)
+        if desktop.clip == "dictated" and not raced.done:
+            raced.done = True
+            desktop.copy("someone else's")
+            desktop.front = OTHER.hwnd
+            return 0
+        return desktop.sequence
+
+    raced.done = False
+    monkeypatch.setattr(clipboard, "write_text", raced)
+    assert Deliverer(restore=True).deliver("dictated", EDITOR).how == "copied"
+    assert desktop.clip == "dictated"

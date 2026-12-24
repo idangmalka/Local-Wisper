@@ -193,7 +193,7 @@ class Deliverer:
         with self._lock:
             try:
                 # Without reading it: whoever copied last may be slow to supply it.
-                if clipboard.sequence_number() != self._ours or self._our_text != text:
+                if not self._ours or clipboard.sequence_number() != self._ours or self._our_text != text:
                     clipboard.write_text(text, private=not context.is_remote(app))
                 self._cancel_timer()
                 self._original = None

@@ -152,3 +152,21 @@ c._read = lambda fmt: time.sleep(30)
 started = time.monotonic()
 assert raises(c.read_text) and time.monotonic() - started < 3
 """)
+
+
+def test_a_write_knows_its_own_number_and_nobody_elses():
+    private("""
+assert c.write_text("mine") == c.sequence_number() != 0
+close = c.user32.CloseClipboard
+class User32:
+    raced = False
+    def __getattr__(self, name): return getattr(real, name)
+    def CloseClipboard(self):
+        real.CloseClipboard()
+        if not User32.raced:  # another program is quicker than our look at the number
+            User32.raced = True
+            c.user32 = real; c._replace([(13, "other\\0".encode("utf-16-le"))]); c.user32 = self
+real = c.user32
+c.user32 = User32()
+assert c.write_text("mine") == 0 and c.read_text() == "other"
+""")

@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Iterator
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ user32.SetClipboardData.restype = wintypes.HANDLE
 user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
 user32.RegisterClipboardFormatW.restype = wintypes.UINT
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetClipboardOwner.restype = wintypes.HWND
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
@@ -70,8 +72,10 @@ class Snapshot:
 
 
 @contextmanager
-def _opened() -> Iterator[None]:
-    """The clipboard, opened by this thread. It needs a window of our own: without one, writing can fail."""
+def _opened() -> Iterator[SimpleNamespace]:
+    """The clipboard, opened by this thread. It needs a window of our own: without one, writing can fail.
+    Afterwards `written` is the clipboard's number if what is on it is ours, else 0."""
+    opened = SimpleNamespace(written=0)
     hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)  # -3: message-only
     if not hwnd:
         raise ClipboardError(f"no window for the clipboard (error {ctypes.get_last_error()})")
@@ -82,9 +86,12 @@ def _opened() -> Iterator[None]:
                 raise ClipboardError("another program is using the clipboard")
             time.sleep(0.005)
         try:
-            yield
+            yield opened
         finally:
             user32.CloseClipboard()
+            number = sequence_number()
+            if user32.GetClipboardOwner() == hwnd:  # so nobody had written by the time the number was read
+                opened.written = number
     finally:
         user32.DestroyWindow(hwnd)
 
@@ -114,19 +121,21 @@ def _allocate(data: bytes) -> int:
     return handle
 
 
-def _replace(formats: list[tuple[int, bytes]]) -> None:
+def _replace(formats: list[tuple[int, bytes]]) -> int:
+    """Returns the new sequence number, or 0 if another program has written since."""
     blocks: list[tuple[int, int]] = []
     try:
         # Allocate before emptying, so that running out of memory leaves the clipboard as it was.
         for fmt, data in formats:
             blocks.append((fmt, _allocate(data)))
-        with _opened():
+        with _opened() as opened:
             if not user32.EmptyClipboard():
                 raise ClipboardError(f"could not empty the clipboard (error {ctypes.get_last_error()})")
             while blocks:
                 if not user32.SetClipboardData(*blocks[0]):
                     raise ClipboardError(f"could not write the clipboard (error {ctypes.get_last_error()})")
                 blocks.pop(0)  # Windows owns this block now
+        return opened.written
     finally:
         for _, handle in blocks:
             kernel32.GlobalFree(handle)
@@ -211,13 +220,13 @@ def read_text() -> str:
 
 
 def write_text(text: str, private: bool = True) -> int:
-    """Replace the clipboard with `text`; returns the new sequence number. Private text stays out of
+    """Replace the clipboard with `text`; returns the new sequence number, or 0 if
+    something else was copied right after it. Private text stays out of
     the clipboard history, the cloud clipboard and clipboard managers."""
     formats = [(CF_UNICODETEXT, (text + "\0").encode("utf-16-le", errors="replace"))]
     if private:
         formats += [(_NO_MONITORS, _NO), (_NO_HISTORY, _NO), (_NO_CLOUD, _NO)]
-    _replace(formats)
-    return sequence_number()
+    return _replace(formats)
 
 
 def sequence_number() -> int:
