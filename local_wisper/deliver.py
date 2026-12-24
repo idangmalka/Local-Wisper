@@ -25,7 +25,6 @@ REMOTE_KEY_SECONDS = 0.004  # remote desktop: pause after each character, so the
 REMOTE_SYNC_SECONDS = 1.5  # remote desktop paste: time for the clipboard to reach the other computer
 REMOTE_RESTORE_SECONDS = 4.0  # ...and for the remote app to read it, before the old clipboard returns
 LOCAL_TYPE_MAX_CHARS = 500  # typing instead of pasting when the clipboard is unavailable
-CHECK_EVERY = 10  # characters typed between checks that the same window is still in front
 
 _KEYBOARD_CHARS = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
@@ -39,7 +38,8 @@ _KEYBOARD_CHARS = str.maketrans({
 class Outcome:
     how: str          # "pasted", "typed" or "copied" (left for the user to paste)
     reason: str = ""  # for "copied": "window" (another window is in front now), "admin" (the window runs
-                      # as administrator), "keys" (modifier keys stayed held), "failed" (nothing worked, and
+                      # as administrator), "partial" (typing stopped half-way: the rest is on the clipboard),
+                      # "keys" (modifier keys stayed held), "failed" (nothing worked, and
                       # the text may not be on the clipboard either)
 
 
@@ -74,17 +74,17 @@ def _obstacle(app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> str
 
 
 def _type(send: Callable, characters: Sequence, app: ForegroundApp | None, hotkey_held: Callable[[], bool],
-          pause: float = 0.0) -> str:
-    """Send one character at a time. Returns the obstacle that stopped it, "" if everything was typed."""
+          pause: float = 0.0) -> tuple[str, int]:
+    """Send one character at a time. Returns the obstacle that stopped it ("" if none) and how many were sent."""
     for i, character in enumerate(characters):
         # Typing can take seconds: the user may switch windows or start the next recording meanwhile.
-        if i % CHECK_EVERY == 0 or hotkey_held() or keys.modifiers_down():
+        if i == 0 or hotkey_held() or keys.modifiers_down() or not context.in_front(app):
             if reason := _obstacle(app, hotkey_held):
-                return reason
+                return reason, i
         if not send(character):
-            return "window"  # the lock screen or an administrator prompt has the keyboard
+            return "window", i  # the lock screen or an administrator prompt has the keyboard
         time.sleep(pause)
-    return ""
+    return "", len(characters)
 
 
 class Deliverer:
@@ -96,19 +96,17 @@ class Deliverer:
         self._original: clipboard.Snapshot | None = None  # the user's clipboard, while ours is on it
         self._ours = 0  # clipboard sequence number of our last write
         self._timer: threading.Timer | None = None
-        self._pasted_at = float("-inf")  # monotonic time of the last Ctrl+V
+        self._read_by = float("-inf")  # monotonic: by then the app has read what the last Ctrl+V pasted
 
     def deliver(self, text: str, target: ForegroundApp | None,
                 hotkey_held: Callable[[], bool] = lambda: False) -> Outcome:
-        """Put `text` into `target`, or into whatever is in front if that is None."""
+        """Put `text` into `target`. If that is unknown (None) it goes to the clipboard: whatever is in front
+        by now may not be where the user was typing."""
         self._let_app_read()
-        app = target
-        if app is None:
-            if not _wait_for_keys(hotkey_held):
-                return self._leave(text, "keys", None)
-            app = context.foreground_app()
-        outcome = self._type_remote(text, app, hotkey_held) if context.is_remote(app) else None
-        return outcome or self._paste(text, app, hotkey_held)
+        if target is None:
+            return self._leave(text, "window", None)
+        outcome = self._type_remote(text, target, hotkey_held) if context.is_remote(target) else None
+        return outcome or self._paste(text, target, hotkey_held)
 
     def flush(self) -> None:
         """Bring the user's clipboard back now if that is still pending: on quit, and before anything
@@ -129,8 +127,16 @@ class Deliverer:
         if groups is None:
             log.info("Text has characters not on the keyboard layout; pasting into the remote desktop instead")
             return None
-        reason = _type(lambda group: keys.send_keys(*group), groups, app, hotkey_held, REMOTE_KEY_SECONDS)
-        return self._leave(text, reason, app) if reason else Outcome("typed")
+        reason, sent = _type(lambda group: keys.send_keys(*group), groups, app, hotkey_held, REMOTE_KEY_SECONDS)
+        return self._after_typing(text, typeable.replace("\r\n", "\n"), reason, sent, app)
+
+    def _after_typing(self, text: str, typed: str, reason: str, sent: int, app: ForegroundApp) -> Outcome:
+        """What was typed stays; only the rest goes to the clipboard, so pasting it completes the text."""
+        if not reason:
+            return Outcome("typed")
+        if sent == 0:
+            return self._leave(text, reason, app)
+        return self._leave(typed[sent:], "partial", app)
 
     def _paste(self, text: str, app: ForegroundApp | None, hotkey_held: Callable[[], bool]) -> Outcome:
         """Paste via the clipboard. Remote-desktop windows (Jump Desktop, RDP, AnyDesk...) sync the
@@ -145,7 +151,7 @@ class Deliverer:
             if written and self._holds(text):
                 if not keys.send_paste(remote=remote):
                     return self._leave(text, "window", app)
-                self._pasted_at = time.monotonic()
+                self._read_by = time.monotonic() + (REMOTE_RESTORE_SECONDS if remote else READ_SECONDS)
                 self._put_back_later(REMOTE_RESTORE_SECONDS if remote else RESTORE_SECONDS)
                 return Outcome("pasted")
             try:
@@ -163,8 +169,8 @@ class Deliverer:
         without a scan code, nor for text with line breaks or tabs, which could send a message or move on."""
         if context.is_remote(app) or len(text) > LOCAL_TYPE_MAX_CHARS or re.search(r"[\r\n\t]", text):
             return self._leave(text, "failed", app)
-        reason = _type(keys.send_character, text, app, hotkey_held)
-        return self._leave(text, reason, app) if reason else Outcome("typed")
+        reason, sent = _type(keys.send_character, text, app, hotkey_held)
+        return self._after_typing(text, text, reason, sent, app)
 
     def _leave(self, text: str, reason: str, app: ForegroundApp | None) -> Outcome:
         """Keep the text on the clipboard for the user to paste; their old clipboard does not come back."""
@@ -185,7 +191,7 @@ class Deliverer:
 
     def _let_app_read(self) -> None:
         """Ctrl+V only asks the app to paste: changing the clipboard at once would paste the wrong thing."""
-        time.sleep(max(0.0, self._pasted_at + READ_SECONDS - time.monotonic()))
+        time.sleep(max(0.0, self._read_by - time.monotonic()))
 
     def _holds(self, text: str) -> bool:
         try:

@@ -154,6 +154,9 @@ class Brain:
              stream: bool = False) -> str | None:
         """Ask the Mac, then Claude if it is allowed as back-up. The text, or None with last_error set."""
         self.last_error, self.last_provider = None, ""
+        if not self._cfg.claude_enabled:
+            self.last_error = "The language model is turned off"
+            return None
         error = "The clean-up computer isn't set up"
         if self._mac is not None:
             text, error = _within(timeout, lambda: self._mac.chat(system, messages, timeout, MAX_REPLY))
@@ -218,8 +221,7 @@ class Brain:
                            timeout=DEADLINE + len(transcript) / 250)
         if result is not None:
             result = _unwrap(result, "transcript")
-            allowed = " ".join([*words, *(s["trigger"] for s in snippet_list)])
-            if problem := tidy.changed_too_much(transcript, result, allowed):
+            if problem := _unfaithful(transcript, result, words, snippet_list):
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
                 self.last_provider = ""
                 result = None
@@ -259,7 +261,7 @@ class Brain:
 
     def room(self) -> int:
         """Characters of meeting text that fit in one request, leaving space for instructions and answer."""
-        if self._mac is None:
+        if self._mac is None or not self._cfg.claude_enabled:
             return MOST_TEXT
         context = self._mac.context()
         return min(MOST_TEXT, CHARS_PER_TOKEN * (context - min(context // 2, 6000)))
@@ -320,6 +322,17 @@ def _chunks(text: str, size: int) -> list[str]:
         current.append(line)
         length += len(line) + 1
     return [*chunks, "\n".join(current)]
+
+
+def _unfaithful(heard: str, cleaned: str, words: Sequence[str], snippet_list: Sequence[dict]) -> str:
+    """Why the model's reply must not be pasted, "" if it is a fair clean-up."""
+    used = snippets.used_tokens(cleaned)
+    if any(not 1 <= n <= len(snippet_list) for n in used):
+        return "an unknown snippet"
+    triggers = [snippet_list[n - 1]["trigger"] for n in used]
+    if len(set(used)) < len(used) or not all(tidy.heard_phrase(t, heard) for t in triggers):
+        return "a snippet nobody asked for"
+    return tidy.changed_too_much(heard, snippets.without_tokens(cleaned), words, triggers)
 
 
 def _unwrap(text: str, tag: str) -> str:

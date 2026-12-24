@@ -79,6 +79,27 @@ def test_words_after_the_last_preview_are_transcribed():
     assert fake.finals == 1
 
 
+def test_a_quiet_word_after_loud_ones_is_not_lost():
+    recording = [np.concatenate([tone(2, level=20000), quiet(0.4)])]
+    fake = FakeStt()
+    lt = LiveTranscript(fake, lambda: recording[0])
+    lt.start()
+    run_until(lambda: fake.calls)
+    final = np.concatenate([recording[0], tone(0.3, level=650)])
+    assert lt.finish(final) == f"<{final.size}>"
+
+
+@pytest.mark.parametrize("seconds", [2, 24])
+def test_an_empty_live_result_is_not_final(seconds):
+    samples = np.concatenate([tone(seconds - 2), quiet(0.6), tone(1), quiet(0.4)])
+    fake = FakeStt()
+    fake.transcribe = lambda part: fake.calls.append(part) or ""
+    lt = LiveTranscript(fake, lambda: samples)
+    lt.start()
+    run_until(lambda: fake.calls)
+    assert lt.finish(samples) == f"<{samples.size}>" and fake.finals == 1
+
+
 def test_a_long_recording_is_split_without_losing_or_repeating_audio():
     full = np.concatenate([tone(17), quiet(0.6), tone(6), quiet(0.6), tone(14), quiet(0.6), tone(4), quiet(0.2)])
     position = [21 * SAMPLE_RATE]
@@ -124,6 +145,10 @@ def test_thank_you_is_dropped_only_without_speech():
     assert drop_phantom("Thank you.", clicks) == ""
     assert drop_phantom("Thank you.", np.concatenate([quiet(0.3), tone(0.5), quiet(0.3)])) == "Thank you."
     assert drop_phantom("Call Dana.", clicks) == "Call Dana."
+    short_word = np.concatenate([quiet(0.2), tone(0.24), quiet(0.2)])
+    assert drop_phantom("Thanks.", short_word) == "Thanks."
+    after_a_bang = np.concatenate([tone(0.02, level=32000), quiet(0.3), tone(0.24, level=3000), quiet(0.2)])
+    assert drop_phantom("OK", after_a_bang) == "OK"
 
 
 class FakeHttp:

@@ -37,7 +37,6 @@ NOT_ANSWERING = "Speech engine isn't answering"
 # What Whisper writes for a cough, a click or an empty room. Dropped only when hardly any sound was
 # heard, because people do dictate "thank you".
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "you", "bye", "okay", "ok"}
-_PHANTOM_VOICE = int(0.3 * SAMPLE_RATE)
 
 
 def drop_phantom(text: str, samples: np.ndarray) -> str:
@@ -46,8 +45,12 @@ def drop_phantom(text: str, samples: np.ndarray) -> str:
     if not words:
         return ""
     if words in _PHANTOMS:
+        # A spoken word, however short, fills most of a quarter of a second. Clicks and knocks do not.
         blocks = np.abs(samples[: samples.size // 320 * 320].reshape(-1, 320).astype(np.int32)).max(axis=1)
-        if np.count_nonzero(blocks > max(600, 0.25 * blocks.max(initial=0))) * 320 < _PHANTOM_VOICE:
+        if not blocks.size:
+            return ""
+        loud = blocks > max(600.0, 3.0 * float(np.percentile(blocks, 10)) if blocks.size > 50 else 600.0)
+        if np.convolve(loud, np.ones(12, dtype=int)).max() < 7:  # of 12 blocks of 20 ms
             return ""
     return text
 

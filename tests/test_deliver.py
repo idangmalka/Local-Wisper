@@ -91,7 +91,7 @@ def desktop(monkeypatch):
     monkeypatch.setattr(keys, "keystrokes_for",
                         lambda text, hwnd: None if "é" in text else [[(ord(c), True)] for c in text])
     monkeypatch.setattr(context, "user32", SimpleNamespace(
-        GetForegroundWindow=lambda: d.front,
+        GetForegroundWindow=lambda: d.front, GetClipboardOwner=lambda: 0,
         GetAncestor=lambda hwnd, kind: OWNERS.get(hwnd, hwnd) if kind == 3 else hwnd))  # GA_ROOTOWNER
     monkeypatch.setattr(context, "is_elevated", lambda app: app.hwnd in d.elevated)
     monkeypatch.setattr(context, "foreground_app", lambda: {10: EDITOR, 20: OTHER, 30: JUMP}.get(d.front))
@@ -234,10 +234,10 @@ def test_no_window_in_front_or_target_closed(desktop, monkeypatch):
     assert Deliverer(True).deliver("hello", EDITOR) == Outcome("copied", "window")
 
 
-def test_without_a_target_it_goes_to_whatever_is_in_front(desktop):
+def test_an_unknown_target_gets_a_copy(desktop):
     desktop.front = OTHER.hwnd
-    assert Deliverer(True).deliver("hello", None) == Outcome("pasted")
-    assert desktop.pasted == [(20, "hello")]
+    assert Deliverer(True).deliver("hello", None) == Outcome("copied", "window")
+    assert desktop.pasted == [] and desktop.clip == "hello"
 
 
 def test_administrator_windows_get_a_copy_instead(desktop):
@@ -306,8 +306,8 @@ def test_remote_typing_stops_when_the_window_changes(desktop, monkeypatch):
     typed = remote_typing(desktop, monkeypatch,
                           lambda count: count == 15 and setattr(desktop, "front", OTHER.hwnd))
     text = "It\u2019s " + "x" * 100
-    assert Deliverer(True).deliver(text, JUMP) == Outcome("copied", "window")
-    assert len(typed) == 20 and desktop.clip == text
+    assert Deliverer(True).deliver(text, JUMP) == Outcome("copied", "partial")
+    assert len(typed) == 15 and "".join(typed) + desktop.clip == keyboard_text(text)
 
 
 def test_remote_typing_pauses_while_the_hotkey_is_held(desktop, monkeypatch):
@@ -331,6 +331,34 @@ def test_remote_paste_waits_for_the_clipboard_to_cross(desktop, monkeypatch, tex
     assert desktop.clip == text
     desktop.sleep(0.2)
     assert desktop.clip == IMAGE
+
+
+def test_the_next_step_waits_for_a_slow_remote_desktop(desktop, monkeypatch):
+    remote_typing(desktop, monkeypatch)
+    deliverer = Deliverer(True)
+    deliverer.deliver("caf\u00e9", JUMP)
+    read = []
+    desktop.at(desktop.now + 3.5, lambda: read.append(desktop.clip))
+    deliverer.flush()
+    assert read == ["caf\u00e9"] and desktop.clip == IMAGE
+
+
+def test_something_the_user_copies_during_a_selection_read_wins(desktop, monkeypatch):
+    def copy_twice():
+        desktop.copy("the selection")
+        desktop.at(desktop.now + 0.02, lambda: setattr(desktop, "front", OTHER.hwnd) or desktop.copy("from the user"))
+
+    monkeypatch.setattr(keys, "send_copy", copy_twice)
+    assert context.copy_selection(EDITOR) is None
+    desktop.sleep(5)
+    assert desktop.clip == "from the user"
+
+
+def test_a_copy_made_while_waiting_for_the_keys_is_kept(desktop, monkeypatch):
+    desktop.down = {0x11}
+    desktop.at(1, lambda: desktop.down.clear() or desktop.copy("from the user"))
+    monkeypatch.setattr(keys, "send_copy", lambda: pytest.fail("copied over it"))
+    assert context.copy_selection(EDITOR) is None and desktop.clip == "from the user"
 
 
 def test_reading_a_selection_keeps_a_copied_picture(desktop, monkeypatch):

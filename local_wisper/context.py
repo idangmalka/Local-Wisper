@@ -30,6 +30,7 @@ version = ctypes.WinDLL("version", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetClipboardOwner.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -372,6 +373,7 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     if not allowed:
         log.info("Not sending Ctrl+C to read the selection: %s", reason)
         return None
+    before_save = clipboard.sequence_number()
     previous = clipboard.save()  # can take a moment, so before the checks: Ctrl+C in a terminal stops programs
     if not keys.wait_for_modifiers_released():
         log.info("Not sending Ctrl+C: modifier keys are still held")
@@ -382,6 +384,9 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     if previous is None:
         log.warning("The clipboard could not be saved, so reading the selection replaces it")
     sequence = clipboard.sequence_number()
+    if sequence != before_save:
+        log.info("Not sending Ctrl+C: something was copied just now, which it would replace")
+        return None
     keys.send_copy()
     deadline = time.monotonic() + wait
     while clipboard.sequence_number() == sequence:
@@ -389,17 +394,35 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
             return None  # nothing selected: the app copied nothing, the clipboard is untouched
         time.sleep(0.01)
     time.sleep(0.03)  # some apps put several formats on the clipboard one after another
+    copied = clipboard.sequence_number()
+    ours = in_front(app) and _copied_by(app)
     try:
-        return clipboard.read_text() or None
+        text = clipboard.read_text() if ours else ""
+        if clipboard.sequence_number() != copied:
+            ours = False  # something else was copied while we read
+        if not ours:
+            log.info("Something else was copied at the same moment; not using it as the selection")
+        return text or None if ours else None
     except ClipboardError:
         log.warning("Could not read the copied selection", exc_info=True)
         return None
     finally:
-        if previous is not None:
+        if previous is not None and ours and clipboard.sequence_number() == copied:
             try:
                 clipboard.restore(previous)
             except ClipboardError:
                 log.warning("Could not bring the old clipboard back", exc_info=True)
+
+
+def _copied_by(app: ForegroundApp) -> bool:
+    """Whether the clipboard's contents may come from the app. Its helper processes count as the app, and an
+    unknown owner is given the benefit of the doubt."""
+    owner = user32.GetClipboardOwner()
+    pid = _window_pid(owner) if owner else 0
+    if not pid or pid == app.pid:
+        return True
+    exe = Path(_process_path(pid)).name.lower()
+    return not exe or not app.exe or exe == app.exe.lower()
 
 
 def selected_text(app: ForegroundApp | None, max_chars: int) -> str:

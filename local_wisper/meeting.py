@@ -267,12 +267,16 @@ class MeetingRecorder:
     def _transcribe_and_finish(self) -> None:
         """Whatever goes wrong, the app must hear that the meeting is over: it can start no other until then."""
         try:
-            self._on_done(*self._write_up())
+            path, message = self._write_up()
         except Exception:
             log.exception("Could not finish the meeting")
-            saved = self.path if self.entries and self.path.exists() else None
-            self._on_done(saved, "The notes failed, but the transcript is saved" if saved
-                          else "Something went wrong with the meeting")
+            path = self.path if self.entries and self.path.exists() else None
+            message = "The notes failed, but the transcript is saved" if path else "Something went wrong with the meeting"
+            self.status = "writing"
+            self._stop.set()  # nobody could stop the recording once the app thinks it is over
+            for thread in self._threads:
+                thread.join(5.0)
+        self._on_done(path, message)
 
     def _write_up(self) -> tuple[Path | None, str]:
         def feed_end() -> None:
@@ -289,6 +293,9 @@ class MeetingRecorder:
             except SpeechError as exc:
                 log.error("Meeting chunk lost: %s", exc.detail)
                 continue
+            except Exception:
+                log.exception("Meeting chunk lost")
+                continue
             if text and text.lower().strip(" .!") not in _PHANTOMS:
                 if speakers is not None and label == "Others":
                     try:
@@ -296,8 +303,11 @@ class MeetingRecorder:
                     except Exception:
                         log.exception("Speaker labelling failed; keeping \"Others\"")
                 self.entries.append((when, label, text))
-                with self.path.open("a", encoding="utf-8") as fh:  # saved as we go, in case of a crash
-                    fh.write(self._line(when, label, text) + "\n\n")
+                try:
+                    with self.path.open("a", encoding="utf-8") as fh:  # saved as we go, in case of a crash
+                        fh.write(self._line(when, label, text) + "\n\n")
+                except OSError:  # everything is written again at the end
+                    log.exception("Could not add to the meeting file")
         if speakers is not None:
             self._merge_speakers(speakers)
         return self._finish()

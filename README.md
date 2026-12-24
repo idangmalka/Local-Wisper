@@ -46,6 +46,11 @@ A small pill floats at the bottom of the screen and always says what is going on
 | "Pasted without clean-up" | The Mac did not answer, so the text got simple tidying only. Said once, not every time |
 | "Copied, press Ctrl+V to paste" | You moved to another window before the text was ready |
 | A red message with **Retry** | It could not be written down. The recording is kept: Retry tries again |
+| "The rest is copied" | You switched windows while text was being typed into a remote desktop. Ctrl+V adds the rest |
+
+Recordings that could not be written down are kept, also when you quit or restart: right-click the tray
+icon to try them again or forget them. Until then they stay as sound files on this computer, in
+`%LOCALAPPDATA%\LocalWisper\unfinished`.
 
 Pressing any other key during the hold cancels, so shortcuts such as `Ctrl+Alt+S` still work.
 

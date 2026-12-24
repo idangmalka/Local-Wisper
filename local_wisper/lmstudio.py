@@ -19,7 +19,9 @@ log = logging.getLogger(__name__)
 KEY_VAR = "LM_STUDIO_API_KEY"  # in .env, if LM Studio asks for one
 NO_ANSWER = "The clean-up computer isn't answering"
 DOWN_SECONDS = 60.0
-_WARM_EVERY = 20.0
+_WARM_EVERY = 20.0  # also how often a Mac that is down is looked for
+REFUSED_SECONDS = 600.0  # after a refused key; saving a new one restarts the app
+BAD_KEY = "The clean-up computer didn't accept the key"
 _WARM_TIMEOUT = 30.0  # the first answer after hours of quiet took 10 s
 
 
@@ -30,6 +32,7 @@ class LmStudio:
             base_url=server.rstrip("/").removesuffix("/v1"), transport=transport,
             timeout=httpx.Timeout(30.0, connect=2.0), limits=httpx.Limits(keepalive_expiry=120.0))
         self._down_until = 0.0
+        self._refused_until = 0.0
         self._warmed_at = float("-inf")
         self._lock = threading.Lock()
         self._warming = False
@@ -39,6 +42,10 @@ class LmStudio:
     def down(self) -> bool:
         return time.monotonic() < self._down_until
 
+    def forget(self) -> None:
+        """Ask again at once, whatever went wrong before: the user pressed Test."""
+        self._down_until = self._refused_until = 0.0
+
     def mark_down(self, reason: str) -> None:
         if not self.down:
             log.warning("LM Studio: %s; not asking again for %.0f s", reason, DOWN_SECONDS)
@@ -46,7 +53,7 @@ class LmStudio:
 
     def context(self) -> int:
         """Tokens the loaded model can take at once, question and answer together."""
-        if time.monotonic() - self._context_at > 60.0 and not self.down:
+        if time.monotonic() - self._context_at > 60.0 and not self.down and time.monotonic() >= self._refused_until:
             key = os.environ.get(KEY_VAR)
             try:
                 reply = self._http.get("/api/v0/models", timeout=3.0,
@@ -60,6 +67,8 @@ class LmStudio:
 
     def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
         """(reply, "") or (None, a plain message)."""
+        if time.monotonic() < self._refused_until:
+            return None, BAD_KEY
         if self.down:
             return None, NO_ANSWER
         return self._send(system, messages, timeout, max_tokens)
@@ -77,7 +86,8 @@ class LmStudio:
             return None, NO_ANSWER
         if response.status_code in (401, 403):
             log.warning("LM Studio refused the key (%d)", response.status_code)
-            return None, "The clean-up computer didn't accept the key"
+            self._refused_until = time.monotonic() + REFUSED_SECONDS
+            return None, BAD_KEY
         if response.status_code >= 500:
             self.mark_down(f"error {response.status_code}")
             return None, NO_ANSWER
@@ -100,15 +110,16 @@ class LmStudio:
         """In the background, have the model read the system prompt, so it is loaded, connected and
         prepared when the text comes. Also how a Mac that was down is noticed to be back."""
         with self._lock:
-            if self._warming or (not self.down and time.monotonic() - self._warmed_at < _WARM_EVERY):
+            now = time.monotonic()
+            if self._warming or now - self._warmed_at < _WARM_EVERY or now < self._refused_until:
                 return
             self._warming = True
 
         def run() -> None:
             try:
                 self._send(system, [{"role": "user", "content": "<transcript>\nok\n</transcript>"}], _WARM_TIMEOUT, 4)
-                self._warmed_at = time.monotonic()
             finally:
+                self._warmed_at = time.monotonic()
                 self._warming = False
 
         threading.Thread(target=run, name="warm", daemon=True).start()

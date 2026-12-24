@@ -40,9 +40,9 @@ place of the microphone, and without pasting into a real window (0.05 s is count
 
 | What | Before | After |
 |---|---|---|
-| 10 s dictation, release to text | 3.7 s | 1.0 to 1.7 s (three clips; one missed the 1.5 s target) |
+| 10 s dictation, release to text | 3.7 s | 1.1 to 1.2 s (three clips; one took 1.7 s in an earlier run) |
 | 2 s dictation | about 2.5 s | 0.4 s |
-| 49 to 57 s dictation | 9.3 s | 2.5 s |
+| 49 to 57 s dictation | 9.3 s | 2.4 s |
 | Clean-up computer not answering | 4 s extra, every time | no extra; the press already found out |
 | Pill | 30 frames a second, 17 to 41 ms each | 60 a second, 0.4 to 2.2 ms (3.0 ms while words arrive, 6.4 ms at worst 5%) |
 
@@ -58,6 +58,10 @@ Clean-up, 18 made-up dictations (numbers written as digits count as right):
 
 The one miss of both Qwen models was the same mis-heard dictionary word. The 4B, S1-mini and LFM3 were
 tested on this computer's processor, so their speed on the Mac is not known yet.
+
+A check refuses any clean-up that changes a number, drops or adds a "not", or loses or adds words. With the
+Mac's model it refused 1 of 58 test texts, which then got simple tidying. It cannot notice every wrong word:
+one that sounds like the right one gets through.
 
 Not tested: a real microphone (Bluetooth above all), pasting into real apps and Jump Desktop, and
 listening to the sounds. If the Mac's model has been idle for hours its first answer took 9.7 s; a

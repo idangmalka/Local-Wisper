@@ -30,15 +30,16 @@ _PREVIEW_GAP = 0.9  # otherwise wait this long between previews, so a release ra
 _MIN_SPEECH = int(0.5 * SAMPLE_RATE)
 
 
-def _loud_blocks(samples: np.ndarray, reference: np.ndarray | None = None) -> np.ndarray:
-    """For every 20 ms block, whether it may hold speech. Errs towards speech: a quiet last word
-    must never be mistaken for silence. `reference` sets the speaking level (default: samples)."""
+def _loud_blocks(samples: np.ndarray) -> np.ndarray:
+    """For every 20 ms block, whether it may hold speech. Errs towards speech: a quiet last word must never
+    be mistaken for silence, however loud the words before it, so what counts is the room's own noise. The
+    speaking level only limits that, for recordings without a quiet moment to measure the noise in."""
     count = samples.size // _BLOCK
     if not count:
         return np.zeros(0, dtype=bool)
     peaks = np.abs(samples[:count * _BLOCK].reshape(count, _BLOCK).astype(np.int32)).max(axis=1)
-    level = peaks if reference is None else np.abs(reference.astype(np.int32))
-    return peaks > max(250.0, 0.04 * float(np.percentile(level, 95)))
+    noise, speaking = np.percentile(peaks, (10, 95))
+    return peaks > max(250.0, min(3.0 * float(noise), 0.04 * float(speaking)))
 
 
 def speech_end(samples: np.ndarray) -> int:
@@ -85,7 +86,7 @@ class LiveTranscript:
             self._thread.join()  # at most one request, which often is the one needed
         rest = samples[self._done:]
         start, end, text = self._latest
-        self.reused = start == self._done and end > start and self._done + speech_end(rest) <= end
+        self.reused = bool(text) and start == self._done and end > start and self._done + speech_end(rest) <= end
         if not self.reused:
             text = self._stt.transcribe_final(rest) if speech_end(rest) else ""
         return " ".join(part for part in (*self._parts, text) if part)
@@ -101,6 +102,9 @@ class LiveTranscript:
             try:
                 if rest.size > SPLIT_AFTER and (cut := cut_point(rest)):
                     text = self._stt.transcribe(rest[:cut])
+                    if not text:  # there was sound in it: leave it to the final request, with all the rest
+                        log.info("A finished part came back empty; the recording is transcribed at the end")
+                        return
                     self._parts.append(text)
                     self._done += cut
                     continue

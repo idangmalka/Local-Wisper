@@ -113,6 +113,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module.pystray, "Icon", lambda *a, **k: SimpleNamespace(
         notify=lambda *x: None, update_menu=lambda: None, stop=lambda: None))
     monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
+    monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
     monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
     monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
     played = []
@@ -201,14 +202,87 @@ def test_a_failed_recording_can_be_tried_again(app):
     assert app.deliverer.done == []
     app._on_action("retry")
     wait(lambda: app.deliverer.done)
-    assert app.deliverer.done[0][0] == "Hello there." and app._failed is None
+    settled(app)
+    assert app.deliverer.done[0][0] == "Hello there." and app._failed == []
+
+
+def test_every_failed_recording_is_kept(app):
+    app.stt.fail = 2
+    hold(app)
+    hold(app)
+    wait(lambda: len(app._failed) == 2)
+    app._on_action("retry")
+    wait(lambda: len(app.deliverer.done) == 2)
+    settled(app)
+    assert app._failed == []
+
+
+def test_retry_on_the_pill_leaves_old_failures_to_the_tray_menu(app):
+    app.stt.fail = 1
+    hold(app)
+    wait(lambda: app._failed)
+    hold(app)  # works
+    wait(lambda: app.deliverer.done)
+    app._retry()
+    assert len(app._failed) == 1
+    app._retry(everything=True)
+    wait(lambda: len(app.deliverer.done) == 2)
+
+
+def test_what_is_unfinished_at_quit_is_there_after_a_restart(app, monkeypatch):
+    monkeypatch.setattr(app_module, "QUIT_WAIT", 0.1)
+    settled(app)
+    app.stt.fail = 1
+    hold(app)
+    wait(lambda: app._failed)
+    app.stt.gate.clear()  # the speech engine hangs
+    hold(app)
+    hold(app, ask=True)
+    app._quit()
+    app.stt.gate.set()
+    time.sleep(0.1)
+    assert app.deliverer.done == []  # not pasted while closing, and so not twice
+
+    new = app_module.App(app.cfg)
+    new._load_unfinished()
+    assert [job.ask for job in new._failed] == [False, False, True]
+    assert all(np.array_equal(job.samples, TONE) for job in new._failed)
+    threading.Thread(target=new._worker, daemon=True).start()
+    wait(lambda: new.overlay.state == "notice")
+    new._retry(everything=True)
+    wait(lambda: len(new.deliverer.done) == 3)
+    settled(new)
+    assert app_module.unfinished.load() == []
+
+
+def test_forgotten_recordings_are_deleted(app):
+    app_module.unfinished.save(TONE, False)
+    app._load_unfinished()
+    app._forget_failed()
+    assert app._failed == [] and app_module.unfinished.load() == []
+
+
+def test_ask_is_remembered_when_the_microphone_stops(app):
+    app._on_start()
+    app._on_ask()
+    app._pressed_at -= 3
+    app.recorder.on_error("The microphone stopped")
+    wait(lambda: app.deliverer.done)
+    assert app.deliverer.done[0][0] == "An answer"
+
+
+def test_the_clipboard_is_not_read_while_the_model_is_off(app, monkeypatch):
+    app.cfg = dataclasses.replace(app.cfg, claude_enabled=False, ask_uses_clipboard=True)
+    monkeypatch.setattr(app_module.clipboard, "read_text", lambda: pytest.fail("read the clipboard"))
+    assert app._clipboard_for_ask() == ""
 
 
 def test_an_unexpected_failure_keeps_the_recording_too(app, monkeypatch):
     monkeypatch.setattr(app.stt, "transcribe_final", lambda samples: 1 / 0)
     hold(app)
     wait(lambda: app.overlay.state == "error")
-    assert app._failed is not None and app._busy == 0
+    settled(app)
+    assert len(app._failed) == 1
 
 
 def test_silence_says_so_only_after_a_real_hold(app):
@@ -319,12 +393,38 @@ def test_quitting_pastes_what_was_already_said(app):
     assert app.deliverer.done[0][0] == "Hello there."
 
 
-def test_the_meeting_always_ends(app, monkeypatch, tmp_path):
+def test_a_meeting_that_breaks_stops_recording(app, monkeypatch, tmp_path):
     from local_wisper.meeting import MeetingRecorder
 
     ended = []
     recorder = MeetingRecorder(dataclasses.replace(Config(), meeting_folder=str(tmp_path), meeting_speakers=False),
                                app.stt, app.brain, lambda path, message: ended.append((path, message)))
+    capture = threading.Thread(target=recorder._stop.wait, daemon=True)
+    capture.start()
+    recorder._threads.append(capture)
     monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)
     recorder._transcribe_and_finish()
     assert ended == [(None, "Something went wrong with the meeting")]
+    assert not capture.is_alive()
+
+
+def test_one_bad_piece_does_not_end_a_meeting(app, monkeypatch, tmp_path):
+    from local_wisper.meeting import MeetingRecorder
+
+    ended = []
+    recorder = MeetingRecorder(dataclasses.replace(Config(), meeting_folder=str(tmp_path), meeting_speakers=False,
+                                                   claude_enabled=False),
+                               app.stt, app.brain, lambda path, message: ended.append((path, message)))
+    answers = iter([ValueError("odd reply"), "we start on Monday"])
+
+    def transcribe(samples):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    app.stt.transcribe_meeting = transcribe
+    for _ in range(2):
+        recorder._chunks.put((time.time(), "Me", TONE))
+    recorder._transcribe_and_finish()
+    assert len(ended) == 1 and "we start on Monday" in ended[0][0].read_text(encoding="utf-8")

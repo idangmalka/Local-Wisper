@@ -120,7 +120,7 @@ def main() -> int:
 
     from .app import App, already_running
 
-    if already_running(wait=20.0 if args.restarted else 0.0):
+    if already_running(wait=60.0 if args.restarted else 0.0):
         logging.getLogger(__name__).info("Already running; exiting")
         return 0
     App(cfg).run()

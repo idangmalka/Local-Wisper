@@ -80,6 +80,27 @@ def test_warm_notices_the_mac_is_back(mac):
     assert mac.brain.clean("hello") == "Hello."
 
 
+def test_a_mac_that_is_down_is_looked_for_only_now_and_then(mac):
+    mac.answer = fail
+    for _ in range(4):  # as the app does: warm at every press, clean at every release
+        mac.brain.warm()
+        time.sleep(0.05)
+        mac.brain.clean("hello")
+    assert len(mac.requests) == 1
+
+
+def test_a_refused_key_is_not_tried_over_and_over(mac):
+    mac.answer = lambda body: httpx.Response(401, json={})
+    for _ in range(3):
+        mac.brain.clean("hello")
+        mac.brain.warm()
+        assert "key" in mac.brain.last_error
+    assert len(mac.requests) == 1
+    mac.client.forget()  # the Test button
+    mac.answer = lambda body: reply("Ready")
+    assert mac.brain.ask("x") == "Ready"
+
+
 def test_a_hanging_mac_is_given_up_on_in_time(mac, monkeypatch):
     monkeypatch.setattr(brain_module, "DEADLINE", 0.2)
     mac.answer = lambda body: time.sleep(1.5) or reply("late")
@@ -145,3 +166,19 @@ def test_long_meetings_are_noted_in_parts_and_merged(mac, monkeypatch):
 def test_chunks_lose_nothing():
     text = "\n".join("abc" * i for i in range(30))
     assert "\n".join(_chunks(text, 50)) == text
+
+
+def test_a_snippet_nobody_asked_for_is_not_pasted(mac):
+    stored = [{"trigger": "my signature", "text": "Kind regards"}]
+    mac.answer = lambda body: reply("Hello. \u27e6S1\u27e7")
+    assert mac.brain.clean("hello", "", [], stored) == "Hello"
+    mac.answer = lambda body: reply("\u27e6S1\u27e7")
+    assert mac.brain.clean("my signatures", "", [], stored) == "Kind regards"  # slightly mis-heard
+
+
+def test_nothing_is_sent_while_the_model_is_off(mac):
+    brain = Brain(Config(claude_enabled=False, claude_backup=True, mac_server="https://mac.test"))
+    assert brain.ask("write something", clipboard="private") is None and "off" in brain.last_error
+    assert brain.meeting_notes("x") is None and brain.clean("um hi") == "um hi"
+    brain.warm()
+    assert mac.requests == []

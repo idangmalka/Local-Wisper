@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
-from . import dictionary, settings
+from . import dictionary, lmstudio, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
@@ -194,7 +194,9 @@ class Hub:
             # Only the one asked about: otherwise the Mac would answer for a broken Claude key.
             claude = isinstance(body, dict) and body.get("which") == "claude"
             change = {"mac_server": "", "claude_backup": True} if claude else {"claude_backup": False}
-            brain = Brain(replace(self._app.cfg, **change))
+            if not claude:
+                lmstudio.shared(self._app.cfg.mac_server, self._app.cfg.mac_model).forget()
+            brain = Brain(replace(self._app.cfg, claude_enabled=True, **change))
             reply = brain.ask("Reply with the single word: ready")
             return 200, {"ok": bool(reply), "error": "" if reply else (brain.last_error or "No reply")}
         if method == "GET" and path == "/api/engine":
