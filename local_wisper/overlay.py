@@ -1,53 +1,61 @@
-"""Floating pill at the bottom of the screen: voice bars, live transcript, status.
+"""Floating pill at the edge of the screen: voice bars, live transcript, status.
 
-Frames are drawn with Pillow (anti-aliased, with real transparency and a soft shadow) and
-pushed to a per-pixel-alpha layered window. The window never takes focus and is
-click-through, so it cannot disturb the app being typed into. The window and all drawing
-live on the main thread; other threads call the public methods, which only enqueue.
+Frames are drawn with Pillow (see pill_draw) and pushed to a per-pixel-alpha layered window that
+is only as large as what it shows. The window never takes focus and is click-through around the
+pill, so it cannot disturb the app being typed into. The window and all drawing live on the main
+thread; other threads call the public methods, which only enqueue and wake that thread.
+
+Positions are pixels on an imaginary "stage" of fixed size that the pill is anchored to. The real
+window is the part of the stage that has something on it.
 """
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import json
+import logging
 import math
 import queue
 import threading
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image
 
+from . import pill_draw as look
 from .config import DATA_DIR
 
-try:
-    from bidi.algorithm import get_display as _bidi
-except ImportError:  # right-to-left text then renders in logical order
-    def _bidi(text: str) -> str:
-        return text
+log = logging.getLogger(__name__)
 
-# --- look -------------------------------------------------------------------
-
-_SURFACE = (17, 17, 20)
-_SURFACE_ALPHA = 238
-_EDGE = (255, 255, 255, 30)
-_TEXT = (245, 245, 247)
-_MUTED = (160, 160, 172)
-_ACCENT = {"dictate": (255, 255, 255), "ask": (190, 166, 255)}
-_RED = (239, 83, 80)
-_ERROR_SURFACE = (60, 20, 24)
-
-_BARS = 9
-_SS = 3  # supersampling factor for shapes
-_W, _H = 620, 210  # window size in logical pixels; content is anchored to the bottom centre
-_MARGIN = -8  # window offset above the taskbar; the shadow padding adds 22 on top, so the pill floats 14 up
-_SHADOW_PAD = 22
-_MAX_LINES = 3
+_W, _H = 620, 210  # stage size in logical pixels
+_MARGIN = -8  # stage offset above the taskbar; the shadow padding adds 22 on top, so the pill floats 14 up
 _POSITION_FILE = DATA_DIR / "pill.json"  # where the user dragged the pill to
 _DRAG_START = 4  # pixels the mouse must move with the button down before a press becomes a drag
 _PAD, _GAP = 8, 4  # padding inside the pill and between its segments
+_IDLE_SIZE = (46, look.IDLE_H)
+_BASE_W = 91  # width while listening and while working, so the pill does not resize in between
+_TEXT_LIMIT = {"text": 330, "detail": 170}  # widest texts that together still fit the stage
+_CARD_GAP = 10  # between the pill and the live text
+
+_FRAME = 1 / 60
+_LONGEST_WAIT = 1.0  # Python only sees Ctrl+C in a console between two waits
+_SLOW = 0.1  # between redraws of the meeting clock, which can be up for hours
+_OPEN, _CLOSE, _SLIDE = 0.18, 0.14, 0.22  # seconds: pill grows, pill shrinks, glide after a drag
+
+_DONE_SECONDS, _ERROR_SECONDS = 0.7, 4.0
+_UNSEEN_SECONDS = 0.3  # a message replaced this soon has not been read
+_LABEL_AFTER = 1.5  # working only says what it is doing when it takes longer than this
+_SILENT_AFTER = 1.5  # recording this long without any sound turns the bars amber
+_SIGNAL = 0.005  # level that counts as sound; a muted or dead microphone stays far below it
+_ATTACK, _RELEASE = 0.030, 0.120  # how fast a bar follows a rising and a falling voice
+_BAR_GAIN = (0.36, 0.56, 0.9, 0.7, 1.0, 0.66, 0.88, 0.5, 0.34)
+
+_NOTICE_ICONS = {"nothing": ("mute", look.MUTED), "copied": ("copied", look.AMBER),
+                 "offline": ("offline", look.AMBER), "info": ("info", look.MUTED)}
 
 # --- win32 ------------------------------------------------------------------
 
@@ -116,12 +124,23 @@ user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 user32.MonitorFromPoint.restype = wintypes.HANDLE
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.SetCapture.argtypes = [wintypes.HWND]
+user32.MsgWaitForMultipleObjectsEx.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
+                                               wintypes.DWORD, wintypes.DWORD]
+user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.LoadCursorW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 user32.LoadCursorW.restype = wintypes.HANDLE
 user32.SetCursor.argtypes = [wintypes.HANDLE]
 user32.TrackMouseEvent.argtypes = [ctypes.POINTER(_TRACKMOUSEEVENT)]
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HANDLE
+kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateEventW.restype = wintypes.HANDLE
+kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+kernel32.CreateWaitableTimerExW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateWaitableTimerExW.restype = wintypes.HANDLE
+kernel32.SetWaitableTimer.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_longlong), wintypes.LONG,
+                                      wintypes.LPVOID, wintypes.LPVOID, wintypes.BOOL]
 gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
 gdi32.CreateCompatibleDC.restype = wintypes.HDC
 gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
@@ -150,6 +169,21 @@ def _cursor() -> tuple[int, int]:
     return point.x, point.y
 
 
+def _scale() -> float:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except OSError:
+        pass
+    return max(1.0, user32.GetDpiForSystem() / 96.0)
+
+
+def _animations_on() -> bool:
+    """Windows' "Animation effects" setting."""
+    on = wintypes.BOOL(True)
+    user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)  # SPI_GETCLIENTAREAANIMATION
+    return bool(on.value)
+
+
 SPOTS = ("top-left", "top-centre", "top-right", "bottom-left", "bottom-centre", "bottom-right")
 
 
@@ -171,146 +205,13 @@ def spot_for(point: tuple[int, int], area: tuple[int, int, int, int]) -> str:
     return f"{'top' if point[1] < (top + bottom) / 2 else 'bottom'}-{col}"
 
 
-def _font(name: str, size: float) -> ImageFont.FreeTypeFont:
-    try:
-        return ImageFont.truetype(rf"C:\Windows\Fonts\{name}", max(8, round(size)))
-    except OSError:
-        return ImageFont.load_default(max(8, round(size)))
+class _Window:
+    """The layered window and what its thread waits on. Knows nothing about what is drawn."""
 
-
-class Overlay:
-    def __init__(self, mode: str, get_level: Callable[[], float],
-                 on_action: Callable[[str], None] = lambda action: None) -> None:
-        """mode: "always" (small idle pill), "active" (only while in use) or "off".
-
-        on_action is called (on its own thread) when a pill button is clicked, with one of
-        "dictate", "stop", "cancel", "meeting", "open_meeting", "stop_meeting", and for a
-        detected call "take_notes" or "dismiss_offer".
-        """
-        self._mode = mode
-        self._get_level = get_level
-        self._on_action = on_action
-        self._mouse: tuple[int, int] | None = None  # position inside the window while hovering
-        self._tracking = False
-        self._press: tuple[int, int, int, int] | None = None  # cursor and window origin at mouse-down
-        self._dragging = False
-        self._anchor = _load_position()  # (spot, point on its monitor) if the user moved the pill
-        self._glide: tuple[int, int] | None = None  # window origin the pill is gliding to after a drop
-        spot = self._anchor[0] if self._anchor else "bottom-centre"
-        self._flip = spot.startswith("top")  # pill at the top of the window, live text below it
-        self._align = spot.split("-")[1]  # where in the window the pill sits: left | centre | right
-        self._manual = False  # recording was started by clicking, so show cancel/stop buttons
-        self._view: tuple[str, str] = ("idle", "")
-        self._q: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
-        self._quit = False
-
-        # What to show
-        self._state = "idle"  # idle | recording | working | error
-        self._kind = "dictate"  # dictate | ask
-        self._label = ""
-        self._text = ""
-        self._error_until = 0.0
-        self._meeting_started: float | None = None
-        self._meeting_writing = False
-        self._offer = ""  # "Zoom call · Take notes?" while a detected call is being offered
-        self._offer_until = 0.0
-
-        # Animated values (logical pixels / 0..1), eased toward their targets every frame
-        self._pill_w, self._pill_h = 46.0, 9.0
-        self._content = 0.0  # opacity of what is inside the pill
-        self._bubble_alpha = 0.0
-        self._level = 0.0
-        self._shown = False
-        self._last_frame = time.monotonic()
-        self._last_key: tuple | None = None
-        self._bubble_cache: tuple[str, Image.Image] | None = None
-
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except OSError:
-            pass
-        self._s = max(1.0, user32.GetDpiForSystem() / 96.0)
-        self._w, self._h = round(_W * self._s), round(_H * self._s)
-        self._f_label = _font("seguisb.ttf", 13 * self._s)
-        self._f_text = _font("segoeui.ttf", 15.5 * self._s)
-        self._create_window()
-
-    # --- thread-safe API ---
-
-    def recording(self, manual: bool = False) -> None:
-        def apply() -> None:
-            self._manual = manual
-            self._set("recording", "dictate")
-        self._q.put(apply)
-
-    def hands_free(self) -> None:
-        """A held recording was locked on (double tap): show the stop/cancel buttons, keep the text."""
-        self._q.put(lambda: setattr(self, "_manual", True))
-
-    def set_ask(self) -> None:
-        self._q.put(lambda: setattr(self, "_kind", "ask"))
-
-    def working(self, label: str) -> None:
-        self._q.put(lambda: self._set("working", self._kind, label))
-
-    def idle(self) -> None:
-        self._q.put(lambda: self._set("idle", "dictate"))
-
-    def error(self, message: str) -> None:
-        def apply() -> None:
-            self._set("error", self._kind, message)
-            self._error_until = time.monotonic() + 3.5
-        self._q.put(apply)
-
-    def set_text(self, text: str) -> None:
-        self._q.put(lambda: setattr(self, "_text", text))
-
-    def set_meeting(self, started: float | None, writing: bool = False) -> None:
-        def apply() -> None:
-            self._meeting_started, self._meeting_writing = started, writing
-            if started is not None:
-                self._offer = ""
-        self._q.put(apply)
-
-    def offer(self, app: str, seconds: float = 20.0) -> None:
-        """Offer to take notes for a call that was just detected; it hides itself after a while."""
-        def apply() -> None:
-            if self._state == "idle" and not self._offer:
-                self._place()
-                user32.SetWindowPos(self._hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
-            self._offer, self._offer_until = f"{app} call · Take notes?", time.monotonic() + seconds
-        self._q.put(apply)
-
-    def clear_offer(self) -> None:
-        self._q.put(lambda: setattr(self, "_offer", ""))
-
-    def reset_position(self) -> None:
-        """Put the pill back at the bottom centre of the screen."""
-        def apply() -> None:
-            self._anchor = None
-            _POSITION_FILE.unlink(missing_ok=True)
-            self._set_spot("bottom-centre")
-            self._glide = None
-            self._place()
-            self._last_key = None  # redraw at the new place
-        self._q.put(apply)
-
-    def quit(self) -> None:
-        self._q.put(lambda: setattr(self, "_quit", True))
-
-    def run(self) -> None:
-        msg = wintypes.MSG()
-        while not self._quit:
-            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                user32.DispatchMessageW(ctypes.byref(msg))
-            animating = self._tick()
-            time.sleep(1 / 60 if animating or self._mouse is not None else 0.05)
-        user32.DestroyWindow(self._hwnd)
-
-    # --- window ---
-
-    def _create_window(self) -> None:
-        self._wndproc = _WNDPROC(self._on_message)
+    def __init__(self, width: int, height: int, on_message: Callable[[int, int, int], int | None]) -> None:
+        self._size = width, height  # of the largest frame
+        self._on_message = on_message
+        self._wndproc = _WNDPROC(self._dispatch)
         self._hand = user32.LoadCursorW(None, 32649)  # IDC_HAND
         self._move_cursor = user32.LoadCursorW(None, 32646)  # IDC_SIZEALL
         instance = kernel32.GetModuleHandleW(None)
@@ -320,38 +221,416 @@ class Overlay:
         # clicks through to the app underneath; only the pill itself receives the mouse.
         ex_style = 0x80000 | 0x08000000 | 0x80 | 0x8
         self._hwnd = user32.CreateWindowExW(ex_style, "LocalWisperOverlay", "Local Wisper", 0x80000000,
-                                            0, 0, self._w, self._h, None, None, instance, None)
+                                            0, 0, width, height, None, None, instance, None)
         self._screen_dc = user32.GetDC(None)
         self._mem_dc = gdi32.CreateCompatibleDC(self._screen_dc)
-        header = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=self._w,
-                                   biHeight=-self._h, biPlanes=1, biBitCount=32)
-        self._bits = ctypes.c_void_p()
-        bitmap = gdi32.CreateDIBSection(self._screen_dc, ctypes.byref(header), 0,
-                                        ctypes.byref(self._bits), None, 0)
+        header = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=width,
+                                   biHeight=-height, biPlanes=1, biBitCount=32)
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(self._screen_dc, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
         gdi32.SelectObject(self._mem_dc, bitmap)
+        self._pixels = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_uint8)), (height, width, 4))
+        self._wake = kernel32.CreateEventW(None, False, False, None)
+        # A plain timeout is only as fine as the 15.6 ms system tick, too coarse for 60 frames a second.
+        self._timer = (kernel32.CreateWaitableTimerExW(None, None, 0x2, 0x1F0003)  # high resolution
+                       or kernel32.CreateWaitableTimerExW(None, None, 0, 0x1F0003))
+
+    def _dispatch(self, hwnd, msg, wparam, lparam):
+        answer = self._on_message(msg, wparam, lparam)
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam) if answer is None else answer
+
+    def present(self, frame: Image.Image, box: look.Box, opacity: float, at: tuple[int, int] = (0, 0)) -> None:
+        """Show the window at `box` (x, y, width, height on the screen). The frame may be only the part
+        that changed since the last call; `at` is then its place in the window."""
+        x, y, width, height = box
+        raw = np.frombuffer(frame.tobytes("raw", "BGRa"), np.uint8).reshape(frame.height, frame.width, 4)
+        target = self._pixels[at[1]:at[1] + frame.height, at[0]:at[0] + frame.width]
+        target[:] = raw[:target.shape[0], :target.shape[1]]
+        width, height = min(width, self._size[0]), min(height, self._size[1])
+        position, size, source = wintypes.POINT(x, y), wintypes.SIZE(width, height), wintypes.POINT(0, 0)
+        blend = _BLENDFUNCTION(0, 0, round(255 * opacity), 1)
+        if not user32.UpdateLayeredWindow(self._hwnd, self._screen_dc, ctypes.byref(position), ctypes.byref(size),
+                                          self._mem_dc, ctypes.byref(source), 0, ctypes.byref(blend), 2):
+            raise ctypes.WinError(ctypes.get_last_error())  # or the screen would keep showing an old state
+
+    def move(self, x: int, y: int) -> None:
+        user32.SetWindowPos(self._hwnd, None, x, y, 0, 0, 0x1 | 0x4 | 0x10)  # no size/z-order/activate
+
+    def show(self, visible: bool) -> None:
+        user32.ShowWindow(self._hwnd, 4 if visible else 0)  # show without activating
+
+    def raise_to_top(self) -> None:
+        user32.SetWindowPos(self._hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+    def capture(self, on: bool) -> None:
+        user32.SetCapture(self._hwnd) if on else user32.ReleaseCapture()
+
+    def watch_leave(self) -> None:
+        track = _TRACKMOUSEEVENT(ctypes.sizeof(_TRACKMOUSEEVENT), 0x2, self._hwnd, 0)  # TME_LEAVE
+        user32.TrackMouseEvent(ctypes.byref(track))
+
+    def set_cursor(self, moving: bool) -> None:
+        user32.SetCursor(self._move_cursor if moving else self._hand)
+
+    def wake(self) -> None:
+        """End the current wait; the only method other threads may call."""
+        kernel32.SetEvent(self._wake)
+
+    def pump(self) -> None:
+        msg = wintypes.MSG()
+        while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def wait(self, seconds: float) -> None:
+        """Sleep until the time is up, wake() is called or Windows has a message (such as the mouse)."""
+        if seconds <= 0:
+            return
+        due = ctypes.c_longlong(-max(1, int(min(seconds, _LONGEST_WAIT) * 1e7)))
+        kernel32.SetWaitableTimer(self._timer, ctypes.byref(due), 0, None, None, False)
+        handles = (wintypes.HANDLE * 2)(self._wake, self._timer)
+        user32.MsgWaitForMultipleObjectsEx(2, handles, 0xFFFFFFFF, 0x04FF, 0x4)  # QS_ALLINPUT, input available
+
+    def close(self) -> None:
+        user32.DestroyWindow(self._hwnd)
+
+
+class _Tween:
+    """A number that eases to its target in a fixed time, restarting from wherever it is."""
+
+    def __init__(self, value: float) -> None:
+        self.start = self.end = value
+        self.begin = self.seconds = 0.0
+
+    def to(self, end: float, now: float, seconds: float, delay: float = 0.0) -> None:
+        if end != self.end:
+            self.start, self.end, self.seconds = self.at(now), end, seconds
+            self.begin = now + delay - _FRAME  # one frame early, so the very first frame already moves
+
+    def at(self, now: float) -> float:
+        left = self.begin + self.seconds - now
+        if left <= 0 or self.seconds <= 0:
+            return self.end
+        return self.end + (self.start - self.end) * min(1.0, left / self.seconds) ** 3
+
+    def active(self, now: float) -> bool:
+        return now < self.begin + self.seconds
+
+    def shift(self, by: float) -> None:
+        self.start, self.end = self.start + by, self.end + by
+
+
+@dataclass
+class _Item:
+    """One part of the pill (the bars, a button, a text) while it is shown, slides or fades."""
+    seg: tuple
+    x: _Tween
+    width: float
+    alpha: _Tween
+
+
+class Overlay:
+    def __init__(self, mode: str, get_level: Callable[[], float],
+                 on_action: Callable[[str], None] = lambda action: None) -> None:
+        """mode: "always" (small idle pill), "active" (only while in use) or "off" (no window at all).
+
+        on_action is called (on its own thread) when a pill button is clicked, with one of
+        "dictate", "stop", "cancel", "retry", "meeting", "open_meeting", "stop_meeting", and for a
+        detected call "take_notes" or "dismiss_offer".
+        """
+        self._mode = mode
+        self._get_level = get_level
+        self._on_action = on_action
+        self._q: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._quit = threading.Event()
+        self._now = time.monotonic()  # the time of the current step; everything is timed by it
+
+        # Mouse and place
+        self._mouse: tuple[int, int] | None = None  # position on the stage while hovering
+        self._tracking = False
+        self._press: tuple[int, int, int, int] | None = None  # cursor and stage origin at mouse-down
+        self._pressed = ""  # action of the button the mouse went down on
+        self._dragging = False
+        self._anchor = _load_position()  # (spot, point on its monitor) if the user moved the pill
+        self._glide: tuple[_Tween, _Tween] | None = None  # stage origin on its way to a spot after a drop
+        # A pill at the top of the screen has its live text below it; at the side it grows inward.
+        self._flip, self._align = _spot_layout(self._anchor[0] if self._anchor else "bottom-centre")
+
+        # What to show
+        self._state = "idle"  # idle | arming | recording | working | done | notice | error
+        self._since = 0.0  # when this state began
+        self._until = math.inf  # when a done, notice or error ends
+        self._message: tuple = ()  # segments of the current notice or error
+        self._pending: tuple[str, tuple, float] | None = None  # a message that waits for a recording to end
+        self._manual = False  # recording hands-free or started by clicking, so show cancel/stop buttons
+        self._ask = False
+        self._label = ""
+        self._label_width = 0.0  # widest the pill has been in this working state
+        self._text = ""
+        self._fresh_text = True  # the next live text belongs to a new recording
+        self._meeting_started: float | None = None
+        self._writing = False  # the notes of the last meeting
+        self._offer = ""  # the app in a call that is being offered
+        self._offer_until = 0.0
+        self._heard = False  # any sound yet in this recording
+
+        # What is on the screen now
+        self._motion = True
+        self._view = "idle"
+        self._layout_now: tuple | None = None
+        self._spans: list[tuple[tuple, float, float]] = []
+        self._items: dict[object, _Item] = {}
+        self._pill_w, self._pill_h = _Tween(_IDLE_SIZE[0]), _Tween(_IDLE_SIZE[1])
+        self._opacity = _Tween(1.0)
+        self._card_alpha, self._card_lines = _Tween(0.0), _Tween(1.0)
+        self._levels: collections.deque[float] = collections.deque([0.0] * 13, maxlen=13)  # newest first
+        self._bars = [0.0] * look.BARS
+        self._tint: tuple[float, ...] = (*look.WHITE, 0.4)  # colour and opacity of the bars
+        self._shown = False
+        self._dirty = True
+        self._was_moving = False
+        self._hovered = ""  # action of the button under the mouse
+        self._due = 0.0  # when the next step is needed
+        self._last_step = self._last_draw = 0.0
+        self._under: tuple | None = None  # the last frame's text card, its place, and the part behind the pill
+        self._frame_box = (0, 0, 0, 0)  # the part of the stage the window covers: x, y, width, height
+        self._log_after = 0.0
+
+        self._s = _scale()
+        self._w, self._h = round(_W * self._s), round(_H * self._s)
         self._origin = (0, 0)
-        self._place()
+        self._win = None
+        if mode != "off":
+            self._motion = _animations_on()
+            self._paint = look.Painter(self._s)
+            self._paint.warm_up()
+            self._card = look.Card(self._paint)
+            self._win = _Window(self._w, self._h, self._on_message)
+            self._place()
+
+    # --- thread-safe API ---
+
+    def _post(self, change: Callable[[], None]) -> None:
+        if self._win is not None:
+            self._q.put(change)
+            self._win.wake()
+
+    def arming(self, manual: bool = False) -> None:
+        """The hotkey is down but the microphone does not deliver sound yet."""
+        def apply() -> None:
+            self._begin("arming")
+            self._manual = manual
+        self._post(apply)
+
+    def recording(self, manual: bool = False) -> None:
+        def apply() -> None:
+            if self._state == "arming":  # the ask key or a lock may already have come in
+                self._enter("recording")
+                self._manual = self._manual or manual
+            else:
+                self._begin("recording")
+                self._manual = manual
+        self._post(apply)
+
+    def hands_free(self) -> None:
+        """A held recording was locked on (double tap): show the stop/cancel buttons, keep the text."""
+        self._post(lambda: setattr(self, "_manual", True))
+
+    def set_ask(self) -> None:
+        self._post(lambda: setattr(self, "_ask", True))
+
+    def working(self, label: str = "") -> None:
+        """Dots; the label only appears if this takes a while."""
+        def apply() -> None:
+            if self._state != "working":
+                if self._state in ("notice", "error") and self._now - self._since < _UNSEEN_SECONDS:
+                    self._keep(self._state, self._message, self._until - self._now)
+                self._enter("working")
+                self._label_width = 0.0
+            self._label = label
+        self._post(apply)
+
+    def done(self) -> None:
+        """The text has landed. Ignored while a newer recording or a message is shown, which say more."""
+        def apply() -> None:
+            if self._state not in ("arming", "recording", "notice", "error"):
+                self._enter("done", _DONE_SECONDS)
+        self._post(apply)
+
+    def notice(self, kind: str, text: str, detail: str = "", seconds: float = 1.6) -> None:
+        """A short message. kind: "nothing" (heard), "copied", "offline" or "info"."""
+        segs = (("icon", *_NOTICE_ICONS.get(kind, _NOTICE_ICONS["info"])), ("text", text, look.TEXT))
+        if detail:
+            segs += (("detail", detail, look.MUTED),)
+        self._post(lambda: self._tell("notice", segs, seconds))
+
+    def forget_copied(self) -> None:
+        """Ctrl+V would paste something else by now: drop a waiting notice that says to press it."""
+        def apply() -> None:
+            if self._pending is not None and self._pending[1][0][1:] == _NOTICE_ICONS["copied"]:
+                self._pending = None
+        self._post(apply)
+
+    def forget_retry(self) -> None:
+        """The failed recordings are being tried again or were forgotten: drop the message that offers it."""
+        def offers(segs: tuple) -> bool:
+            return bool(segs) and segs[-1][:2] == ("button", "retry")
+
+        def apply() -> None:
+            if self._pending is not None and offers(self._pending[1]):
+                self._pending = None
+            if self._state == "error" and offers(self._message):
+                self._rest()
+        self._post(apply)
+
+    def error(self, message: str, retry: bool = False) -> None:
+        """A failure, shown a little longer and for as long as the mouse is on it."""
+        segs = (("icon", "error", look.RED), ("text", message, look.TEXT))
+        if retry:
+            segs += (("button", "retry", "", "Retry"),)
+        self._post(lambda: self._tell("error", segs, _ERROR_SECONDS))
+
+    def idle(self) -> None:
+        """Nothing is going on any more. A message that is being shown still gets its full time."""
+        def apply() -> None:
+            if self._until == math.inf:
+                self._rest()
+        self._post(apply)
+
+    def set_text(self, text: str) -> None:
+        self._post(lambda: setattr(self, "_text", text.strip()))
+
+    def set_meeting(self, started: float | None, writing: bool = False) -> None:
+        def apply() -> None:
+            self._meeting_started = started
+            self._writing = writing
+            if started is not None:
+                self._offer = ""
+        self._post(apply)
+
+    def offer(self, app: str, seconds: float = 20.0) -> None:
+        """Offer to take notes for a call that was just detected; it hides itself after a while."""
+        def apply() -> None:
+            if self._state == "idle" and not self._offer:
+                self._come_forward()
+            self._offer, self._offer_until = app, self._now + seconds
+        self._post(apply)
+
+    def clear_offer(self) -> None:
+        self._post(lambda: setattr(self, "_offer", ""))
+
+    def reset_position(self) -> None:
+        """Put the pill back at the bottom centre of the screen."""
+        def apply() -> None:
+            self._anchor = self._glide = None
+            _POSITION_FILE.unlink(missing_ok=True)
+            self._set_spot("bottom-centre")
+            self._place()
+        self._post(apply)
+
+    def quit(self) -> None:
+        self._quit.set()
+        if self._win is not None:
+            self._win.wake()
+
+    def run(self) -> None:
+        """Show the pill until quit(). Call on the thread that created the overlay."""
+        if self._win is None:
+            while not self._quit.wait(0.5):  # in short waits, so Ctrl+C still works in a console
+                pass
+            return
+        while not self._quit.is_set():
+            self._win.pump()
+            now = time.monotonic()
+            if now >= self._due or not self._q.empty():
+                self._due = self._safe_step(now)
+            self._win.wait(self._due - time.monotonic())
+        self._win.close()
+
+    # --- state ---
+
+    def _enter(self, state: str, seconds: float = math.inf) -> None:
+        if self._state == "idle" or state in ("arming", "recording"):
+            self._come_forward()
+        self._state, self._since, self._until = state, self._now, self._now + seconds
+        self._heard = False
+
+    def _begin(self, state: str) -> None:
+        """A new recording."""
+        self._enter(state)
+        self._ask, self._text, self._fresh_text = False, "", True
+        self._bars = [0.0] * look.BARS
+        self._levels.extend([0.0] * self._levels.maxlen)
+        self._tint = (*look.WHITE, 0.4)  # not the amber or the ask colour of the last recording
+
+    def _tell(self, state: str, segs: tuple, seconds: float) -> None:
+        """Show a message, or keep it until the live recording (and its text) is through."""
+        if self._state in ("arming", "recording"):
+            self._keep(state, segs, seconds)
+            return
+        self._enter(state, seconds)
+        self._message = segs
+
+    def _keep(self, state: str, segs: tuple, seconds: float) -> None:
+        """For later. A notice does not replace an error."""
+        if state == "error" or self._pending is None or self._pending[0] != "error":
+            self._pending = state, segs, seconds
+
+    def _rest(self) -> None:
+        """Go to a message that was waiting, or back to idle (or the meeting)."""
+        self._state, self._since, self._until = "idle", self._now, math.inf
+        self._manual = self._ask = False
+        self._text = ""
+        if self._pending is not None:
+            message, self._pending = self._pending, None
+            self._tell(*message)
+
+    def _current_view(self) -> str:
+        """Dictation takes priority over the meeting clock, and that over an offered call."""
+        if self._state != "idle":
+            return self._state
+        hover = self._hovering()
+        if self._writing:
+            return "writing_menu" if hover else "writing"
+        if self._meeting_started is not None:
+            return "meeting_menu" if hover else "meeting"
+        if self._offer:
+            return "offer"
+        return "menu" if hover else "idle"
+
+    # --- place ---
+
+    def _come_forward(self) -> None:
+        """Move to the screen in use and above other topmost windows, unless the user is moving the pill."""
+        if self._press is None and self._glide is None:
+            self._place()
+        self._win.raise_to_top()
 
     def _place(self) -> None:
         if self._anchor is None:
             self._origin = self._spot_origin("bottom-centre", _work_area())
         else:
             self._origin = self._spot_origin(self._anchor[0], _work_area(self._anchor[1]))
+        self._dirty = True
 
     def _set_spot(self, spot: str) -> None:
-        self._flip, self._align = spot.startswith("top"), spot.split("-")[1]
+        before = self._pill_cx()
+        self._flip, self._align = _spot_layout(spot)
+        for item in self._items.values():  # what is inside moves along with the pill
+            item.x.shift(self._pill_cx() - before)
+        self._layout_now, self._dirty = None, True
 
     def _spot_origin(self, spot: str, area: tuple[int, int, int, int]) -> tuple[int, int]:
-        """Window origin that puts the pill in `spot`, 14 px in from the edges of the work area."""
+        """Stage origin that puts the pill in `spot`, 14 px in from the edges of the work area."""
         left, top, right, bottom = area
-        pad, gap = round(_SHADOW_PAD * self._s), round(14 * self._s)
+        pad, gap = self._paint.pad, round(14 * self._s)
         row, col = spot.split("-")
-        x = {"left": left + gap - pad, "right": right - gap + pad - self._w}.get(col, left + (right - left - self._w) // 2)
+        centre = left + (right - left - self._w) // 2
+        x = {"left": left + gap - pad, "right": right - gap + pad - self._w}.get(col, centre)
         y = top + gap - pad if row == "top" else bottom - self._h - round(_MARGIN * self._s)
         return x, y
 
     def _clamp(self, x: int, y: int) -> tuple[int, int]:
-        """Window origin adjusted so the pill itself stays on the screen it is over."""
+        """Stage origin adjusted so the pill itself stays on the screen it is over."""
         cx, cy = x + self._pill_cx(), y + self._pill_centre_y()
         left, top, right, bottom = _work_area((round(cx), round(cy)))
         margin = 24 * self._s
@@ -361,120 +640,109 @@ class Overlay:
 
     def _move(self, origin: tuple[int, int]) -> None:
         self._origin = origin
-        user32.SetWindowPos(self._hwnd, None, origin[0], origin[1], 0, 0, 0x1 | 0x4 | 0x10)  # no size/z-order/activate
+        self._win.move(origin[0] + self._frame_box[0], origin[1] + self._frame_box[1])
 
-    def _present(self, frame: Image.Image) -> None:
-        rgba = np.asarray(frame, dtype=np.uint8)
-        alpha = rgba[..., 3:4].astype(np.uint16)
-        out = np.empty_like(rgba)
-        out[..., :3] = (rgba[..., 2::-1].astype(np.uint16) * alpha // 255).astype(np.uint8)  # premultiplied BGR
-        out[..., 3] = rgba[..., 3]
-        ctypes.memmove(self._bits, out.ctypes.data, out.nbytes)
-        position, size, source = wintypes.POINT(*self._origin), wintypes.SIZE(self._w, self._h), wintypes.POINT(0, 0)
-        blend = _BLENDFUNCTION(0, 0, 255, 1)
-        user32.UpdateLayeredWindow(self._hwnd, self._screen_dc, ctypes.byref(position), ctypes.byref(size),
-                                   self._mem_dc, ctypes.byref(source), 0, ctypes.byref(blend), 2)
+    def _pill_centre_y(self) -> float:
+        half = self._pill_h.at(self._now) * self._s / 2
+        return self._paint.pad + half if self._flip else self._h - self._paint.pad - half
 
-    # --- state ---
-
-    def _set(self, state: str, kind: str, label: str = "") -> None:
-        if state in ("recording", "idle", "error"):
-            self._text = ""
-        if self._state == "idle" and state != "idle":
-            self._place()
-            user32.SetWindowPos(self._hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)  # stay topmost
-        self._state, self._kind, self._label = state, kind, label
-
-    def _status(self, now: float) -> tuple[str, str]:
-        """What the pill shows: (view, label). Dictation takes priority over the meeting clock."""
-        if self._state != "idle":
-            return self._state, self._label
-        if self._meeting_writing:
-            return "working", "Writing meeting notes"
-        hover = self._hovering()
-        if self._meeting_started is not None:
-            elapsed = int(now - self._meeting_started)
-            return ("meeting_menu" if hover else "meeting"), f"{elapsed // 60:02d}:{elapsed % 60:02d}"
-        if self._offer:
-            return "offer", self._offer
-        return ("menu" if hover else "idle"), ""
+    def _pill_cx(self, width: float | None = None) -> float:
+        """Pill centre on the stage; in a corner spot the pill grows inward from the screen edge."""
+        half = (self._pill_w.at(self._now) if width is None else width) * self._s / 2
+        pad = self._paint.pad
+        return {"left": pad + half, "right": self._w - pad - half}.get(self._align, self._w / 2)
 
     # --- layout ---
 
-    def _layout(self, view: str, label: str) -> list[tuple]:
-        """The pill's contents, left to right. Segments are ("button", action, icon, text),
-        ("bars",), ("text", text, colour), ("dots",) or ("clock", text)."""
+    def _layout(self, view: str) -> tuple[tuple, ...]:
+        """The pill's contents, left to right. Segments are ("button", action, icon, text), ("bars",),
+        ("text", text, colour), ("detail", text, colour), ("icon", name, colour), ("tick",),
+        ("dots",) or ("clock", text)."""
         if view == "menu":
-            return [("button", "dictate", "mic", "Dictate"), ("button", "meeting", "rec", "Meeting")]
-        if view == "recording":
+            return ("button", "dictate", "mic", "Dictate"), ("button", "meeting", "rec", "Meeting")
+        if view in ("arming", "recording"):
+            segs = (("text", "Ask Claude", look.ASK), ("bars",)) if self._ask else (("bars",),)
             if self._manual:
-                return [("button", "cancel", "x", ""), ("bars",), ("button", "stop", "stop", "")]
-            return ([("text", "Ask Claude", _ACCENT["ask"])] if self._kind == "ask" else []) + [("bars",)]
-        if view == "meeting":
-            return [("clock", label)]
-        if view == "meeting_menu":
-            return [("clock", label), ("button", "open_meeting", "", "Open"),
-                    ("button", "stop_meeting", "stop", "Stop")]
-        if view == "offer":
-            return [("text", label, _TEXT), ("button", "take_notes", "rec", "Take notes"),
-                    ("button", "dismiss_offer", "x", "")]
+                segs = (("button", "cancel", "x", ""), *segs, ("button", "stop", "stop", ""))
+            return segs
         if view == "working":
-            return [("dots",), ("text", label, _TEXT)]
-        if view == "error":
-            return [("text", label, (255, 214, 214))]
-        return []
+            late = self._label and self._now - self._since >= _LABEL_AFTER
+            return (("dots",), ("text", self._label, look.TEXT)) if late else (("dots",),)
+        if view in ("writing", "writing_menu"):
+            segs = ("dots",), ("text", "Writing meeting notes", look.TEXT)
+            return (*segs, ("button", "dictate", "mic", "Dictate")) if view == "writing_menu" else segs
+        if view in ("meeting", "meeting_menu"):
+            elapsed = max(0, int(self._now - self._meeting_started))
+            clock = ("clock", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+            return (clock,) if view == "meeting" else (clock, ("button", "open_meeting", "", "Open"),
+                                                       ("button", "stop_meeting", "stop", "Stop"))
+        if view == "offer":
+            return (("text", f"{self._offer} call", look.TEXT), ("button", "take_notes", "rec", "Take notes"),
+                    ("button", "dismiss_offer", "x", ""))
+        if view == "done":
+            return (("tick",),)
+        return self._message if view in ("notice", "error") else ()
 
     def _seg_width(self, seg: tuple) -> float:
         """Width of a segment in logical pixels."""
-        measure = lambda text: self._f_label.getlength(text) / self._s  # noqa: E731
+        measure = lambda text: self._paint.label_font.getlength(text) / self._s  # noqa: E731
         kind = seg[0]
         if kind == "button":
             _, _, icon, text = seg
             return 24 + (20 if icon else 0) + measure(text) if text else 32
-        if kind == "bars":
-            return _BARS * 3 + (_BARS - 1) * 4 + 16
-        if kind == "text":
-            return min(measure(seg[1]), _W - 140) + 12
-        if kind == "dots":
-            return 24
-        return measure(seg[1]) + 28  # clock
+        if kind in _TEXT_LIMIT:
+            return min(measure(seg[1]), _TEXT_LIMIT[kind]) + (12 if kind == "text" else 6)
+        if kind == "clock":
+            return measure("0" * (len(seg[1]) - 1) + ":") + 28  # the same every second, so the pill keeps still
+        return {"bars": look.BARS_W + 16, "dots": 32, "icon": 20, "tick": 28}[kind]
 
-    def _targets(self, view: str, label: str) -> tuple[float, float]:
-        """Pill size in logical pixels for a view."""
-        if view == "idle":
-            return 46, 9
-        segs = self._layout(view, label)
-        width = sum(self._seg_width(seg) for seg in segs) + _GAP * (len(segs) - 1) + 2 * _PAD
-        return width, 30 if view == "meeting" else 40
-
-    def _spans(self, view: str, label: str) -> list[tuple[tuple, float, float]]:
-        """Each segment with its left edge and width in window pixels, at the pill's final size."""
-        segs = self._layout(view, label)
+    def _relayout(self, view: str) -> None:
+        """Compare what should be in the pill with what is, and start the moves and fades between them."""
+        segs = self._layout(view)
+        if (view == "idle", segs) == self._layout_now:
+            return
+        self._layout_now, self._dirty = (view == "idle", segs), True
         widths = [self._seg_width(seg) for seg in segs]
-        x = self._pill_cx(self._targets(view, label)[0]) - (sum(widths) + _GAP * (len(segs) - 1)) * self._s / 2
-        spans = []
-        for seg, width in zip(segs, widths):
-            spans.append((seg, x, width * self._s))
-            x += (width + _GAP) * self._s
-        return spans
+        content = sum(widths) + _GAP * (len(segs) - 1)
+        width, height = content + 2 * _PAD, 30 if view == "meeting" else look.PILL_H
+        if view == "idle":
+            width, height = _IDLE_SIZE
+        elif view == "working":  # one width for all steps; a shorter label must not make the pill shrink
+            width = self._label_width = max(_BASE_W, width, self._label_width)
+        now, growing = self._now, width > self._pill_w.at(self._now)
+        self._pill_w.to(width, now, self._time(_OPEN if growing else _CLOSE))
+        self._pill_h.to(height, now, self._time(_OPEN if growing else _CLOSE))
 
-    def _pill_centre_y(self) -> float:
-        pad = round(_SHADOW_PAD * self._s)
-        return pad + self._pill_h * self._s / 2 if self._flip else self._h - pad - self._pill_h * self._s / 2
+        x = self._pill_cx(width) - content * self._s / 2
+        self._spans, keep = [], set()
+        for seg, seg_width in zip(segs, widths):
+            self._spans.append((seg, x, seg_width * self._s))
+            key = seg[0] if seg[0] in ("bars", "dots", "clock", "tick") else seg
+            keep.add(key)
+            item = self._items.get(key)
+            if item is None or item.alpha.at(now) < 0.05:
+                item = self._items[key] = _Item(seg, _Tween(x), seg_width, _Tween(0.0))
+            item.seg, item.width = seg, seg_width
+            item.x.to(x, now, self._time(_OPEN))
+            item.alpha.to(1.0, now, self._time(0.09), self._time(0.04))
+            x += (seg_width + _GAP) * self._s
+        for key, item in self._items.items():
+            if key not in keep:
+                item.alpha.to(0.0, now, self._time(0.06))
 
-    def _pill_cx(self, width: float | None = None) -> float:
-        """Pill centre in window pixels; in a corner spot the pill grows inward from the screen edge."""
-        half = (self._pill_w if width is None else width) * self._s / 2
-        pad = round(_SHADOW_PAD * self._s)
-        return {"left": pad + half, "right": self._w - pad - half}.get(self._align, self._w / 2)
+    def _time(self, seconds: float) -> float:
+        """How long a movement takes: no time at all when Windows is set to show no animations."""
+        return seconds if self._motion else 0.0
+
+    # --- mouse (window procedure, main thread) ---
 
     def _hovering(self) -> bool:
         """True while the mouse is on or right around the pill (not the transcript card)."""
         if self._mouse is None:
             return False
         mx, my = self._mouse
-        reach = round(_SHADOW_PAD * self._s) + 52 * self._s
-        return (abs(mx - self._pill_cx()) < (self._pill_w / 2 + 16) * self._s
+        reach = self._paint.pad + 52 * self._s
+        return (abs(mx - self._pill_cx()) < (self._pill_w.at(self._now) / 2 + 16) * self._s
                 and (my < reach if self._flip else my > self._h - reach))
 
     def _hit(self) -> str:
@@ -484,16 +752,18 @@ class Overlay:
         mx, my = self._mouse
         if abs(my - self._pill_centre_y()) > 22 * self._s:
             return ""
-        for seg, x, width in self._spans(*self._view):
+        for seg, x, width in self._spans:
             if seg[0] == "button" and x <= mx <= x + width:
                 return seg[1]
         return ""
 
-    # --- mouse (window procedure, main thread) ---
-
-    def _on_message(self, hwnd, msg, wparam, lparam):
+    def _on_message(self, msg: int, wparam: int, lparam: int) -> int | None:
+        """The answer to a window message, or None for the default handling."""
+        if msg in (0x0200, 0x02A3, 0x0201, 0x0202, 0x0215):  # mouse: look again, but not faster than a frame
+            self._due = min(self._due, self._last_step + _FRAME)
         if msg == 0x0200:  # WM_MOUSEMOVE
-            self._mouse = (ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+            self._mouse = (ctypes.c_short(lparam & 0xFFFF).value + self._frame_box[0],
+                           ctypes.c_short((lparam >> 16) & 0xFFFF).value + self._frame_box[1])
             if self._press is not None:
                 cx, cy = _cursor()
                 dx, dy = cx - self._press[0], cy - self._press[1]
@@ -501,11 +771,9 @@ class Overlay:
                     self._dragging = True
                 if self._dragging:
                     self._move(self._clamp(self._press[2] + dx, self._press[3] + dy))
-                return 0
-            if not self._tracking:
+            elif not self._tracking:
                 self._tracking = True
-                track = _TRACKMOUSEEVENT(ctypes.sizeof(_TRACKMOUSEEVENT), 0x2, hwnd, 0)  # TME_LEAVE
-                user32.TrackMouseEvent(ctypes.byref(track))
+                self._win.watch_leave()
             return 0
         if msg == 0x02A3:  # WM_MOUSELEAVE
             self._mouse, self._tracking = None, False
@@ -514,42 +782,53 @@ class Overlay:
             if self._hovering() or self._hit():
                 self._glide = None
                 self._press = (*_cursor(), *self._origin)
-                self._dragging = False
-                user32.SetCapture(hwnd)
+                self._pressed, self._dragging = self._hit(), False
+                self._win.capture(True)
             return 0
         if msg == 0x0202:  # WM_LBUTTONUP
+            pressed, self._pressed = self._pressed, ""
             dragged, self._press, self._dragging = self._dragging, None, False
-            user32.ReleaseCapture()
+            self._win.capture(False)
             if dragged:
                 self._snap()
                 return 0
             action = self._hit()
-            if action:
+            if action and action == pressed:  # the buttons may have changed since the mouse went down
+                if action == "retry":
+                    self._post(self._rest)  # a second click must not start it twice
                 threading.Thread(target=self._on_action, args=(action,), daemon=True).start()
             return 0
-        if msg == 0x001F:  # WM_CANCELMODE
-            self._press, self._dragging = None, False
+        if msg == 0x0215 and self._press is not None:  # WM_CAPTURECHANGED: the mouse was taken away mid-press
+            self._press, self._pressed, self._dragging = None, "", False
+            self._post(self._place)
         if msg == 0x0021:  # WM_MOUSEACTIVATE: a click must never take focus from the app being typed into
             return 3  # MA_NOACTIVATE
-        if msg == 0x0020 and self._dragging:  # WM_SETCURSOR while dragging: the move cursor
-            user32.SetCursor(self._move_cursor)
+        if msg == 0x0020 and (self._dragging or self._hit()):  # WM_SETCURSOR
+            self._win.set_cursor(moving=self._dragging)
             return 1
-        if msg == 0x0020 and self._hit():  # WM_SETCURSOR
-            user32.SetCursor(self._hand)
-            return 1
-        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        if msg in (0x007E, 0x001A):  # WM_DISPLAYCHANGE, WM_SETTINGCHANGE: other screens, taskbar or animations
+            self._post(self._settings_changed)
+        return None
+
+    def _settings_changed(self) -> None:
+        self._motion = _animations_on()
+        if self._press is None:
+            self._glide = None
+            self._place()
 
     def _snap(self) -> None:
         """After a drag: glide to the nearest spot on the screen the pill was dropped on, and remember it."""
         point = _cursor()
         area = _work_area(point)
         spot = spot_for(point, area)
-        # Switching spot can move the pill inside the window; shift the window so it does not jump.
+        # Switching spot can move the pill on the stage; shift the stage so it does not jump.
         before = (self._origin[0] + self._pill_cx(), self._origin[1] + self._pill_centre_y())
         self._set_spot(spot)
-        self._move((round(before[0] - self._pill_cx()), round(before[1] - self._pill_centre_y())))
-        self._last_key = None  # redraw with the new layout
-        self._glide = self._spot_origin(spot, area)
+        self._origin = (round(before[0] - self._pill_cx()), round(before[1] - self._pill_centre_y()))
+        self._glide = _Tween(self._origin[0]), _Tween(self._origin[1])
+        now = time.monotonic()
+        for tween, end in zip(self._glide, self._spot_origin(spot, area)):
+            tween.to(end, now, self._time(_SLIDE))
         self._anchor = (spot, point)
         try:
             _POSITION_FILE.write_text(json.dumps({"spot": spot, "x": point[0], "y": point[1]}), encoding="utf-8")
@@ -558,212 +837,228 @@ class Overlay:
 
     # --- frame loop ---
 
-    def _tick(self) -> bool:
-        """Advance the animation and draw if needed. Returns True while things are moving."""
-        while True:
-            try:
-                self._q.get_nowait()()
-            except queue.Empty:
-                break
-        now = time.monotonic()
-        dt, self._last_frame = min(0.1, now - self._last_frame), now
-        if self._glide is not None and self._press is None:
-            ease = 1 - math.exp(-dt * 18)
-            (x, y), (tx, ty) = self._origin, self._glide
-            if abs(tx - x) <= 2 and abs(ty - y) <= 2:
-                self._move(self._glide)
-                self._glide = None
-            else:  # ease in, but always at least a pixel per frame so rounding cannot stall it
-                step = lambda a, b: a + (round((b - a) * ease) or (1 if b > a else -1 if b < a else 0))
-                self._move((step(x, tx), step(y, ty)))
-        if self._state == "error" and now > self._error_until:
-            self._set("idle", "dictate")
-        if self._offer and now > self._offer_until and not self._hovering():
-            self._offer = ""
+    def _safe_step(self, now: float) -> float:
+        """A step that cannot end the loop: a pill that misses a frame is better than no pill."""
+        try:
+            return self._step(now)
+        except Exception:
+            if now >= self._log_after:  # a lasting fault would otherwise fill the log
+                self._log_after = now + 30
+                log.exception("Could not draw the pill")
+            self._dirty, self._under = True, None
+            return now + 0.25
 
-        view, label = self._view = self._status(now)
-        visible = self._mode != "off" and (view != "idle" or self._mode == "always")
-        target_w, target_h = self._targets(view, label)
-        if not visible:
-            target_w, target_h = 46, 9
+    def _step(self, now: float) -> float:
+        """Apply changes, advance the animation and draw if needed. Returns when to call it again."""
+        dt, self._last_step, self._now = min(0.1, max(0.0, now - self._last_step)), now, now
+        while not self._q.empty():
+            self._dirty = True
+            self._q.get_nowait()()
+        self._expire()
+        self._check_mouse()
 
-        ease = 1 - math.exp(-dt * 16)
-        self._pill_w += (target_w - self._pill_w) * ease
-        self._pill_h += (target_h - self._pill_h) * ease
-        settled = abs(target_w - self._pill_w) < 0.5 and abs(target_h - self._pill_h) < 0.5
-        # Content fades in once the pill has nearly reached its size, and out immediately.
-        content_target = 1.0 if view != "idle" and abs(target_w - self._pill_w) < 12 else 0.0
-        self._content += (content_target - self._content) * (1 - math.exp(-dt * 20))
-        want_bubble = bool(self._text) and view in ("recording", "working")
-        self._bubble_alpha += ((1.0 if want_bubble else 0.0) - self._bubble_alpha) * (1 - math.exp(-dt * 14))
-        level = min(1.0, (self._get_level() ** 0.5) * 2.0) if view == "recording" else 0.0
-        self._level += (level - self._level) * (1 - math.exp(-dt * (30 if level > self._level else 9)))
+        self._view = view = self._current_view()
+        self._relayout(view)
+        visible = view != "idle" or self._mode == "always"
+        self._opacity.to(1.0 if visible else 0.0, now, 0.0 if visible else self._time(_CLOSE))
+        hovered = self._hit()
+        if hovered != self._hovered:
+            self._hovered, self._dirty = hovered, True
+        self._follow_text(view)
+        live = view in ("arming", "recording") or (view == "working" and self._motion)
+        if view in ("arming", "recording"):
+            self._follow_voice(dt)
+        slow = view in ("meeting", "meeting_menu", "writing", "writing_menu") and self._motion
 
-        if visible != self._shown and (visible or settled):
-            self._shown = visible
-            user32.ShowWindow(self._hwnd, 4 if visible else 0)  # show without activating
-        if not self._shown:
-            return False
+        glide = self._glide if self._press is None else None
+        if glide is not None:
+            self._origin = round(glide[0].at(now)), round(glide[1].at(now))
+        tweens = [self._pill_w, self._pill_h, self._opacity, self._card_alpha, self._card_lines, *(glide or ()),
+                  *(tween for item in self._items.values() for tween in (item.x, item.alpha))]
+        ticking = view == "done" and now - self._since < 0.25
+        moving = ticking or any(t.active(now) for t in tweens) or (self._motion and self._card.fading(now))
+        if glide is not None and not moving:
+            self._glide = None
+        self._items = {k: i for k, i in self._items.items() if i.alpha.end or i.alpha.active(now)}
 
-        animated = view in ("recording", "working", "meeting", "meeting_menu")
-        moving = (self._glide is not None or not settled or animated or abs(content_target - self._content) > 0.01
-                  or abs((1.0 if want_bubble else 0.0) - self._bubble_alpha) > 0.01)
-        key = (view, label, self._kind, self._hit(), self._text if want_bubble else "", round(self._pill_w, 1),
-               round(self._pill_h, 1), round(self._content, 2), round(self._bubble_alpha, 2),
-               int(now * 30) if animated else 0)
-        if key != self._last_key:
-            self._last_key = key
-            self._present(self._render(view, label, now))
-        return moving
+        if self._shown or visible:
+            if (self._dirty or moving or self._was_moving or live
+                    or (slow and now - self._last_draw >= _SLOW - _FRAME / 2)):
+                self._dirty, self._last_draw = False, now
+                self._draw(now)
+            if visible != self._shown and (visible or not moving):
+                self._shown = visible
+                self._win.show(visible)
+        self._was_moving = moving
+        return self._next_due(now, live or moving, slow)
+
+    def _next_due(self, now: float, live: bool, slow: bool) -> float:
+        if live or self._was_moving:
+            due = self._due + _FRAME  # keep to the beat, whatever the drawing took
+            return due if now < due <= now + _FRAME else now + _FRAME
+        due = self._until
+        if slow or self._mouse is not None:
+            due = min(due, now + _SLOW)
+        if self._offer:
+            due = min(due, self._offer_until)
+        if self._meeting_started is not None:
+            due = min(due, now + 1 - (now - self._meeting_started) % 1)
+        if self._state == "working" and now - self._since < _LABEL_AFTER:
+            due = min(due, self._since + _LABEL_AFTER)
+        return max(due, now + 0.001)
+
+    def _expire(self) -> None:
+        if self._now >= self._until:
+            if self._state == "error" and self._hovering():
+                self._until = self._now + 0.5
+            else:
+                self._rest()
+        if self._offer and self._now >= self._offer_until:
+            if self._state == "idle" and self._hovering():
+                self._offer_until = self._now + 0.5
+            else:
+                self._offer = ""
+
+    def _check_mouse(self) -> None:
+        """Forget the mouse when the window shrank away from under it, which Windows does not always report."""
+        if self._mouse is None or self._press is not None:
+            return
+        x, y, width, height = self._frame_box
+        cx, cy = _cursor()
+        if not (0 <= cx - self._origin[0] - x < width and 0 <= cy - self._origin[1] - y < height):
+            self._mouse, self._tracking = None, False
+
+    def _follow_text(self, view: str) -> None:
+        show = bool(self._text) and view in ("recording", "working")
+        if show:
+            if self._fresh_text:
+                self._card.clear()
+                self._fresh_text = False
+            moved = self._card.set_text(self._text, self._now)
+            lines = len(self._card.lines)
+            if self._card_alpha.at(self._now) < 0.02:
+                self._card_lines = _Tween(lines)
+            elif self._card_lines.at(self._now) + moved >= look.MAX_LINES:
+                self._card_lines.shift(moved)  # lines came or went above what is shown, which must stay still
+            self._card_lines.to(lines, self._now, self._time(_CLOSE))
+        self._card_alpha.to(1.0 if show else 0.0, self._now, self._time(0.12 if show else 0.09))
+
+    def _follow_voice(self, dt: float) -> None:
+        """Bars show the last moments of the voice: the newest in the middle, moving outward."""
+        level = self._get_level() if self._view == "recording" else 0.0
+        self._heard = self._heard or level >= _SIGNAL
+        silent = self._view == "recording" and not self._heard and self._now - self._since >= _SILENT_AFTER
+        self._levels.appendleft(loudness(level))
+        for i, gain in enumerate(_BAR_GAIN):
+            target = self._levels[3 * abs(i - look.BARS // 2)] * gain
+            speed = _ATTACK if target > self._bars[i] else _RELEASE
+            self._bars[i] += (target - self._bars[i]) * (1 - math.exp(-dt / speed))
+        colour = look.AMBER if silent else look.ASK if self._ask else look.WHITE
+        target = (*colour, 0.4 if self._view == "arming" else 1.0)
+        ease = 1 - math.exp(-dt * 25) if self._motion else 1.0
+        self._tint = tuple(a + (b - a) * ease for a, b in zip(self._tint, target))
 
     # --- drawing ---
 
-    def _surface(self, width: float, height: float, radius: float, fill: tuple[int, int, int],
-                 edge: tuple[int, int, int, int] = _EDGE, alpha: int = _SURFACE_ALPHA) -> Image.Image:
-        """A rounded, softly shadowed surface, padded by _SHADOW_PAD on every side."""
-        s, pad = self._s, round(_SHADOW_PAD * self._s)
-        w, h = max(2, round(width * s)), max(2, round(height * s))
-        out = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
-        shadow = Image.new("L", out.size, 0)
-        offset = round(4 * s)
-        ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + offset, pad + w, pad + h + offset),
-                                                 radius=radius * s, fill=110)
-        out.putalpha(shadow.filter(ImageFilter.GaussianBlur(7 * s)))
-        big = Image.new("RGBA", (w * _SS, h * _SS), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(big)
-        r = radius * s * _SS
-        draw.rounded_rectangle((0, 0, w * _SS - 1, h * _SS - 1), radius=r, fill=(*fill, alpha))
-        draw.rounded_rectangle((0, 0, w * _SS - 1, h * _SS - 1), radius=r, outline=edge,
-                               width=max(1, round(s * _SS)))
-        out.alpha_composite(big.reduce(_SS), (pad, pad))
-        return out
+    def _draw(self, now: float) -> None:
+        """Draw the pill and the live text, and show that part of the stage."""
+        paint, pad = self._paint, self._paint.pad
+        width, height = round(self._pill_w.at(now) * self._s), round(self._pill_h.at(now) * self._s)
+        frame = paint.pill(width, height)
+        x = round(self._pill_cx() - width / 2) - pad
+        y = 0 if self._flip else self._h - pad - height - pad
+        self._draw_items(frame, x, y, height, now)
 
-    def _wrap(self, text: str, max_width: float) -> list[str]:
-        lines, line = [], ""
-        for word in text.split():
-            candidate = f"{line} {word}".strip()
-            if line and self._f_text.getlength(candidate) > max_width:
-                lines.append(line)
-                line = word
-            else:
-                line = candidate
-        if line:
-            lines.append(line)
-        return lines
-
-    def _bubble(self, text: str) -> Image.Image:
-        """The transcript card: the last few lines, the oldest one dimmed when text is cut."""
-        if self._bubble_cache and self._bubble_cache[0] == text:
-            return self._bubble_cache[1]
-        s = self._s
-        lines = self._wrap(text, (_W - 110) * s)
-        cut = len(lines) > _MAX_LINES
-        lines = lines[-_MAX_LINES:]
-        line_h = round(23 * s)
-        text_w = max(self._f_text.getlength(line) for line in lines)
-        pad_x, pad_y = 18 * s, 12 * s
-        width, height = text_w + 2 * pad_x, line_h * len(lines) + 2 * pad_y
-        card = self._surface(width / s, height / s, 18, _SURFACE)
-        layer = Image.new("RGBA", card.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(layer)
-        pad = round(_SHADOW_PAD * s)
-        for i, line in enumerate(lines):
-            color = (*_MUTED, 255) if cut and i == 0 else (*_TEXT, 255)
-            draw.text((card.width / 2, pad + pad_y + i * line_h + line_h / 2), _bidi(line),
-                      font=self._f_text, fill=color, anchor="mm")
-        card.alpha_composite(layer)
-        self._bubble_cache = (text, card)
-        return card
-
-    def _render(self, view: str, label: str, now: float) -> Image.Image:
-        s = self._s
-        frame = Image.new("RGBA", (self._w, self._h), (0, 0, 0, 0))
-        pad = round(_SHADOW_PAD * s)
-        pw, ph = self._pill_w, self._pill_h
-        resting = ph < 12
-        fill = _ERROR_SURFACE if view == "error" else _SURFACE
-        edge = (*_RED, 150) if view == "error" else (255, 255, 255, 70) if resting else _EDGE
-        pill = self._surface(pw, ph, ph / 2, fill, edge, alpha=170 if resting else _SURFACE_ALPHA)
-        left = round(self._pill_cx() - pill.width / 2)
-        top = 0 if self._flip else self._h - pill.height  # the shadow padding doubles as the margin
-        frame.alpha_composite(pill, (left, top))
-
-        if self._content > 0.02 and view != "idle":
-            layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
-            self._draw_content(ImageDraw.Draw(layer), view, label, now)
-            if self._content < 0.99:
-                layer.putalpha(layer.getchannel("A").point(lambda a: int(a * self._content)))
-            frame.alpha_composite(layer)
-
-        if self._bubble_alpha > 0.02 and self._text:
-            card = self._bubble(self._text)
-            if self._bubble_alpha < 0.99:
+        alpha, at = self._card_alpha.at(now), (0, 0)
+        box = (x, y, *frame.size)
+        if alpha > 0.02 and self._card.lines:
+            card = self._card.render(self._card_lines.at(now), now, self._motion)
+            lift = round((1 - alpha) * 6 * self._s) * (-1 if self._flip else 1)  # settles as it fades in
+            gap = round(_CARD_GAP * self._s)
+            card_y = (y + pad + height + gap if self._flip else y + pad - gap - (card.height - 2 * pad)) - pad + lift
+            card_x = {"left": 0, "right": self._w - card.width}.get(self._align, (self._w - card.width) // 2)
+            if alpha < 0.996:
                 card = card.copy()
-                card.putalpha(card.getchannel("A").point(lambda a: int(a * self._bubble_alpha)))
-            lift = round((1 - self._bubble_alpha) * 8 * s)  # slides into place as it fades in
-            if self._flip:  # pill at the top of the screen: the text goes below it
-                y = min(self._h - card.height, top + round(ph * s) + round(10 * s) - lift)
+                card.putalpha(look.faded(card.getchannel("A"), alpha))
+            left, top = min(x, card_x), min(y, card_y)
+            size = (max(x + frame.width, card_x + card.width) - left,
+                    max(y + frame.height, card_y + card.height) - top)
+            place, pill_at = (card_x, card_y, *box), (x - left, y - top)
+            if self._under and self._under[0] is card and self._under[1] == place:
+                # Only the pill changed, which is most frames: draw and send just that part.
+                part = self._under[2].copy()
+                part.alpha_composite(frame)
+                frame, at = part, pill_at
             else:
-                y = max(0, top + pad - round(10 * s) - (card.height - pad) + lift)
-            x = {"left": 0, "right": self._w - card.width}.get(self._align, (self._w - card.width) // 2)
-            frame.alpha_composite(card, (x, y))
-        return frame
+                stage = Image.new("RGBA", size)
+                stage.paste(card, (card_x - left, card_y - top))
+                behind = stage.crop((*pill_at, pill_at[0] + frame.width, pill_at[1] + frame.height))
+                self._under = card, place, behind
+                stage.alpha_composite(frame, pill_at)
+                frame = stage
+            box = (left, top, *size)
+        else:
+            self._under = None
+        self._frame_box = box
+        self._win.present(frame, (self._origin[0] + box[0], self._origin[1] + box[1], box[2], box[3]),
+                          self._opacity.at(now), at)
 
-    def _draw_content(self, draw: ImageDraw.ImageDraw, view: str, label: str, now: float) -> None:
-        s, cy = self._s, self._pill_centre_y()
-        accent = _ACCENT[self._kind]
-        hovered = self._hit()
-        for seg, x, width in self._spans(view, label):
-            kind = seg[0]
+    def _draw_items(self, frame: Image.Image, left: int, top: int, height: int, now: float) -> None:
+        s, paint = self._s, self._paint
+        cy = paint.pad + height / 2
+        # Nothing may stick out of a pill that is still growing or already closing.
+        inset = paint.pad + round(4 * s)
+        clip = (inset, paint.pad, frame.width - inset, paint.pad + height)
+        for item in self._items.values():
+            seg, kind, x, alpha = item.seg, item.seg[0], item.x.at(now) - left, item.alpha.at(now)
             if kind == "button":
                 _, action, icon, text = seg
-                if action == hovered:
-                    draw.rounded_rectangle((x, cy - 15 * s, x + width, cy + 15 * s), radius=15 * s,
-                                           fill=(255, 255, 255, 36))
-                ix = x + (12 * s if text else width / 2 - 6 * s)  # left edge of a 12 px icon box
-                mid = ix + 6 * s
-                if icon == "mic":
-                    draw.rounded_rectangle((mid - 3 * s, cy - 7 * s, mid + 3 * s, cy + 2 * s), radius=3 * s,
-                                           fill=(*_TEXT, 255))
-                    draw.arc((mid - 6 * s, cy - 5 * s, mid + 6 * s, cy + 5.5 * s), start=20, end=160,
-                             fill=(*_TEXT, 255), width=max(1, round(1.5 * s)))
-                    draw.line((mid, cy + 5.5 * s, mid, cy + 8 * s), fill=(*_TEXT, 255), width=max(1, round(1.5 * s)))
-                elif icon == "rec":
-                    draw.ellipse((mid - 5 * s, cy - 5 * s, mid + 5 * s, cy + 5 * s), fill=(*_RED, 255))
-                elif icon == "stop":
-                    draw.rounded_rectangle((mid - 5 * s, cy - 5 * s, mid + 5 * s, cy + 5 * s), radius=2.5 * s,
-                                           fill=(*_RED, 255))
-                elif icon == "x":
-                    line = max(1, round(1.8 * s))
-                    draw.line((mid - 4 * s, cy - 4 * s, mid + 4 * s, cy + 4 * s), fill=(*_MUTED, 255), width=line)
-                    draw.line((mid - 4 * s, cy + 4 * s, mid + 4 * s, cy - 4 * s), fill=(*_MUTED, 255), width=line)
+                hovered = action == self._hovered
+                if hovered or action == "retry":  # the only button beside a message, so it needs its own shape
+                    shape = paint.blob(round(item.width * s), round(26 * s))
+                    look.stamp(frame, shape, x, cy - shape.height / 2, look.WHITE,
+                               alpha * (0.2 if hovered else 0.1), clip)
+                if icon:
+                    colour = look.MUTED if icon == "x" else look.TEXT if icon == "mic" else look.RED
+                    mask = paint.icon(icon)
+                    look.stamp(frame, mask, x + (10 * s if text else (item.width * s - mask.width) / 2),
+                               cy - mask.height / 2, colour, alpha, clip)
                 if text:
-                    draw.text((x + (32 if icon else 12) * s, cy - s), text, font=self._f_label,
-                              fill=(*_TEXT, 255), anchor="lm")
+                    self._draw_label(frame, text, x + (32 if icon else 12) * s, cy, look.TEXT, alpha, clip)
             elif kind == "bars":
-                bar_w, gap = 3 * s, 4 * s
-                bx = x + (width - (_BARS * bar_w + (_BARS - 1) * gap)) / 2
-                for i in range(_BARS):
-                    # Bars in the middle swing widest; each one moves at its own pace.
-                    envelope = 0.45 + 0.55 * math.sin(math.pi * (i + 0.5) / _BARS)
-                    wobble = 0.6 + 0.4 * math.sin(now * (7.0 + i * 1.3) + i * 1.7)
-                    half = (2.0 + self._level * 11.5 * envelope * wobble) * s
-                    draw.rounded_rectangle((bx, cy - half, bx + bar_w, cy + half), radius=bar_w / 2,
-                                           fill=(*accent, 255))
-                    bx += bar_w + gap
-            elif kind == "text":
-                text = seg[1]
-                while len(text) > 4 and self._f_label.getlength(text) > width - 10 * s:
-                    text = text[:-4] + "…"
-                draw.text((x + 6 * s, cy - s), text, font=self._f_label, fill=(*seg[2], 255), anchor="lm")
+                colour = tuple(round(v) for v in self._tint[:3])
+                paint.bars(frame, x + 8 * s, cy, self._bars, colour, alpha * self._tint[3], clip)
             elif kind == "dots":
-                for i in range(3):
-                    pulse = 0.5 + 0.5 * math.sin(now * 6.0 - i * 0.9)
-                    r = (2.0 + 0.9 * pulse) * s
-                    dot_x = x + 5 * s + i * 7 * s
-                    draw.ellipse((dot_x - r, cy - r, dot_x + r, cy + r), fill=(*accent, int(110 + 145 * pulse)))
+                phase = (now - self._since) * 4.5 if self._motion else math.pi / 2
+                paint.dots(frame, x + 4.5 * s, cy, phase, look.ASK if self._ask else look.WHITE, alpha, clip)
+            elif kind in _TEXT_LIMIT:
+                self._draw_label(frame, seg[1], x + (6 * s if kind == "text" else 0), cy, seg[2], alpha, clip,
+                                 _TEXT_LIMIT[kind])
+            elif kind == "icon":
+                mask = paint.icon(seg[1])
+                look.stamp(frame, mask, x + 6 * s, cy - mask.height / 2, seg[2], alpha, clip)
+            elif kind == "tick":
+                progress = min(1.0, max(0.0, (now - self._since - 0.03) / 0.16)) if self._motion else 1.0
+                mask = paint.icon("tick", round(1 - (1 - progress) ** 2, 1))
+                look.stamp(frame, mask, x + 6 * s, cy - mask.height / 2, look.GREEN, alpha, clip)
             else:  # clock
-                pulse = 0.5 + 0.5 * math.sin(now * 3.0)
-                r = 4 * s
-                draw.ellipse((x + 6 * s, cy - r, x + 6 * s + 2 * r, cy + r), fill=(*_RED, int(120 + 135 * pulse)))
-                draw.text((x + 22 * s, cy - s), seg[1], font=self._f_label, fill=(*_TEXT, 255), anchor="lm")
+                pulse = 0.5 + 0.5 * math.sin(now * 3.0) if self._motion else 1.0
+                dot = paint.blob(round(8 * s), round(8 * s))
+                look.stamp(frame, dot, x + 6 * s, cy - dot.height / 2, look.RED, alpha * (0.5 + 0.5 * pulse), clip)
+                self._draw_label(frame, seg[1], x + 22 * s, cy, look.TEXT, alpha, clip)
+
+    def _draw_label(self, frame: Image.Image, text: str, x: float, cy: float, colour: look.Colour, alpha: float,
+                    clip: look.Box, limit: float = 1e6) -> None:
+        mask = self._paint.label(text, limit)
+        look.stamp(frame, mask, x, cy - mask.height / 2 - self._s, colour, alpha, clip)
+
+
+def _spot_layout(spot: str) -> tuple[bool, str]:
+    """(at the top, left | centre | right) for a snap spot."""
+    row, col = spot.split("-")
+    return row == "top", col
+
+
+def loudness(level: float) -> float:
+    """A peak level (0..1) as bar height (0..1), by ear: from room noise at -46 dB to a loud voice at -12."""
+    return min(1.0, max(0.0, (20 * math.log10(max(level, 1e-6)) + 46) / 34))

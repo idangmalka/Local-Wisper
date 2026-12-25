@@ -1,6 +1,6 @@
 """The app in focus: its friendly name, and the text selected in it.
 
-Only the app name is ever sent to Claude, never the window title (titles hold email
+Only the app name is ever sent to the model, never the window title (titles hold email
 subjects and document names).
 """
 
@@ -19,21 +19,23 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
-import pyperclip
-
-from . import keys
+from . import clipboard, keys
+from .clipboard import ClipboardError
 
 log = logging.getLogger(__name__)
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 version = ctypes.WinDLL("version", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetClipboardOwner.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
 _ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumChildWindows.argtypes = [wintypes.HWND, _ENUM_PROC, wintypes.LPARAM]
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -41,6 +43,13 @@ kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
                                                 ctypes.POINTER(wintypes.DWORD)]
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                         ctypes.POINTER(wintypes.DWORD)]
+advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
 version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
 version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
 version.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
@@ -171,6 +180,51 @@ def foreground_app() -> ForegroundApp | None:
     except OSError:
         name = Path(path).stem
     return ForegroundApp(hwnd, pid, Path(path).name if path else "", name, _class_name(hwnd))
+
+
+def in_front(app: ForegroundApp) -> bool:
+    """Whether the app's window, or a popup belonging to it, is the one in front."""
+    owner = user32.GetAncestor(app.hwnd, 3)  # GA_ROOTOWNER
+    return bool(owner) and owner == user32.GetAncestor(user32.GetForegroundWindow(), 3)
+
+
+# --- administrator windows -----------------------------------------------------
+
+
+def _integrity(pid: int) -> int:
+    """The process's integrity level. PermissionError if Windows refuses, other OSError if it is gone."""
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    token = wintypes.HANDLE()
+    try:
+        if not advapi32.OpenProcessToken(handle, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            raise ctypes.WinError(ctypes.get_last_error())
+        label = (ctypes.c_void_p * 16)()  # TOKEN_MANDATORY_LABEL: a pointer to the SID, then the SID itself
+        if not advapi32.GetTokenInformation(token, 25, label, ctypes.sizeof(label),  # TokenIntegrityLevel
+                                            ctypes.byref(wintypes.DWORD())):
+            raise ctypes.WinError(ctypes.get_last_error())
+        last = advapi32.GetSidSubAuthorityCount(label[0])[0] - 1
+        return advapi32.GetSidSubAuthority(label[0], last)[0]
+    finally:
+        if token:
+            kernel32.CloseHandle(token)
+        kernel32.CloseHandle(handle)
+
+
+@functools.lru_cache(maxsize=1)
+def _own_integrity() -> int:
+    return _integrity(os.getpid())
+
+
+def is_elevated(app: ForegroundApp) -> bool:
+    """Whether the app runs above our own level: Windows silently drops keys we send to it."""
+    try:
+        return _integrity(app.pid) > _own_integrity()
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def copy_fallback_allowed(app: ForegroundApp) -> tuple[bool, str]:
@@ -319,30 +373,52 @@ def copy_selection(app: ForegroundApp, wait: float = 0.5) -> str | None:
     if not allowed:
         log.info("Not sending Ctrl+C to read the selection: %s", reason)
         return None
+    before_save = clipboard.sequence_number()
+    previous = clipboard.save()  # can take a moment, so before the checks: Ctrl+C in a terminal stops programs
     if not keys.wait_for_modifiers_released():
         log.info("Not sending Ctrl+C: modifier keys are still held")
         return None
     if user32.GetForegroundWindow() != app.hwnd:
         log.info("Not sending Ctrl+C: the window in front changed")
         return None
-    try:
-        previous = pyperclip.paste()
-    except pyperclip.PyperclipException:
-        previous = ""
-    sequence = user32.GetClipboardSequenceNumber()
+    if previous is None:
+        log.warning("The clipboard could not be saved, so reading the selection replaces it")
+    sequence = clipboard.sequence_number()
+    if sequence != (previous and previous.sequence or before_save):
+        log.info("Not sending Ctrl+C: something was copied just now, which it would replace")
+        return None
     keys.send_copy()
     deadline = time.monotonic() + wait
-    while user32.GetClipboardSequenceNumber() == sequence:
+    while (first := clipboard.sequence_number()) == sequence:
         if time.monotonic() > deadline:
             return None  # nothing selected: the app copied nothing, the clipboard is untouched
         time.sleep(0.01)
     time.sleep(0.03)  # some apps put several formats on the clipboard one after another
-    try:
-        return pyperclip.paste() or None
-    except pyperclip.PyperclipException:
+    copied = clipboard.sequence_number()
+    owner = _copied_by(app)
+    # A second change may be the app adding formats, but only if the clipboard is known to be the app's.
+    ours = in_front(app) and (owner is True or (owner is None and copied == first))
+    if not ours:
+        log.info("Something else was copied at the same moment; not using it as the selection")
         return None
-    finally:
-        pyperclip.copy(previous or "")  # an image or file on the clipboard cannot be restored
+    try:
+        return clipboard.read_copied(copied, previous) or None
+    except ClipboardError as exc:
+        log.warning("Could not read the copied selection: %s", exc)
+        return None
+
+
+def _copied_by(app: ForegroundApp) -> bool | None:
+    """Whether the clipboard's contents come from the app; None if that cannot be told for sure (no owner, or
+    another process of the same program)."""
+    owner = user32.GetClipboardOwner()
+    pid = _window_pid(owner) if owner else 0
+    if not pid:
+        return None
+    if pid == app.pid:
+        return True
+    exe = Path(_process_path(pid)).name.lower()
+    return None if not exe or not app.exe or exe == app.exe.lower() else False
 
 
 def selected_text(app: ForegroundApp | None, max_chars: int) -> str:

@@ -1,4 +1,4 @@
-"""Questions about meetings, answered by Claude from the notes and transcripts only:
+"""Questions about meetings, answered from the notes and transcripts only:
 about one meeting (live or saved), or across every saved meeting at once."""
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from .meeting import list_meetings, load_meeting, meeting_context
 
 log = logging.getLogger(__name__)
 
-MAX_CHARS = 300_000  # per request; Haiku could take more, but this keeps answers quick and cheap
 MAX_QUESTION = 2000
 MAX_THREAD = 8  # earlier questions and answers sent along with a follow-up
 _SOURCES = re.compile(r"^\s*\**SOURCES:?\**\s*(.*?)\s*$", re.IGNORECASE | re.MULTILINE)
@@ -36,19 +35,25 @@ def _thread(raw: object) -> list[tuple[str, str]]:
 def ask_one(cfg: Config, meeting: dict, question: str, thread: object = None) -> dict:
     """Answer about one meeting (a load_meeting() or MeetingRecorder.snapshot() dict)."""
     if not cfg.claude_enabled:
-        return {"error": "Claude is turned off in config.toml"}
+        return {"error": "The language model is turned off in Settings"}
     header = f"Title: {meeting['title']}\nStarted: {_stamp(meeting['when'])}\n"
-    context = header + meeting_context(meeting, MAX_CHARS - len(header))
     brain = Brain(cfg)  # one per request: the window may ask several questions at once
-    answer = brain.ask_meeting(context, question.strip()[:MAX_QUESTION], _thread(thread))
+    question, turns = question.strip()[:MAX_QUESTION], _thread(thread)
+    room = brain.room() - len(header) - len(question)
+    while turns and sum(len(q) + len(a) for q, a in turns) > room // 4:
+        turns.pop(0)  # the meeting matters more than the oldest questions
+    room -= sum(len(q) + len(a) for q, a in turns)
+    answer = brain.ask_meeting(header + meeting_context(meeting, room), question, turns)
     return {"answer": answer} if answer else {"error": brain.last_error or "No answer"}
 
 
 def ask_all(cfg: Config, question: str) -> dict:
-    """Answer across saved meetings, newest first, as many as fit in MAX_CHARS."""
+    """Answer across saved meetings, newest first, as many as the model can take at once."""
     if not cfg.claude_enabled:
-        return {"error": "Claude is turned off in config.toml"}
+        return {"error": "The language model is turned off in Settings"}
     summaries = list_meetings(cfg)
+    brain = Brain(cfg)
+    room = brain.room() - min(len(question), MAX_QUESTION) - 500
     blocks, included, total = [], [], 0
     stopped_at = len(summaries)
     for i, summary in enumerate(summaries):
@@ -59,9 +64,9 @@ def ask_all(cfg: Config, question: str) -> dict:
         title = meeting["title"].replace('"', "'")
         opening = f'<meeting number="{number}" title="{title}" started="{_stamp(meeting["when"])}">\n'
         # The newest meeting always goes in, shortened if it alone is too long.
-        body = meeting_context(meeting, None if included else MAX_CHARS - len(opening) - 20)
+        body = meeting_context(meeting, None if included else room - len(opening) - 20)
         block = f"{opening}{body}\n</meeting>"
-        if included and total + len(block) > MAX_CHARS:
+        if included and total + len(block) > room:
             stopped_at = i
             break
         blocks.append(block)
@@ -76,7 +81,6 @@ def ask_all(cfg: Config, question: str) -> dict:
         note = (f"Only the {len(included)} most recent meetings fit in this request. {len(omitted)} older "
                 f"meetings, from {_stamp(omitted[0]['when'])} and earlier, were left out, so do not claim "
                 "something was never discussed: it may be in those older meetings.")
-    brain = Brain(cfg)
     answer = brain.ask_meetings("\n\n".join(blocks), question.strip()[:MAX_QUESTION], note)
     if not answer:
         return {"error": brain.last_error or "No answer"}

@@ -5,44 +5,48 @@
 # Hold these keys to record; release to transcribe and paste at the cursor.
 # Key names: ctrl, lctrl, rctrl, win, alt, lalt, ralt, shift, capslock, f1..f24
 dictate = "ctrl+alt"
-# Hold this key as well to talk to Claude instead of dictating:
-# what you say is treated as an instruction and Claude's answer is pasted.
+# Hold this key as well to ask instead of dictating:
+# what you say is treated as an instruction and the answer is pasted.
 ask_modifier = "win"
 
 [speech]
 server = "http://localhost:13305/v1"
 model = "Whisper-Large-v3-Turbo"
-# "auto" detects the language of each recording. Set "en", "he", ... to force one.
-language = "auto"
+# A fixed language is one quick pass. "auto" guesses the language each time, which takes about
+# twice as long.
+language = "en"
 # Names and jargon Whisper should spell correctly, as one comma-separated line.
 # The words in your personal dictionary are added to these automatically.
 vocabulary = ""
-# Recordings detected as Hebrew are transcribed again by this Hebrew-tuned model (ivrit.ai),
-# which makes about half as many mistakes in Hebrew. English stays on the model above.
-# Empty = off.
+# Only used, and only loaded, when the language is "auto" or "he". Empty = off.
 hebrew_model = "Whisper-Large-v3-Turbo-ivrit"
 
+[mac]
+# The model that tidies dictation, answers requests and writes meeting notes: LM Studio on your
+# Mac, over Tailscale. If LM Studio asks for a key, add it under Settings > Mac key.
+server = "https://idans-mac-studio.tail801509.ts.net"
+model = "qwen/qwen3.5-4b"
+
 [claude]
-# false = paste the raw Whisper text, fully offline.
+# false = no language model at all: paste exactly what Whisper heard.
 enabled = true
-# NVIDIA's hosted API is used first when NVIDIA_API_KEY is in .env; Claude (the model above,
-# ANTHROPIC_API_KEY) is the back-up when there is no NVIDIA key or the NVIDIA call fails.
+# true = ask Claude when the Mac does not answer. Your words then go to Anthropic. Needs
+# ANTHROPIC_API_KEY in .env.
+backup = false
 model = "claude-haiku-5-5"
-# Any chat model id from build.nvidia.com (copy it from the model page's "View Code" button).
-nvidia_model = "nvidia/nemotron-3-ultra-550b-a55b"
-# Tried when the model above fails. Empty = go straight to Claude.
-nvidia_fallback_model = ""
-# In ask mode, also send the current clipboard text to Claude as context
+# In ask mode, also send the current clipboard text as context
 # ("reply to this", "summarize this"). Off by default: the clipboard can hold secrets.
 ask_uses_clipboard = false
-# In ask mode, if text is selected, Claude edits it by your instruction ("make this more
+# In ask mode, if text is selected, it is edited by your instruction ("make this more
 # formal", "translate to English") and the result replaces the selection.
 use_selection = true
-# Tell Claude which app you are typing in (only its name, e.g. "Slack", never the window
+# Tell the model which app you are typing in (only its name, e.g. "Slack", never the window
 # title) so the style fits: casual in chat, full sentences in email, verbatim in code.
 app_aware = true
 
 [app]
+# Part of a microphone's name, to always use that one. Empty = the Windows default.
+microphone = ""
 sounds = true
 # true = the microphone stays open so the first word is never clipped
 # (Windows will show the mic-in-use indicator all the time).

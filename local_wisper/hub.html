@@ -201,7 +201,7 @@
   <nav id="nav"></nav>
   <div class="foot"><button class="item" id="historyBtn"><b>Dictation history</b><small>Everything pasted by the hotkey</small></button>
     <button class="item" id="dictionaryBtn" data-page="dictionary"><b>Dictionary</b><small>Names, jargon and snippets</small></button>
-    <button class="item" id="settingsBtn" data-page="settings"><b>Settings</b><small>Hotkey, Claude, speech engine</small></button></div>
+    <button class="item" id="settingsBtn" data-page="settings"><b>Settings</b><small>Hotkey, clean-up, speech engine</small></button></div>
 </aside>
 <main id="main"></main>
 
@@ -228,7 +228,7 @@ const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "
 const day = (epoch) => new Date(epoch * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const elapsed = (start) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - start)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 
-// Minimal Markdown for the notes Claude writes: headings, bullets, checkboxes, bold.
+// Minimal Markdown for the notes: headings, bullets, checkboxes, bold.
 function markdown(md) {
   const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   let html = "", list = false;
@@ -431,7 +431,7 @@ function renderLive(fresh) {
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";
   $("#notesState").textContent = live.status === "writing" ? "finalising…" : live.notes ? "updates as you go" : "";
   const notes = live.notes ? markdown(live.notes)
-    : `<div class="empty">${state.claude ? "A running summary appears here after the first minute and keeps updating." : "Claude is turned off, so only the transcript is saved."}</div>`;
+    : `<div class="empty">${state.claude ? "A running summary appears here after the first minute and keeps updating." : "The clean-up model is turned off, so only the transcript is saved."}</div>`;
   if ($("#notes").dataset.src !== live.notes) { $("#notes").innerHTML = notes; $("#notes").dataset.src = live.notes; }
 }
 
@@ -453,10 +453,10 @@ async function renderHistory() {
   const items = await api("/api/history");
   if (shown !== "history") return;
   const cards = items.map((h, i) => `<div class="card"><div class="meta"><span>${esc(new Date(h.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</span>
-      ${h.mode === "ask" ? '<span class="tag">Ask Claude</span>' : ""}<button data-i="${i}">Copy</button></div>
+      ${h.mode === "ask" ? '<span class="tag">Ask</span>' : ""}<button data-i="${i}">Copy</button></div>
       <div class="out" dir="auto">${esc(h.pasted)}</div>${h.heard !== h.pasted ? `<div class="said" dir="auto">You said: ${esc(h.heard)}</div>` : ""}</div>`).join("");
   $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer.</p></div></header>
-    <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="hist">${cards || '<div class="empty">Nothing dictated yet. Hold Ctrl+Win and speak.</div>'}</div></section></div>`;
+    <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="hist">${cards || '<div class="empty">Nothing dictated yet. Hold your hotkey and speak.</div>'}</div></section></div>`;
   $("#hist").onclick = (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { navigator.clipboard.writeText(items[i].pasted); ev.target.textContent = "Copied"; } };
 }
 
@@ -506,27 +506,27 @@ window.addEventListener("hashchange", () => {
 const FORM = [
   { group: "Dictation", rows: [
     { id: "dictate", label: "Dictate hotkey", type: "keys", help: "Hold these keys, speak, release. Or double-tap them to keep recording hands-free; press once more to stop. Join keys with +, e.g. ctrl+win." },
-    { id: "ask_modifier", label: "Ask Claude modifier", type: "keys", help: "Also hold this key to send what you say to Claude as a request. Empty turns ask mode off." },
+    { id: "ask_modifier", label: "Ask key", type: "keys", help: "Also hold this key to have what you say answered, or the selected text changed. Empty turns ask mode off." },
     { id: "language", label: "Language", type: "text", list: ["auto", "en", "he", "de", "fr", "es", "it", "pt", "nl", "ru", "ar", "ja", "zh"],
-      help: "“auto” detects the language of each recording, or force one with a code such as en or he." },
+      help: "A code such as en is fastest. “auto” guesses the language of each recording, which takes about twice as long." },
     { id: "hebrew_model", label: "Hebrew model", type: "text", list: ["Whisper-Large-v3-Turbo-ivrit"],
-      help: "Hebrew speech is re-transcribed with this model (ivrit.ai, about half the errors). Empty turns it off." },
-    { id: "sounds", label: "Sounds", type: "bool", help: "Short beeps when recording starts and stops." },
+      help: "Only used when the language is auto or he. Empty turns it off." },
+    { id: "microphone", label: "Microphone", type: "text", placeholder: "Windows default", help: "Part of a microphone’s name, to always use that one. Empty uses the Windows default." },
+    { id: "sounds", label: "Sounds", type: "bool", help: "Soft sounds when recording starts and stops." },
     { id: "keep_mic_open", label: "Keep the microphone open", type: "bool", help: "The first word is never clipped, but Windows shows the mic-in-use indicator all the time." },
     { id: "restore_clipboard", label: "Restore the clipboard", type: "bool", help: "Put back what you had copied after pasting the text." },
     { id: "overlay", label: "Floating pill", type: "seg", options: [["always", "Always"], ["active", "While active"], ["off", "Off"]],
       help: "The pill at the bottom of the screen: always, only while recording or working, or never." },
     { id: "live_preview", label: "Live preview", type: "bool", help: "Show the words in the pill while you are still speaking." },
   ] },
-  { group: "Claude", rows: [
-    { id: "claude_enabled", label: "Polish with Claude", type: "bool", help: "Off pastes the raw Whisper text and runs fully offline." },
-    { id: "claude_model", label: "Model", type: "text", list: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], help: "Used when there is no NVIDIA key or the NVIDIA call fails. Haiku is the fastest and cheapest." },
-    { id: "nvidia_model", label: "NVIDIA model", type: "text", list: ["nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro", "minimaxai/minimax-m3.1-flash"],
-      help: "Tried first when NVIDIA_API_KEY is set in .env. Copy the id from the model page's “View Code” button on build.nvidia.com." },
-    { id: "nvidia_fallback_model", label: "NVIDIA fallback model", type: "text", list: ["", "minimaxai/minimax-m3.1-flash", "moonshotai/kimi-k3.1-pro"],
-      help: "Tried when the NVIDIA model fails. Empty goes straight to Claude." },
-    { id: "use_selection", label: "Use selected text", type: "bool", help: "When text is selected in the app you are typing in, Claude can use it as context." },
-    { id: "app_aware", label: "Adapt to the app", type: "bool", help: "Tell Claude which app you are typing in, so the tone and format fit (chat, email, code)." },
+  { group: "Clean-up", rows: [
+    { id: "claude_enabled", label: "Tidy the text", type: "bool", help: "Removes “um”s and fixes punctuation, using the model on your Mac. Off pastes exactly what Whisper heard." },
+    { id: "mac_server", label: "Mac address", type: "text", help: "Where LM Studio answers, over Tailscale." },
+    { id: "mac_model", label: "Mac model", type: "text", list: ["qwen/qwen3.5-4b"], help: "The model’s name as LM Studio shows it." },
+    { id: "claude_backup", label: "Use Claude if the Mac doesn’t answer", type: "bool", help: "Off keeps your words on your own computers; the text is then pasted with simple tidying only. On needs a Claude key." },
+    { id: "claude_model", label: "Claude model", type: "text", list: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"], help: "Only used when Claude is on. Haiku is the fastest and cheapest." },
+    { id: "use_selection", label: "Use selected text", type: "bool", help: "When text is selected in the app you are typing in, the ask key edits it." },
+    { id: "app_aware", label: "Adapt to the app", type: "bool", help: "Tell the model which app you are typing in, so the tone and format fit (chat, email, code)." },
     { id: "ask_uses_clipboard", label: "Ask mode reads the clipboard", type: "bool", help: "Send the copied text along with a request (“reply to this”). The clipboard can hold secrets." },
   ] },
   { group: "Meetings", rows: [
@@ -595,7 +595,6 @@ async function renderSettings() {
   settingsData = data;
   let restarted = false;
   try { restarted = sessionStorage.getItem("lw-restarted") === "1"; sessionStorage.removeItem("lw-restarted"); } catch (e) { /* storage blocked */ }
-  const key = data.apiKey;
   $("#main").innerHTML = `<header><div class="grow"><h1>Settings</h1><p>Saved to config.toml. Local Wisper restarts to apply them.</p></div></header>
     <div class="page" id="settingsPage">
       ${settingsRows(data.values)}
@@ -607,13 +606,8 @@ async function renderSettings() {
         </div>
         <div class="actions"><button class="primary small" id="engineApply" disabled>Switch engine</button><span class="msg" id="engineMsg" role="status">Checking Lemonade…</span></div>
       </section>
-      <section><h2>Claude API key <span><span class="pill ${key.configured ? "ok" : "no"}" id="keyPill">${key.configured ? "Configured" : "Not configured"}</span></span></h2>
-        <div class="rows"><div class="row wide"><div><label class="name" for="apiKey">Replace the key</label>
-          <p class="help" id="h-apiKey">${key.source === "environment" ? "The key comes from a Windows environment variable, which takes precedence over .env." : "Stored in the project’s .env file. The key is never shown here."}</p></div>
-          <div class="keyrow"><input type="password" id="apiKey" aria-describedby="h-apiKey keyMsg" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
-          <button class="primary small" id="keySave">Save key</button><button class="ghost" id="keyTest">Test</button></div></div></div>
-        <div class="actions" style="padding-top:0"><span class="msg" id="keyMsg" role="status"></span></div>
-      </section>
+      ${keySection("mac", "Mac key", data.macKey, "Only needed if LM Studio on the Mac asks for one.", "Paste the key from LM Studio")}
+      ${keySection("claude", "Claude key", data.apiKey, "Only needed if Claude is on.", "sk-ant-…")}
       <div class="savebar"><span class="msg" id="saveMsg" role="status"></span><button class="ghost" id="revert" disabled>Undo changes</button><button class="primary small" id="save" disabled>Save and restart</button></div>
     </div>`;
 
@@ -633,7 +627,7 @@ async function renderSettings() {
       const msg = checkKeys(id, ev.target.value);
       $(`#e-${id}`).textContent = msg; ev.target.setAttribute("aria-invalid", msg ? "true" : "false");
     }
-    if (ev.target.name !== "engine" && ev.target.id !== "apiKey") refresh();
+    if (ev.target.name !== "engine" && ev.target.type !== "password") refresh();
   });
   page.addEventListener("change", refresh);
   $("#revert").onclick = () => { shown = null; renderMain([]); };
@@ -680,25 +674,35 @@ async function renderSettings() {
     engineMsg.textContent = "Switched. The next dictation loads the model, so it takes a little longer."; engineMsg.className = "msg good";
   };
 
-  // API key
-  const keyMsg = $("#keyMsg");
-  $("#keySave").onclick = async () => {
-    const input = $("#apiKey");
-    keyMsg.textContent = "Saving…"; keyMsg.className = "msg";
-    const { status, data: res } = await send("/api/apikey", { key: input.value });
-    if (status !== 200) { keyMsg.textContent = res.error || "Could not save."; keyMsg.className = "msg bad"; input.setAttribute("aria-invalid", "true"); input.focus(); return; }
-    input.value = ""; input.setAttribute("aria-invalid", "false");
-    restarting(keyMsg);
-  };
-  $("#apiKey").onkeydown = (ev) => { if (ev.key === "Enter") $("#keySave").click(); };
-  $("#keyTest").onclick = async () => {
-    $("#keyTest").disabled = true;
-    keyMsg.textContent = "Asking Claude…"; keyMsg.className = "msg";
-    const { data: res } = await send("/api/apikey/test", {});
-    keyMsg.textContent = res.ok ? "The key works." : `Failed: ${res.error}`;
-    keyMsg.className = res.ok ? "msg good" : "msg bad";
-    $("#keyTest").disabled = false;
-  };
+  for (const which of ["mac", "claude"]) {
+    const msg = $(`#msg-${which}`), input = $(`#key-${which}`), save = $(`#save-${which}`), test = $(`#test-${which}`);
+    save.onclick = async () => {
+      msg.textContent = "Saving…"; msg.className = "msg";
+      const { status, data: res } = await send("/api/apikey", { which, key: input.value });
+      if (status !== 200) { msg.textContent = res.error || "Could not save."; msg.className = "msg bad"; input.setAttribute("aria-invalid", "true"); input.focus(); return; }
+      input.value = ""; input.setAttribute("aria-invalid", "false");
+      restarting(msg);
+    };
+    input.onkeydown = (ev) => { if (ev.key === "Enter") save.click(); };
+    test.onclick = async () => {
+      test.disabled = true;
+      msg.textContent = "Asking…"; msg.className = "msg";
+      const { data: res } = await send("/api/apikey/test", { which });
+      msg.textContent = res.ok ? "It answers." : `Failed: ${res.error}`;
+      msg.className = res.ok ? "msg good" : "msg bad";
+      test.disabled = false;
+    };
+  }
+}
+
+function keySection(which, title, key, note, placeholder) {
+  return `<section><h2>${title} <span><span class="pill ${key.configured ? "ok" : "no"}">${key.configured ? "Configured" : "Not configured"}</span></span></h2>
+        <div class="rows"><div class="row wide"><div><label class="name" for="key-${which}">${key.configured ? "Replace the key" : "Add a key"}</label>
+          <p class="help" id="hk-${which}">${note} ${key.source === "environment" ? "It comes from a Windows environment variable, which takes precedence over .env." : "Stored in the project’s .env file and never shown here."}</p></div>
+          <div class="keyrow"><input type="password" id="key-${which}" aria-describedby="hk-${which} msg-${which}" autocomplete="off" spellcheck="false" placeholder="${placeholder}">
+          <button class="primary small" id="save-${which}">Save key</button><button class="ghost" id="test-${which}">Test</button></div></div></div>
+        <div class="actions" style="padding-top:0"><span class="msg" id="msg-${which}" role="status"></span></div>
+      </section>`;
 }
 
 // The app is restarting: poll() keeps retrying; the new instance has a new token, so the
@@ -749,7 +753,7 @@ async function renderDictionary() {
   $("#main").innerHTML = `<header><div class="grow"><h1>Dictionary</h1><p>Stored only on this computer. Changes apply from the next dictation.</p></div></header>
     <div class="dict">
       <section><h2>Words <span id="wordCount"></span></h2>
-        <p class="help" style="margin:0 20px 8px;color:var(--muted);font-size:13.5px">Names and jargon Whisper and Claude should spell correctly.</p>
+        <p class="help" style="margin:0 20px 8px;color:var(--muted);font-size:13.5px">Names and jargon the app should spell correctly.</p>
         <div class="scroll" style="padding:0"><div class="chips" id="chips"></div></div>
         <form class="addline" id="wordForm"><label class="sr" for="wordInput">New word</label>
           <input type="text" id="wordInput" placeholder="Add a name or term" maxlength="80" autocomplete="off" aria-describedby="wordMsg">

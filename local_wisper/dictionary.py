@@ -1,4 +1,4 @@
-"""Personal dictionary: words Whisper and Claude should spell correctly, and spoken snippets.
+"""Personal dictionary: words the app should spell correctly, and spoken snippets.
 
 Stored in %LOCALAPPDATA%\\LocalWisper\\dictionary.json:
     {"words": ["Anthropic", "Lemonade"],

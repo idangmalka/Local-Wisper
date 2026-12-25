@@ -1,16 +1,14 @@
 [project]
 name = "local-wisper"
 version = "0.1.0"
-description = "Hold a hotkey, speak, and get clean text at the cursor. Whisper runs locally on the NPU; Claude Haiku cleans it up."
+description = "Hold a hotkey, speak, and get clean text at the cursor. Whisper runs on this computer; a model on your own Mac tidies the text."
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=1.0",
     "comtypes>=1.5.0",
     "httpx>=0.27",
     "numpy>=2.0",
-    "openai>=3.66.0",
     "pillow>=10.0",
-    "pyperclip>=1.9",
     "pystray>=0.19",
     "python-bidi>=0.6.12",
     "sherpa-onnx>=2.0.4",
@@ -28,3 +26,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["local_wisper"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
