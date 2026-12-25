@@ -28,6 +28,7 @@ _PAUSE_BLOCKS = 20  # 0.4 s of quiet is a safe place to cut
 _SETTLED_BLOCKS = 12  # after 0.24 s of quiet the user may be about to let go: transcribe at once
 _PREVIEW_GAP = 0.9  # otherwise wait this long between previews, so a release rarely has to queue
 _MIN_SPEECH = int(0.5 * SAMPLE_RATE)
+_MOST_FAILURES = 3  # the speech engine may be starting again, which takes a second
 
 
 def _loud_blocks(samples: np.ndarray) -> np.ndarray:
@@ -97,8 +98,11 @@ class LiveTranscript:
         return " ".join(part for part in (*self._parts, text) if part)
 
     def _run(self) -> None:
-        next_preview = 0.0
+        next_preview = resume_at = 0.0
+        failures = 0
         while not self._stop.wait(0.06):
+            if time.monotonic() < resume_at:
+                continue
             samples = self._snapshot()
             if self._stop.is_set():  # it may already be the next recording's sound
                 return
@@ -120,6 +124,10 @@ class LiveTranscript:
                     continue
                 text = self._stt.transcribe(rest)
             except SpeechError as exc:
+                failures += 1
+                if failures < _MOST_FAILURES:
+                    resume_at = time.monotonic() + _PREVIEW_GAP
+                    continue
                 log.info("Live transcription stopped (%s); the recording is transcribed at the end", exc.detail)
                 return
             except Exception:

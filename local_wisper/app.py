@@ -101,6 +101,7 @@ class App:
         self._meeting_lock = threading.RLock()  # opening the sound devices takes a while: dictation must not wait
         self._recording_id = 0  # bumped per recording; 0 while not recording
         self._next_id = 0
+        self._quitting = threading.Event()
         self._live: LiveTranscript | None = None
         self._pressed_in: context.ForegroundApp | None = None
         self._mic_errors: dict[int, str] = {}  # recording id -> what went wrong with the microphone
@@ -206,6 +207,7 @@ class App:
         self.overlay.arming(manual=manual)
         self.recorder.start(functools.partial(self._on_live, recording),
                             functools.partial(self._on_mic_error, recording))
+        self.stt.wake()
         self.brain.warm()
         self._pressed_in = self._front_app()
         show_text = self.cfg.live_preview and self.cfg.overlay != "off"
@@ -410,6 +412,7 @@ class App:
             self._fail(str(exc))
         except Exception:
             log.exception("Speech engine check failed")
+        threading.Thread(target=self.stt.watch, args=(self._quitting,), name="speech watch", daemon=True).start()
         while True:
             job = self.jobs.get()
             finish = functools.partial(self._show)
@@ -661,6 +664,7 @@ class App:
                 self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
+        self._quitting.set()
         self.hotkey.stop()
         with self._lock:
             if self._recording_id:

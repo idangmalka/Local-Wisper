@@ -114,6 +114,8 @@ exchange needs a few lines, not a page. Write in the language the meeting was he
 
 
 DEADLINE = 2.0  # seconds a dictation waits for the clean-up, plus 1 s per 250 characters
+WAKE_SECONDS = 1.5  # a model that needs longer than this to wake up is still being loaded
+LOADING_DEADLINE = 0.8  # then a dictation only waits this long, plus 1 s per 500 characters
 MAX_REPLY = 6000  # tokens
 MOST_TEXT = 300_000  # characters of meetings sent at once, however much the model could take
 CHARS_PER_TOKEN = 3  # on the low side for English, so a request never turns out too long
@@ -156,8 +158,10 @@ class Brain:
     # --- providers ---
 
     def _run(self, system: str, messages: list[dict], *, effort: str, timeout: float,
-             stream: bool = False) -> str | None:
-        """Ask the Mac, then Claude if it is allowed as back-up. The text, or None with last_error set."""
+             stream: bool = False, mac_timeout: float | None = None) -> str | None:
+        """Ask the Mac, then Claude if it is allowed as back-up. The text, or None with last_error set.
+        `mac_timeout`: a shorter wait for a Mac that is still loading its model. Running out of it says nothing
+        about whether the Mac is up."""
         self.last_error, self.last_provider = None, ""
         if not self._cfg.claude_enabled:
             self.last_error = "The language model is turned off"
@@ -165,12 +169,13 @@ class Brain:
         error = "The clean-up computer isn't set up"
         if self._mac is not None:
             answers = self._mac.answers
-            text, error = _within(timeout, lambda: self._mac.chat(system, messages, timeout, MAX_REPLY))
+            text, error = _within(mac_timeout or timeout, lambda: self._mac.chat(system, messages, timeout, MAX_REPLY))
             if text:
                 self.last_provider = f"Mac ({self._cfg.mac_model})"
                 return text
             if error == "timeout":
-                self._mac.mark_down("no answer in time", answers)
+                if mac_timeout is None:
+                    self._mac.mark_down("no answer in time", answers)
                 error = lmstudio.NO_ANSWER
         if self._cfg.claude_backup:
             text, claude_error = _within(timeout, lambda: self._claude_call(
@@ -204,6 +209,15 @@ class Brain:
 
     # --- dictation ---
 
+    def _loading_timeout(self, characters: int) -> float | None:
+        """How long a dictation waits for a model that is still waking up; None if it is not. The simple tidying
+        now is better than the good one seconds later. The Mac is asked all the same: the waking request may be
+        stuck on a connection that died while the computer slept, and then this one gets through."""
+        waking = self._mac.waking() if self._mac is not None else None
+        if waking is None:
+            return None
+        return min(DEADLINE + characters / 250, max(0.0, WAKE_SECONDS - waking) + LOADING_DEADLINE + characters / 500)
+
     def clean(self, transcript: str, app: str = "", words: Sequence[str] = (),
               snippet_list: Sequence[dict] = ()) -> str:
         """Cleaned dictation with snippets expanded. Always returns something to paste: without a
@@ -225,7 +239,8 @@ class Brain:
             parts.append(f"<snippets>\n{snippets.prompt_lines(snippet_list)}\n</snippets>")
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
         result = self._run(CLEANUP_SYSTEM, [{"role": "user", "content": "\n\n".join(parts)}], effort="low",
-                           timeout=DEADLINE + len(transcript) / 250)
+                           timeout=DEADLINE + len(transcript) / 250,
+                           mac_timeout=self._loading_timeout(len(transcript)))
         if result is not None:
             result = _unwrap(result, "transcript")
             if problem := faithful.changed_too_much(transcript, result, words,

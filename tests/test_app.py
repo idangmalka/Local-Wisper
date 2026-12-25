@@ -64,7 +64,12 @@ class Speech:
     def __init__(self, cfg):
         self.text, self.fail, self.gate = "um hello there", 0, threading.Event()
         self.gate.set()
+        self.woken = 0
 
+    def wake(self):
+        self.woken += 1
+
+    def watch(self, stop): ...
     def ensure_server(self): ...
     def warm_up(self): ...
 
@@ -385,6 +390,12 @@ def test_silence_says_so_only_after_a_real_hold(app):
     hold(app, 2.0)
     settled(app)
     assert app.overlay.state == "notice" and "nothing" in app.played
+
+
+def test_the_press_already_wakes_the_speech_engine(app):
+    app._on_start()
+    assert app.stt.woken == 1
+    app._on_stop(ask=False, cancelled=True)
 
 
 def test_a_short_press_or_another_key_records_nothing(app):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -33,6 +34,9 @@ class SpeechError(Exception):
 
 
 NOT_ANSWERING = "Speech engine isn't answering"
+CONNECT_SECONDS = 0.5  # a running local server accepts within 0.02 s; Windows takes 2 s to say that nobody is there
+WATCH_SECONDS = 20.0
+START_AGAIN_SECONDS = 300.0  # after a start that failed, before the watch tries again; the hotkey always does
 
 # What Whisper writes for a cough, a click or an empty room. Dropped only when hardly any sound was
 # heard, because people do dictate "thank you".
@@ -103,19 +107,34 @@ class Transcriber:
         # First request after a model load can take a while; later ones are fast.
         # "localhost" tries IPv6 first, which costs 2 s on every attempt while the server is down.
         self._http = httpx.Client(base_url=cfg.server.replace("//localhost", "//127.0.0.1"),
-                                  timeout=httpx.Timeout(180.0, connect=2.0))
+                                  timeout=httpx.Timeout(180.0, connect=CONNECT_SECONDS))
+        self._start_lock = threading.Lock()
+        self._start_failed_at = float("-inf")
+        self._wake_lock = threading.Lock()  # held while wake() looks, starts and loads
         self._prompt_cache: tuple[float, str] = (-1.0, "")
 
     def is_up(self) -> bool:
         try:
-            return self._http.get("/health", timeout=1.0).status_code == 200
+            return self._http.get("/health", timeout=httpx.Timeout(1.0, connect=CONNECT_SECONDS)).status_code == 200
         except httpx.HTTPError:
             return False
 
     def ensure_server(self, wait: float = 40.0) -> None:
-        """Start Lemonade if it is not answering, then wait for it."""
+        """Start Lemonade if it is not answering, then wait for it. Callers at the same time share one start."""
         if self.is_up():
             return
+        asked = time.monotonic()
+        with self._start_lock:
+            if self._start_failed_at > asked:
+                raise SpeechError(NOT_ANSWERING, "Lemonade did not start in time")
+            if not self.is_up():
+                try:
+                    self._start_server(wait)
+                except Exception:
+                    self._start_failed_at = time.monotonic()
+                    raise
+
+    def _start_server(self, wait: float) -> None:
         if not _SERVER_EXE.exists():
             raise SpeechError("Speech engine isn't installed", f"Lemonade was not found at {_SERVER_EXE}")
         log.info("Starting Lemonade Server")
@@ -125,8 +144,44 @@ class Transcriber:
         while time.monotonic() < deadline:
             if self.is_up():
                 return
-            time.sleep(0.5)
+            time.sleep(0.1)
         raise SpeechError(NOT_ANSWERING, "Lemonade did not start in time")
+
+    def _listening(self) -> bool:
+        """Whether anything accepts connections. Unlike is_up() it does not count a busy server as gone."""
+        url = self._http.base_url
+        try:
+            socket.create_connection((url.host, url.port or 80), timeout=CONNECT_SECONDS).close()
+        except OSError:
+            return False
+        return True
+
+    def wake(self) -> None:
+        """If Lemonade is gone, start it and load the model, in the background. Called when a recording starts,
+        so that this happens while the user talks. Returns at once."""
+        threading.Thread(target=self._wake, name="speech engine", daemon=True).start()
+
+    def _wake(self) -> None:
+        if not self._wake_lock.acquire(blocking=False):
+            return
+        try:
+            if self._listening():
+                return
+            log.warning("The speech engine has stopped")
+            self.ensure_server()
+            self.warm_up()
+        except SpeechError as exc:
+            log.warning("Speech engine: %s", exc.detail)
+        except Exception:
+            log.exception("Could not start the speech engine")
+        finally:
+            self._wake_lock.release()
+
+    def watch(self, stop: threading.Event) -> None:
+        """Until `stop`: notice a Lemonade that has stopped before the next dictation needs it."""
+        while not stop.wait(WATCH_SECONDS):
+            if time.monotonic() - self._start_failed_at > START_AGAIN_SECONDS:
+                self._wake()
 
     def _prompt(self) -> str:
         """The vocabulary line plus the dictionary words, rebuilt whenever the dictionary file changes."""

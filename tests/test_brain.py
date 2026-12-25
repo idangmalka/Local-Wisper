@@ -294,3 +294,47 @@ def test_notes_on_a_very_long_meeting_are_merged_in_steps(mac, monkeypatch):
     assert mac.brain.meeting_notes(transcript).startswith("# T")
     assert max(sizes) < 1200 + 400  # a request is never much longer than what fits
     assert len(sizes) > 12
+
+
+def test_a_model_that_is_still_loading_does_not_hold_up_the_text(mac):
+    """Loading took 6.8 s once. The app wakes the model at the press and asks at the release."""
+    loaded_at = time.monotonic() + 4.0
+
+    def answer(_body):
+        time.sleep(max(0.0, loaded_at - time.monotonic()))
+        return reply("Hello there.")
+
+    mac.answer = answer
+    mac.brain.warm()
+    time.sleep(1.6)
+    started = time.monotonic()
+    assert mac.brain.clean("um hello there") == "Hello there"
+    assert time.monotonic() - started < 1.2
+    assert mac.brain.last_error == lmstudio.NO_ANSWER and not mac.client.down
+    time.sleep(max(0.0, loaded_at - time.monotonic()) + 0.3)  # it went on loading meanwhile
+    assert mac.brain.clean("um hello there") == "Hello there."
+    assert mac.client.waking() is None
+
+
+def test_a_wake_up_stuck_on_a_dead_connection_does_not_stop_the_clean_up(mac):
+    mac.answer = lambda body: time.sleep(3) or reply("late") if len(mac.requests) == 1 else reply("Hello there.")
+    mac.brain.warm()
+    time.sleep(1.6)
+    assert mac.brain.clean("um hello there") == "Hello there."
+
+
+def test_the_back_up_gets_its_full_time_while_the_mac_is_loading(mac, monkeypatch):
+    waits = []
+    monkeypatch.setattr(Brain, "_claude_call", lambda self, *a, **k: ("Hello there.", ""))
+    within = brain_module._within
+    monkeypatch.setattr(brain_module, "_within", lambda seconds, call: waits.append(seconds) or within(seconds, call))
+    mac.answer = lambda body: time.sleep(4) or reply("late")
+    brain = Brain(Config(mac_server="https://mac.test", claude_backup=True))
+    brain.warm()
+    time.sleep(1.6)
+    assert brain.clean("um hello there") == "Hello there."
+    assert waits[0] < 1 and waits[1] > 2
+
+
+def test_an_awake_model_gets_the_usual_time(mac):
+    assert mac.brain._loading_timeout(100) is None

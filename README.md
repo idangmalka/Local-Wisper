@@ -118,6 +118,8 @@ hotkey -> microphone -> Whisper (Lemonade, this computer) -> LM Studio (your Mac
 - If the Mac does not answer in about two seconds, the text is pasted with simple tidying, and the
   Mac is not asked again for a minute, so the next dictation does not wait.
 - Set `enabled = false` under `[claude]` to use no language model at all.
+- Local Wisper keeps Lemonade running: if it stops, it is started again within about 20 seconds. To keep it
+  closed, quit Local Wisper first.
 - Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
   tool on this machine can use the same Whisper model:
   `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`

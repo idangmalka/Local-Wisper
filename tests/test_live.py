@@ -3,7 +3,7 @@ import time
 import numpy as np
 import pytest
 
-from local_wisper import stt
+from local_wisper import live, stt
 from local_wisper.audio import SAMPLE_RATE, to_wav
 from local_wisper.config import Config
 from local_wisper.live import LiveTranscript, cut_point, speech_end
@@ -142,6 +142,42 @@ def test_a_silent_end_is_not_sent():
     lt.start()
     assert lt.finish(quiet(1)) == ""
     assert not fake.calls
+
+
+def test_live_goes_on_when_the_speech_engine_comes_back(monkeypatch):
+    monkeypatch.setattr(live, "_PREVIEW_GAP", 0.05)
+    recording, shown = np.concatenate([tone(2), quiet(0.4)]), []
+    fake = FakeStt(fail=True)
+    monkeypatch.setattr(fake, "transcribe", failing_first(fake, 2))
+    lt = LiveTranscript(fake, lambda: recording, shown.append)
+    lt.start()
+    run_until(lambda: shown)
+    assert lt.finish(recording) == f"<{recording.size}>" and lt.reused
+
+
+def failing_first(fake, times):
+    tries = []
+
+    def transcribe(samples):
+        tries.append(1)
+        fake.fail = len(tries) <= times
+        return FakeStt.transcribe(fake, samples)
+    return transcribe
+
+
+def test_live_gives_up_on_a_speech_engine_that_stays_down(monkeypatch):
+    monkeypatch.setattr(live, "_PREVIEW_GAP", 0.02)
+    fake, tries = FakeStt(), []
+
+    def transcribe(samples):
+        tries.append(1)
+        raise SpeechError("no")
+
+    monkeypatch.setattr(fake, "transcribe", transcribe)
+    lt = LiveTranscript(fake, lambda: tone(2))
+    lt.start()
+    lt._thread.join(3)
+    assert not lt._thread.is_alive() and len(tries) == live._MOST_FAILURES
 
 
 def test_the_end_still_works_when_live_requests_fail():
