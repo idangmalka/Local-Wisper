@@ -220,6 +220,16 @@ class Brain:
                 result = result[:start] + answer + result[end:]
         return result
 
+    @staticmethod
+    def _same_snippets(before: str, after: str, triggers: Sequence[str]) -> bool:
+        try:
+            before_numbers = [number for _, _, number in faithful.asked_snippets(before, triggers)]
+            after_numbers = [number for _, _, number in faithful.asked_snippets(after, triggers)]
+            return before_numbers == after_numbers
+        except Exception:
+            log.exception("Could not compare snippets; keeping the plain tidying")
+            return False
+
     def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
                      stream: bool) -> tuple[str | None, str]:
         args = dict(model=self._cfg.claude_model, max_tokens=32000 if stream else 16000,
@@ -263,11 +273,9 @@ class Brain:
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
                 plain = tidy.tidy(transcript)
                 tidied = self._look_again(transcript, plain, app, words, [])
-                if snippet_list:
-                    triggers = [s["trigger"] for s in snippet_list]
-                    asked = lambda text: [number for _, _, number in faithful.asked_snippets(text, triggers)]
-                    if asked(tidied) != asked(plain):
-                        tidied = plain
+                if snippet_list and tidied != plain and not self._same_snippets(
+                        plain, tidied, [s["trigger"] for s in snippet_list]):
+                    tidied = plain
                 self.last_provider = ""
                 return snippets.replace_triggers(tidied, snippet_list)
         if result is None:

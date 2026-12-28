@@ -40,6 +40,8 @@ _WEEKDAYS = set("""monday tuesday wednesday thursday friday saturday sunday""".s
 _MONTHS = set("""january february march april june july august september october november december""".split())
 # "may" is left out of _MONTHS: it is mostly the verb, but it stays in _DAYS.
 _DAYS = _WEEKDAYS | _MONTHS | {"today", "tomorrow", "yesterday", "may"}
+# Words after a corrected value that show the sentence goes on with it, not that it ended there.
+_GOES_ON = {"and", "for", "at", "on", "in", "from", "to", "please"}
 # Close in spelling to another word that means something else: never taken for a spelling of it.
 _EXACT = NEGATIONS | _DAYS | set("""i we you he she it they me us him her them my our his more most less least all any some
     same than then this these those there where when were with within can could will would should must might""".split())
@@ -487,6 +489,10 @@ class _Comparison:
         if i > 0 and before[i - 1].text in ("that", "this", "the", "which", "another", "each"):
             return
         first = before[i]
+        if first.kind == "number" and first.text == "1":
+            return
+        if first.kind == "number" and first.text.startswith("-"):  # "minus five" is one amount
+            return
         if first.kind == "number" and ((i > 0 and before[i - 1].kind == "number")
                                        or (i + 1 < len(before) and before[i + 1].kind == "number")):
             return
@@ -497,10 +503,16 @@ class _Comparison:
                 break
             if before[p].text in NEGATIONS:
                 return
+            if first.kind == "number" and i - p <= 4 and (
+                    before[p].kind == "number" or before[p].text in ("half", "quarter", "minus")):
+                return
         for k in range(i + 1, min(len(before), i + 8)):
-            if k not in self._cues or not before[k - 1].pause or any(t.asks for t in before[i:k]):
+            if k not in self._cues or not before[k - 1].pause or any(t.asks for t in before[i:k]) \
+                    or any(t.stop for t in before[i:k - 1]):
                 continue
             rest = before[i + 1:k]
+            if any(t.text in ("and", "or", "but", "then") for t in rest):
+                continue
             if not 1 <= sum(not self._free(t) for t in rest) <= 3:
                 continue
             if any(t.text in NEGATIONS or t.kind == "number" or t.kind == "word" and t.text in _DAYS
@@ -509,7 +521,7 @@ class _Comparison:
             end, _strong = self._cues[k]
             if end >= len(before) or self._due.intersection(range(i, end + 1)):
                 continue
-            if before[end - 1].text == "no" and not before[end - 1].pause:
+            if before[end - 1].text in ("no", "wait") and not before[end - 1].pause:
                 continue
             second = before[end]
             if end + 1 < len(before) and before[end + 1].kind == "number":
@@ -518,8 +530,14 @@ class _Comparison:
                     first.text in _WEEKDAYS and second.text not in _WEEKDAYS
                     or first.text in _MONTHS and second.text not in _MONTHS):
                 continue
-            if end + 1 != len(before) and (not second.stop if before[k - 1].stop else not second.pause):
-                continue
+            if end + 1 != len(before):
+                if before[k - 1].stop:
+                    if not second.stop:
+                        continue
+                elif not second.stop and not (
+                        second.pause and before[end + 1].text in _GOES_ON
+                        and before[end - 1].text != "actually"):
+                    continue
             if j >= len(after) or after[j].kind != second.kind or after[j].text != second.text:
                 continue
             q = j + 1

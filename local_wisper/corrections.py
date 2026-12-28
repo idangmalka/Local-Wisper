@@ -37,14 +37,14 @@ _CUE_RE = re.compile(rf"""
             (?:\s*,\s*|\s+)
         )*
         (?i:{_ARTICLE_CUES})
-        (?:\s*,\s*|(?<![nN][oO])\s+)
+        (?:\s*,\s*|(?<![nN][oO])(?<![wW][aA][iI][tT])\s+)
         (?i:{_ARTICLES})\s+[a-z]+(?:\s+[a-z]+)?
       | (?i:{_CUES})
         (?:
             (?:\s*,\s*|\s+)
             (?i:{_CUES})
         )*
-        (?:\s*,\s*|(?<![nN][oO])\s+)
+        (?:\s*,\s*|(?<![nN][oO])(?<![wW][aA][iI][tT])\s+)
         (?:
             {_AMOUNT}
           | (?i:{_DAYS_MONTHS})\b

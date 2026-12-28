@@ -328,3 +328,99 @@ def test_look_b_a_snippet_is_not_lost_with_the_second_answer(monkeypatch):
     mac = Mac(monkeypatch, {said: "The plan is done.", part: "Meet at six, and sign off Dana."})
     text = mac.brain.clean(said, snippet_list=[{"trigger": "sign off as Dana", "text": "Best, Dana"}])
     assert "Best, Dana" in text and mac.asked == [said, part]
+
+
+# --- what the second review found ---
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Boil five eggs, wait two, then serve.", "Boil two eggs, then serve."),
+    ("Ring for five seconds. Wait two. Ring again.", "Ring for two seconds. Ring again."),
+])
+def test_more1_wait_without_a_pause_after_it_is_no_correction(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+def test_more1_wait_two_is_not_asked_about():
+    assert corrections.overlooked("It is hot. Boil five eggs, wait two, then serve.") is None
+    assert corrections.overlooked("It is hot. Turn at the bank, no the old school. Thanks.") is None
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("I have five kids, actually, two, Tom and Ann, are adopted.", "I have two kids, Tom and Ann, are adopted."),
+    ("Monday morning works, no, Tuesday, I have a dentist.", "Tuesday morning works, I have a dentist."),
+    ("I have five kids, actually, two, and Tom, are adopted.", "I have two kids, and Tom, are adopted."),
+])
+def test_more2_a_sentence_that_goes_on_with_something_else_is_no_correction(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We invited five. Dana came. Actually, two.", "We invited two. Dana came."),
+    ("We leave Monday and return, no, Tuesday.", "We leave Tuesday and return."),
+    ("Send five letters or cards, no, six.", "Send six letters or cards."),
+])
+def test_more3_a_correction_does_not_reach_across_a_sentence_or_an_and(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("The movie is two hours thirty minutes long, no, three.", "The movie is two hours three minutes long."),
+    ("Be there at half past nine sharp, no, ten.", "Be there at half past ten sharp."),
+    ("Five to ten chairs, no, twelve.", "Five to twelve chairs."),
+    ("We need minus five degrees, no, six.", "We need six degrees."),
+    ("The red one is broken, no, two.", "The red two is broken."),
+])
+def test_more4_part_of_an_amount_is_not_replaced(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("It is ten kilometres, sorry, twelve, from the station.", "It is twelve kilometres from the station."),
+    ("The box weighs six kilos. Actually, eight. Be careful.", "The box weighs eight kilos. Be careful."),
+    ("We need two rooms. Bring five chairs, no, six.", "We need two rooms. Bring six chairs."),
+])
+def test_clear_corrections_are_still_accepted(heard, cleaned):
+    assert changed_too_much(heard, cleaned) == ""
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We need five chairs sorry, six.", "We need six chairs."),  # no pause before it
+    ("We need five chairs not tables, no, six.", "We need six chairs not tables."),
+    ("The trip is in March this year, no, Monday.", "The trip is in Monday this year."),
+])
+def test_other_things_that_are_left_alone(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("text", [
+    "It is done. Send \u27e6S1\u27e7 five. No, six. Bye.",
+    "It is done. Send \u27e6S1\u27e7 four I mean three times. Bye.",
+])
+def test_a_snippet_is_never_in_the_part_asked_about(text):
+    assert corrections.overlooked(text) is None
+
+
+def test_more5_a_problem_with_snippets_does_not_cost_the_text(monkeypatch):
+    mac = Mac(monkeypatch, {LONG: REFUSED, PART: "For example, let's say there's three."})
+    def broken(text, triggers):
+        raise ValueError
+    monkeypatch.setattr(brain_module.faithful, "asked_snippets", broken)
+    assert mac.brain.clean(LONG, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}]) == LONG
+
+
+def test_more5_snippets_are_only_compared_after_a_change(monkeypatch):
+    mac = Mac(monkeypatch, {LONG: REFUSED})
+    calls, real = [], brain_module.faithful.asked_snippets
+    monkeypatch.setattr(brain_module.faithful, "asked_snippets", lambda *a: calls.append(a) or real(*a))
+    mac.brain.clean(LONG, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}])
+    assert len(calls) == 1  # only to put them in
+
+
+def test_an_answer_from_claude_is_not_looked_at_again(monkeypatch):
+    mac = Mac(monkeypatch, {})
+    def claude(*args, **kwargs):
+        mac.brain.last_provider = "Claude"
+        return LONG
+    monkeypatch.setattr(mac.brain, "_run", claude)
+    assert mac.brain.clean(LONG) == LONG and mac.asked == []
