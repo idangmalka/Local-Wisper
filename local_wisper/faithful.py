@@ -32,18 +32,12 @@ _CHATTER = set("well like so okay ok oh yeah just really basically actually then
 _CHATTER_PAIRS = {("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of")}
 # Said to take something back. One of these alone can also be ordinary speech ("no refund").
 _TAKE_BACK = {"no", "sorry", "wait", "actually", "rather", "instead", "correction"}
-_TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make", "that"), ("or", "rather")}
+_TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make", "that")}
 _SYMBOLS = {"dash": r"[-\u2013\u2014]", "hyphen": "-", "minus": r"[-\u2212]", "dot": r"\.", "period": r"\.", "comma": ",", "colon": ":",
             "semicolon": ";", "underscore": "_", "hash": "#", "sign": "[@#=+$%&]",
             "quote": "[\"'\u2018\u2019\u201c\u201d]", "unquote": "[\"'\u2018\u2019\u201c\u201d]"}
-_WEEKDAYS = set("""monday tuesday wednesday thursday friday saturday sunday""".split())
-_MONTHS = set("""january february march april june july august september october november december""".split())
-# "may" is left out of _MONTHS: it is mostly the verb, but it stays in _DAYS.
-_DAYS = _WEEKDAYS | _MONTHS | {"today", "tomorrow", "yesterday", "may"}
-# Words after a corrected value that show the sentence goes on with it, not that it ended there.
-_GOES_ON = {"and", "for", "at", "on", "in", "from", "to", "please"}
-# Words of telling: between the values it quotes somebody, not a correction ("he said, no, six").
-_TELLING = set("""say says said ask asks asked reply replied tell tells told answer answered think thought""".split())
+_DAYS = set("""monday tuesday wednesday thursday friday saturday sunday today tomorrow yesterday january february march april
+    may june july august september october november december""".split())
 # Close in spelling to another word that means something else: never taken for a spelling of it.
 _EXACT = NEGATIONS | _DAYS | set("""i we you he she it they me us him her them my our his more most less least all any some
     same than then this these those there where when were with within can could will would should must might""".split())
@@ -106,7 +100,6 @@ class _Token(NamedTuple):
     run: int = -1  # numbers said or written without a word between them share this
     pause: bool = False  # punctuation follows
     stop: str = ""  # "sentence" or "line" if that ends here too
-    asks: bool = False  # a question mark follows
 
 
 # --- reading a text -----------------------------------------------------------------
@@ -133,8 +126,7 @@ def _tokens(text: str, written: bool = False) -> list[_Token]:
         if word[0] in ",.;:!?\u2026\u2014":
             if found:
                 stop = "line" if ";" in word else "sentence" if word.strip(",\u2014") else ""
-                found[-1] = found[-1]._replace(pause=True, asks=found[-1].asks or "?" in word,
-                                               stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
+                found[-1] = found[-1]._replace(pause=True, stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
         elif word == "|":
             pass
         elif word[0] == "\u27e6":
@@ -482,80 +474,6 @@ class _Comparison:
             texts = {t.text for t in spelling}
             if n and not self._due.intersection(range(i, i + n)) and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
                 yield i + n, j + len(spelling)
-        yield from self._deferred_correction(i, j)
-
-    def _deferred_correction(self, i: int, j: int) -> Iterator[tuple[int, int]]:
-        """A value corrected after the words that go with it: "five chairs, no, six" as "six chairs". The
-        correction takes the place of the first value, and the words between them must all survive."""
-        before, after = self.before, self.after
-        if i > 0 and before[i - 1].text in ("that", "this", "the", "which", "another", "each"):
-            return
-        first = before[i]
-        if first.kind == "number" and first.text == "1":
-            return
-        if first.kind == "number" and first.text.startswith("-"):  # "minus five" is one amount
-            return
-        if first.kind == "number" and ((i > 0 and before[i - 1].kind == "number")
-                                       or (i + 1 < len(before) and before[i + 1].kind == "number")):
-            return
-        if first.kind != "number" and not (first.kind == "word" and first.text in (_WEEKDAYS | _MONTHS)):
-            return
-        for p in range(i - 1, -1, -1):
-            if before[p].stop:
-                break
-            if before[p].text in NEGATIONS:
-                return
-            if first.kind == "number" and i - p <= 4 and (
-                    before[p].kind == "number" or before[p].text in ("half", "quarter", "minus")):
-                return
-        for k in range(i + 1, min(len(before), i + 8)):
-            if k not in self._cues or not before[k - 1].pause or any(t.asks for t in before[i:k]) \
-                    or any(t.stop for t in before[i:k - 1]):
-                continue
-            rest = before[i + 1:k]
-            if any(t.text in ("and", "or", "but", "then") or t.text in _TELLING for t in rest):
-                continue
-            if not 1 <= sum(not self._free(t) for t in rest) <= 3:
-                continue
-            if any(t.text in NEGATIONS or t.kind == "number" or t.kind == "word" and t.text in _DAYS
-                   or t.kind not in ("word", "unit") for t in rest):
-                continue
-            end, _strong = self._cues[k]
-            if end >= len(before) or self._due.intersection(range(i, end + 1)):
-                continue
-            if before[end - 1].text in ("no", "wait") and not before[end - 1].pause:
-                continue
-            second = before[end]
-            if end + 1 < len(before) and before[end + 1].kind == "number":
-                continue
-            if second.kind != first.kind or first.kind == "word" and (
-                    first.text in _WEEKDAYS and second.text not in _WEEKDAYS
-                    or first.text in _MONTHS and second.text not in _MONTHS):
-                continue
-            if end + 1 != len(before):
-                if before[k - 1].stop:
-                    if not second.stop:
-                        continue
-                elif not second.stop and not (
-                        second.pause and before[end + 1].text in _GOES_ON
-                        and before[end - 1].text != "actually"):
-                    continue
-            if j >= len(after) or after[j].kind != second.kind or after[j].text != second.text:
-                continue
-            q = j + 1
-            for token in rest:
-                if self._free(token):
-                    continue
-                while q < len(after) and self._free(after[q]):
-                    q += 1
-                if q >= len(after):
-                    break
-                if token.kind == after[q].kind and token.text == after[q].text:
-                    q += 1
-                else:
-                    break
-            else:
-                yield end + 1, q
 
     @staticmethod
     def _joined(parts: list[_Token], whole: _Token, n: int) -> bool:
@@ -687,17 +605,6 @@ class _Comparison:
 
 
 # --- the check ------------------------------------------------------------------------
-
-
-def same_words(one: str, other: str) -> bool:
-    """Exactly the same words, numbers and units in the same order. Only capitals, punctuation, fillers and the
-    way a number is written may differ."""
-    try:
-        rows = [[token[:2] for token in _tokens(text, written=True)] for text in (one, other)]
-    except Exception:  # as in changed_too_much
-        log.exception("Could not compare the second answer")
-        return False
-    return rows[0] == rows[1]
 
 
 def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), triggers: Sequence[str] = ()) -> str:

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import pathlib
 import re
 import threading
 import time
@@ -15,6 +16,53 @@ from local_wisper.brain import Brain
 from local_wisper.config import Config
 from local_wisper.faithful import changed_too_much
 from local_wisper.lmstudio import LmStudio
+from local_wisper.tidy import tidy
+
+
+class Mac:
+    """Answers with `answers[transcript]`, or the transcript itself: a model that missed the correction."""
+
+    def __init__(self, monkeypatch, answers, seconds=0.0):
+        self.asked, self.systems, self.answers, self.seconds, self.answer = [], [], answers, seconds, None
+        client = LmStudio("https://mac.test", "small", httpx.MockTransport(self.handle))
+        monkeypatch.setattr(brain_module.lmstudio, "shared", lambda server, model: client)
+        self.brain = Brain(Config(mac_server="https://mac.test"))
+
+    def handle(self, request):
+        system, user = json.loads(request.content)["messages"]
+        self.systems.append(system["content"])
+        content = user["content"]
+        said = re.search(r"<transcript>\n(.*)\n</transcript>", content, re.DOTALL)[1]
+        self.asked.append(said)
+        if len(self.asked) > 1:
+            time.sleep(self.seconds)
+        text = self.answer(len(self.asked)) if self.answer else self.answers.get(said, said)
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+
+
+def pasted(monkeypatch, heard, first, second):
+    """What is pasted when the model gives these two answers."""
+    mac = Mac(monkeypatch, {})
+    mac.answer = lambda n: first if n == 1 else second
+    return mac.brain.clean(heard)
+
+
+def refused(monkeypatch, heard, wrong, first=True):
+    """The answer is not used, whether it comes first, second after a good first one, or second after a refused one."""
+    plain = tidy(heard)
+    if first:
+        assert pasted(monkeypatch, heard, wrong, wrong) == plain
+    assert pasted(monkeypatch, heard, plain, wrong) == plain
+    assert pasted(monkeypatch, heard, "Something else.", wrong) == plain
+
+
+def accepted(monkeypatch, heard, right):
+    plain = tidy(heard)
+    start, end, _corrected = corrections.overlooked(plain)
+    part = right[start:len(right) - (len(plain) - end)]  # only this is asked about again
+    assert pasted(monkeypatch, heard, right, "Something else.") == right
+    assert pasted(monkeypatch, heard, plain, part) == right
+    assert pasted(monkeypatch, heard, "Something else.", part) == right
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -24,12 +72,11 @@ from local_wisper.lmstudio import LmStudio
     ("The meeting is on Tuesday morning, I mean Wednesday.", "The meeting is on Wednesday morning."),
     ("Take two tablets, wait, no, three.", "Take three tablets."),
     ("It costs forty dollars. I mean fifty.", "It costs $50."),
-    ("We need five chairs, no, six, and a table.", "We need six chairs and a table."),
     ("We need five folding chairs, no, six.", "We need six folding chairs."),
     ("We need five chairs, or rather, six, for tonight.", "We need six chairs for tonight."),
 ])
-def test_a_correction_may_take_the_place_of_what_it_corrects(heard, cleaned):
-    assert changed_too_much(heard, cleaned) == ""
+def test_a_correction_may_take_the_place_of_what_it_corrects(monkeypatch, heard, cleaned):
+    accepted(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -56,29 +103,8 @@ def test_a_correction_may_take_the_place_of_what_it_corrects(heard, cleaned):
     ("We need five chairs, or six, for tonight.", "We need six chairs for tonight."),
     ("We need five chairs. There is no six.", "We need six chairs. There is."),
 ])
-def test_a_correction_is_no_excuse_for_other_changes(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
-
-
-class Mac:
-    """Answers with `answers[transcript]`, or the transcript itself: a model that missed the correction."""
-
-    def __init__(self, monkeypatch, answers, seconds=0.0):
-        self.asked, self.systems, self.answers, self.seconds = [], [], answers, seconds
-        client = LmStudio("https://mac.test", "small", httpx.MockTransport(self.handle))
-        monkeypatch.setattr(brain_module.lmstudio, "shared", lambda server, model: client)
-        self.brain = Brain(Config(mac_server="https://mac.test"))
-
-    def handle(self, request):
-        system, user = json.loads(request.content)["messages"]
-        self.systems.append(system["content"])
-        content = user["content"]
-        said = re.search(r"<transcript>\n(.*)\n</transcript>", content, re.DOTALL)[1]
-        self.asked.append(said)
-        if len(self.asked) > 1:
-            time.sleep(self.seconds)
-        text = self.answers.get(said, said)
-        return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+def test_a_correction_is_no_excuse_for_other_changes(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 LONG = "I looked at the plan again. It is almost done. For example, let's say there's four. I mean three. Then we can start."
@@ -199,8 +225,8 @@ def test_what_is_not_asked_about_again(text):
     ("Do we need five chairs? No, six.", "Do we need six chairs?"),
     ("Do we meet on Tuesday morning? No, Wednesday.", "Do we meet on Wednesday morning?"),
 ])
-def test_an_answer_to_a_question_is_not_a_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_an_answer_to_a_question_is_not_a_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 def test_the_second_look_says_what_to_look_for(monkeypatch):
@@ -218,8 +244,8 @@ def test_the_second_look_says_what_to_look_for(monkeypatch):
     ("We are open Saturday all day, no Sunday.", "We are open Sunday all day."),
     ("There are five chairs, no two, alike.", "There are two chairs, alike."),
 ])
-def test_rule1_no_without_a_pause_after_it_is_no_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule1_no_without_a_pause_after_it_is_no_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -228,8 +254,8 @@ def test_rule1_no_without_a_pause_after_it_is_no_correction(heard, cleaned):
     ("Do we need five chairs? he asked. No, six.", "Do we need six chairs? he asked."),
     ("Do we need five chairs? That is, no, six.", "Do we need six chairs?"),
 ])
-def test_rule2_an_answer_stays_an_answer_whatever_stands_between(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule2_an_answer_stays_an_answer_whatever_stands_between(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -237,8 +263,8 @@ def test_rule2_an_answer_stays_an_answer_whatever_stands_between(heard, cleaned)
     ("Be there at five thirty sharp, no, ten.", "Be there at 5:10 sharp."),
     ("We need five chairs, no, six, seven or eight.", "We need six chairs, seven or eight."),
 ])
-def test_rule3_only_a_whole_number_is_replaced_by_a_whole_number(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule3_only_a_whole_number_is_replaced_by_a_whole_number(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -246,8 +272,8 @@ def test_rule3_only_a_whole_number_is_replaced_by_a_whole_number(heard, cleaned)
     ("Monday morning works. No, Tuesday, I have a dentist.", "Tuesday morning works. I have a dentist."),
     ("I was off yesterday with flu. Sorry, tomorrow, I am busy.", "I was off tomorrow with flu. I am busy."),
 ])
-def test_rule4_a_new_sentence_that_goes_on_is_no_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule4_a_new_sentence_that_goes_on_is_no_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -255,8 +281,8 @@ def test_rule4_a_new_sentence_that_goes_on_is_no_correction(heard, cleaned):
     ("We may come early, sorry, tomorrow.", "We tomorrow come early."),
     ("Meet me tomorrow morning, no, Friday.", "Meet me Friday morning."),  # in doubt, as it was said
 ])
-def test_rule5_a_weekday_is_only_replaced_by_a_weekday(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule5_a_weekday_is_only_replaced_by_a_weekday(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -264,8 +290,8 @@ def test_rule5_a_weekday_is_only_replaced_by_a_weekday(heard, cleaned):
     ("We never had five chairs, no, six.", "We never had six chairs."),
     ("That one is broken, no, two.", "That two is broken."),
 ])
-def test_rule6_after_a_not_or_a_pointing_word_nothing_is_replaced(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_rule6_after_a_not_or_a_pointing_word_nothing_is_replaced(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -274,15 +300,15 @@ def test_rule6_after_a_not_or_a_pointing_word_nothing_is_replaced(heard, cleaned
     ("The trip is in March this year, no, April.", "The trip is in April this year."),
     ("They said no. We need five chairs, no, six.", "They said no. We need six chairs."),
 ])
-def test_an_earlier_sentence_does_not_matter(heard, cleaned):
-    assert changed_too_much(heard, cleaned) == ""
+def test_an_earlier_sentence_does_not_matter(monkeypatch, heard, cleaned):
+    accepted(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
     ("We need five big old wooden folding chairs, no, six.", "We need six big old wooden folding chairs."),
 ])
-def test_a_correction_far_from_its_value_is_left_alone(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_a_correction_far_from_its_value_is_left_alone(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("text", ["no, " * 5000, ", no" * 5000, "1," * 10000, ", scratch that" * 1500, "no, no. " * 2500])
@@ -294,8 +320,8 @@ def test_part_a_a_recognizer_stuck_in_a_loop_costs_no_time(text):
 
 @pytest.mark.parametrize("text, part", [
     ("Hi all. Sorry, Dana. I was late. We need four. I mean three. Bye.", "We need four. I mean three."),
-    ("No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
-    ("Is it done? No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
+    ("No, Dana, meet at five, no, six. Bye.", "No, Dana, meet at five, no, six."),
+    ("Is it done? No, Dana, meet at five, no, six. Bye.", "No, Dana, meet at five, no, six."),
 ])
 def test_part_b_a_false_start_does_not_hide_a_correction(text, part):
     start, end, _corrected = corrections.overlooked(text)
@@ -325,11 +351,17 @@ def test_look_a_the_full_stop_is_put_back(monkeypatch):
 
 
 def test_look_b_a_snippet_is_not_lost_with_the_second_answer(monkeypatch):
-    said = "The plan is done. Meet at five, no, six, and sign off as Dana. We can start today."
-    part = "Meet at five, no, six, and sign off as Dana."
-    mac = Mac(monkeypatch, {said: "The plan is done.", part: "Meet at six, and sign off Dana."})
+    said = "The plan is done. Meet at five, no, six, to sign off as Dana. We can start today."
+    part = "Meet at five, no, six, to sign off as Dana."
+    mac = Mac(monkeypatch, {said: "The plan is done.", part: "Meet at six, to sign off Dana."})
     text = mac.brain.clean(said, snippet_list=[{"trigger": "sign off as Dana", "text": "Best, Dana"}])
     assert "Best, Dana" in text and mac.asked == [said, part]
+
+
+def test_look_b_a_correction_does_not_make_a_snippet(monkeypatch):
+    said = "The plan is done. Meet at five, no, six."
+    mac = Mac(monkeypatch, {said: "The plan is done.", "Meet at five, no, six.": "Meet at six."})
+    assert mac.brain.clean(said, snippet_list=[{"trigger": "meet at six", "text": "1 Main Street"}]) == said
 
 
 # --- what the second review found ---
@@ -339,8 +371,8 @@ def test_look_b_a_snippet_is_not_lost_with_the_second_answer(monkeypatch):
     ("Boil five eggs, wait two, then serve.", "Boil two eggs, then serve."),
     ("Ring for five seconds. Wait two. Ring again.", "Ring for two seconds. Ring again."),
 ])
-def test_more1_wait_without_a_pause_after_it_is_no_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_more1_wait_without_a_pause_after_it_is_no_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 def test_more1_wait_two_is_not_asked_about():
@@ -353,8 +385,8 @@ def test_more1_wait_two_is_not_asked_about():
     ("Monday morning works, no, Tuesday, I have a dentist.", "Tuesday morning works, I have a dentist."),
     ("I have five kids, actually, two, and Tom, are adopted.", "I have two kids, and Tom, are adopted."),
 ])
-def test_more2_a_sentence_that_goes_on_with_something_else_is_no_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_more2_a_sentence_that_goes_on_with_something_else_is_no_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -362,8 +394,8 @@ def test_more2_a_sentence_that_goes_on_with_something_else_is_no_correction(hear
     ("We leave Monday and return, no, Tuesday.", "We leave Tuesday and return."),
     ("Send five letters or cards, no, six.", "Send six letters or cards."),
 ])
-def test_more3_a_correction_does_not_reach_across_a_sentence_or_an_and(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_more3_a_correction_does_not_reach_across_a_sentence_or_an_and(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -373,8 +405,8 @@ def test_more3_a_correction_does_not_reach_across_a_sentence_or_an_and(heard, cl
     ("We need minus five degrees, no, six.", "We need six degrees."),
     ("The red one is broken, no, two.", "The red two is broken."),
 ])
-def test_more4_part_of_an_amount_is_not_replaced(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_more4_part_of_an_amount_is_not_replaced(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -382,8 +414,8 @@ def test_more4_part_of_an_amount_is_not_replaced(heard, cleaned):
     ("The box weighs six kilos. Actually, eight. Be careful.", "The box weighs eight kilos. Be careful."),
     ("We need two rooms. Bring five chairs, no, six.", "We need two rooms. Bring six chairs."),
 ])
-def test_clear_corrections_are_still_accepted(heard, cleaned):
-    assert changed_too_much(heard, cleaned) == ""
+def test_clear_corrections_are_still_accepted(monkeypatch, heard, cleaned):
+    accepted(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("heard, cleaned", [
@@ -391,8 +423,8 @@ def test_clear_corrections_are_still_accepted(heard, cleaned):
     ("We need five chairs not tables, no, six.", "We need six chairs not tables."),
     ("The trip is in March this year, no, Monday.", "The trip is in Monday this year."),
 ])
-def test_other_things_that_are_left_alone(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_other_things_that_are_left_alone(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 @pytest.mark.parametrize("text", [
@@ -433,25 +465,8 @@ def test_an_answer_from_claude_is_not_looked_at_again(monkeypatch):
     ("Dana asked for Friday off, I said, no, Monday.", "Dana asked for Monday off, I said."),
     ("We need five chairs, she told me, no, six.", "We need six chairs, she told me."),
 ])
-def test_quoted_somebody_elses_no_is_no_correction(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
-
-
-def test_quoted_the_whole_text_is_checked_after_a_second_look(monkeypatch):
-    """Either check alone must do: here the part on its own looks fine."""
-    mac = Mac(monkeypatch, {PART: "For example, let's say there's three."})
-    real = changed_too_much
-    monkeypatch.setattr(brain_module.faithful, "changed_too_much",
-                        lambda heard, *a: "lost" if heard == LONG and len(mac.asked) == 2 else real(heard, *a))
-    assert mac.brain.clean(LONG) == LONG
-
-
-def test_quoted_the_part_is_checked_after_a_second_look(monkeypatch):
-    mac = Mac(monkeypatch, {PART: "For example, let's say there's three."})
-    real = changed_too_much
-    monkeypatch.setattr(brain_module.faithful, "changed_too_much",
-                        lambda heard, *a: "lost" if heard == PART else real(heard, *a))
-    assert mac.brain.clean(LONG) == LONG
+def test_quoted_somebody_elses_no_is_no_correction(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
 # --- what the check of the two pull requests together found ---
@@ -479,20 +494,20 @@ def test_words_are_never_lost_with_a_second_answer(monkeypatch, said, wrong, fir
     ("We need five shirts, no, six.", "We need six shorts."),
     ("We need five desks, no, six.", "We need six decks."),
 ])
-def test_what_belongs_to_a_corrected_number_stays_exactly_the_same(heard, cleaned):
-    assert changed_too_much(heard, cleaned)
+def test_what_belongs_to_a_corrected_number_stays_exactly_the_same(monkeypatch, heard, cleaned):
+    refused(monkeypatch, heard, cleaned)
 
 
-def test_the_unit_of_a_corrected_number_may_still_be_written_as_a_sign():
-    assert changed_too_much("It costs forty dollars, no, fifty.", "It costs $50.") == ""
+def test_the_unit_of_a_corrected_number_may_still_be_written_as_a_sign(monkeypatch):
+    accepted(monkeypatch, "It costs forty dollars, no, fifty.", "It costs $50.")
 
 
 @pytest.mark.parametrize("text, corrected", [
     ("We need five chairs, no, six.", "We need six chairs."),
     ("We need four. I mean three.", "We need three."),
+    ("He said four. I mean three.", "He said three."),
     ("Buy seven bags of soil, sorry, eight.", "Buy eight bags of soil."),
     ("Pay 30 dollars. I mean, 35 dollars.", "Pay 35 dollars."),
-    ("Meet at six thirty, wait, seven.", "Meet at seven."),
     ("Dinner is on Friday evening, sorry, Saturday.", "Dinner is on Saturday evening."),
     ("He was born in March, I mean May.", "He was born in May."),
     ("There are four, I mean three people coming.", "There are three people coming."),
@@ -530,6 +545,17 @@ def test_what_the_correction_makes_of_it(text, corrected):
     "We are at the bank, sorry, the old school.",
     "I will come at five, I mean three things could go wrong.",
     "Look at the five, no, six.",
+    "Aye, five. No, six.",
+    "Five in favour. No, six.",
+    "See you on Friday the third, no, Saturday.",
+    "It is double five, no, six.",
+    "Pass it to Bob, no, Sam, please call me.",
+    "We need five thousand chairs, no, six.",
+    "It is five point two metres, no, six.",
+    "\"We need five chairs. No, six.",
+    "We need five chairs. No, six.\"",
+    "\"We need five chairs, no, six.",
+    "We are open Monday. No, Tuesday, for once.",
     "Ring five shops on Monday, no, six.",
     "We need five chairs and tables, no, six.",
     "It takes 5 to 10 minutes, no, 6.",
@@ -556,7 +582,7 @@ def test_the_sign_of_an_amount_is_kept():
     ("We need six chairs.", "We need six chair.", False), ("We need the six chairs.", "We need six chairs.", False),
 ])
 def test_same_words_means_exactly_the_same(one, other, same):
-    assert brain_module.faithful.same_words(one, other) == same
+    assert corrections.same_words(one, other) == same
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -604,3 +630,114 @@ def test_a_broken_connection_does_not_bring_its_text_into_the_log(caplog):
     client = LmStudio("https://mac.test", "small", httpx.MockTransport(broken))
     assert client.chat("system", [{"role": "user", "content": "SECRET"}], 1.0, 10)[0] is None
     assert "RemoteProtocolError" in caplog.text and "SECRET" not in caplog.text
+
+
+# --- what the check of the narrower rules found: in doubt, the words stay as they were said ---
+
+
+@pytest.mark.parametrize("heard, wrong", [
+    ("The budget is five million dollars, no, six.", "The budget is $6."),
+    ("Pay five thousand dollars, no, six.", "Pay six dollars."),
+    ("I need five pictures of Sam, no, six.", "I need six pictures for Sam."),
+    ("We need five boxes, no, six, for the shirts.", "We need six boxes for the shorts."),
+    ("Do you prefer tea, or rather, coffee?", "Do you prefer coffee?"),
+    ("Send five boxes to their office, no, six.", "Send six boxes to there office."),
+    ("I need five chairs, no, six, at 7:15.", "I need six chairs at 7-15."),
+    ("The total is five hundred dollars, no, six.", "The total is $6."),
+    ("The total is $500, no, six.", "The total is $6."),
+    ("The total is $1,000, no, six.", "The total is $6."),
+    ("Yes, five votes. No, six.", "Yes, six votes."),
+    ("I asked for five chairs. \"No, six.\"", "I asked for six chairs."),
+    ("I asked for five chairs. No, six.", "I asked for six chairs."),
+    ("\u201cWe need five chairs.\u201d \u201cNo, six.\u201d", "We need six chairs."),
+    ("We need five chairs, no, six, and a table.", "We need six chairs and a table."),
+    ("There are twenty five people, no, six.", "There are six people."),
+])
+def test_in_doubt_the_words_stay_as_they_were_said(monkeypatch, heard, wrong):
+    refused(monkeypatch, heard, wrong)
+
+
+@pytest.mark.parametrize("heard, wrong", [
+    ("We are open Monday. No, Tuesday, we're closed.", "We are open Tuesday. We're closed."),
+    ("We are open Monday, no, Tuesday, we're closed.", "We are open Tuesday, we're closed."),
+    ("Meet at six thirty, wait, seven.", "Meet at seven."),
+    ("There were four I mean three is fine.", "There were three is fine."),
+])
+def test_in_doubt_nothing_is_changed_by_the_second_look(monkeypatch, heard, wrong):
+    """As a first answer the general rules of faithful.py accept these, with or without the second look."""
+    assert changed_too_much(heard, wrong) == ""
+    refused(monkeypatch, heard, wrong, first=False)
+    assert corrections.overlooked(heard) is None
+
+
+@pytest.mark.parametrize("heard, right", [
+    ("We need five boxes, no, six, for the shirts.", "We need six boxes for the shirts."),
+    ("I need five chairs, no, six, at 7:15.", "I need 6 chairs at 7:15."),
+    ("The total is five hundred dollars, no, six hundred.", "The total is six hundred dollars."),
+])
+def test_the_same_sentences_with_the_right_answer(monkeypatch, heard, right):
+    accepted(monkeypatch, heard, right)
+
+
+
+@pytest.mark.parametrize("text, row", [
+    ("We need six chairs.", ["we", "need", "6", "chairs"]),
+    ("Twenty five of us, or twenty-six", ["25", "of", "us", "or", "26"]),
+    ("It costs $50.", ["it", "costs", "50", "dollars"]), ("fifty dollars", ["50", "dollars"]), ("\u20ac5 or 10%", ["5", "euros", "or", "10", "percent"]),
+    ("Meet at 7:15, not 7-15", ["meet", "at", "7:15", "not", "7", "-", "15"]), ("nine fifteen", ["9", "15"]),
+    ("five hundred", ["5", "hundred"]), ("1,000 and 3.5", ["1000", "and", "3.5"]),
+    ("The red one, twenty one", ["the", "red", "one", "21"]), ("Don\u2019t go", ["don't", "go"]),
+    ("It is late. Go!", ["it", "is", "late", ".", "Go", "!"]), ("US law", ["US", "law"]), ("Tell US and Rose", ["tell", "US", "and", "Rose"]),
+    ("Is it six?", ["is", "it", "6", "?"]), ("a \u201cbig\u201d dog", ["a", "\u201c", "big", "\u201d", "dog"]), ("", []),
+])
+def test_exact_row(text, row):
+    assert corrections._row(text) == row
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("Send six boxes to their office.", "Send six boxes to there office.", False), ("at 7:15", "at 7-15", False), ("One.\nTwo.", "One. Two.", False),
+    ("Six is enough.", "six is enough", True), ("Go to US", "Go to us", False), ("We need 6 chairs", "We need six chairs.", True),
+])
+def test_exact_same_words(one, other, same):
+    assert corrections.same_words(one, other) == same
+
+
+@pytest.mark.parametrize("old, new, unclear", [
+    ("five", "six", False), ("twelve", "eight", False), ("twenty", "twenty five", False), ("forty", "fifty", False), ("$30", "35", False),
+    ("five hundred", "six", True), ("five hundred", "six hundred", False), ("five", "six hundred", True), ("two thousand", "two million", True),
+    ("500", "6", True), ("500", "600", False), ("900", "1,000", False), ("1,000", "6", True), ("twenty five", "six", True), ("30", "5", True),
+    ("six thirty", "seven", True), ("nine fifteen", "nine fifty", False), ("6:30", "7:15", False), ("6:30", "7", True), ("5.2", "6", True), ("five six seven", "six six seven", True),
+])
+def test_exact_unclear_amounts(old, new, unclear):
+    assert corrections._unclear(old, new) == unclear
+
+
+# --- the first answer is judged as it was before spoken corrections came ---
+
+VERDICTS = pathlib.Path(__file__).with_name("first_answers.json")  # [heard, answer, was it accepted then]
+
+
+def pairs():
+    """Every sentence with an answer in this file."""
+    found = set()
+    for test in list(globals().values()):
+        for mark in getattr(test, "pytestmark", []):
+            names = mark.args[0].split(", ") if mark.name == "parametrize" else []
+            if names[:1] in (["heard"], ["said"], ["text"]) and names[1:2] in (["cleaned"], ["wrong"], ["right"], ["corrected"]):
+                found |= {(values[0], values[1]) for values in mark.args[1]}
+    return found
+
+
+def test_every_sentence_here_has_a_recorded_verdict():
+    assert {(heard, answer) for heard, answer, _ in json.loads(VERDICTS.read_text("utf-8"))} >= pairs()
+    assert len(pairs()) > 100
+
+
+def test_no_first_answer_is_accepted_that_was_refused_before(monkeypatch):
+    """Except one that is exactly the text with its correction carried out."""
+    for heard, answer, accepted_before in json.loads(VERDICTS.read_text("utf-8")):
+        assert (changed_too_much(heard, answer) == "") == accepted_before, heard
+        plain = tidy(heard)
+        if not accepted_before and not corrections.carried_out(plain, answer):
+            assert pasted(monkeypatch, heard, answer, "Something else.") == plain
+
