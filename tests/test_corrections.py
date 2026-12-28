@@ -350,6 +350,26 @@ def test_a_second_request_that_goes_wrong_changes_nothing_and_logs_nothing_said(
     ("Thanks, sorry, Sam.", "Sam."),
     ("The answer is yes, sorry, Sam.", "The answer is Sam."),
     ("I really need the red one by Monday, no, Tuesday.", "I need the red one by Tuesday."),
+    # A word in front of the old value goes with it.
+    ("Send her the file, no, the updated file.", "Send the updated file."),
+    ("Email only the managers, no, the department heads.", "Email the department heads."),
+    ("I am not the owner, sorry, I mean the account owner.", "I am the account owner."),
+    ("We need at least one, sorry, a full dozen.", "We need a full dozen."),
+    ("We cannot meet before noon, sorry, the deadline.", "We cannot meet the deadline."),
+    ("\u05e9\u05dc\u05d7 \u05dc\u05d9 \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5, no, the updated file.", "\u05e9\u05dc\u05d7 the updated file."),
+    ("Email only managers, no, department heads, at five, no, six.", "Email department heads, at five, no, six."),
+    ("I saw Anna Monday, no, Peter Smith.", "I saw Peter Smith."),
+    ("Reserve table four six, no, seven thirty.", "Reserve table seven thirty."),
+    # A word behind it does.
+    ("Send the file only, no, the updated file.", "Send the updated file."),
+    ("Send the file tomorrow, no, the updated file.", "Send the updated file."),
+    ("Move the car today, no, the car keys.", "Move the car keys."),
+    # The word before the cue is not what was corrected.
+    ("We drove home, sorry, the office.", "We drove the office."),
+    ("Should I, sorry, Sam, leave now?", "Should Sam leave now?"),
+    ("Tell Dana no Peter is late, at five, no, six.", "Tell Peter is late, at five, no, six."),
+    # A weight is not money.
+    ("The baby weighs five pounds, no, six pounds.", "The baby weighs \u00a36."),
 ])
 @pytest.mark.parametrize("refused", [False, True])
 def test_a_second_answer_may_not_touch_any_other_word(monkeypatch, said, answer, refused):
@@ -367,9 +387,58 @@ def test_a_second_answer_may_not_touch_any_other_word(monkeypatch, said, answer,
     ("We need four. I mean three.", "We need three."),
     ("Turn left at the bank, sorry, the school.", "Turn left at the school."),
     ("My sister, sorry, my mother, will call.", "My mother will call."),
+    ("Please send me the draft, no, the final version.", "Please send me the final version."),
+    ("Send her the file, no, the updated file.", "Send her the updated file."),
+    ("Email only the managers, no, the department heads.", "Email only the department heads."),
+    ("Email only managers, no, department heads.", "Email only department heads."),
+    ("Take the old road, no, the new road.", "Take the new road."),
+    ("Bring a cat, no, an owl.", "Bring an owl."),
+    ("He was born in March, I mean May.", "He was born in May."),
+    ("Ask Anna Smith, no, Maria Smith.", "Ask Maria Smith."),
+    ("Ask Maria, no, Peter, to call me.", "Ask Peter to call me."),
+    ("I paid Dana, Levi, and Noa on Monday, no, Tuesday.", "I paid Dana, Levi, and Noa on Tuesday."),
+    ("Meet at 5:30, no, 6.", "Meet at 6."),
+    ("I live in Paris, Texas, no, Ohio.", "I live in Paris, Ohio."),
+    ("Pay thirty dollars, no, thirty five dollars.", "Pay $35."),
+    ("It costs \u00a35, no, \u00a36.", "It costs \u00a36."),
 ])
 def test_only_the_corrected_value_changes(said, answer):
     assert corrections.only_corrected(said, answer)
+
+
+@pytest.mark.parametrize("said, answer", [
+    ("Email only managers, no, department heads.", "Email department heads."),  # not asked about on its own
+    ("Ask for the only copy, no, the new copy.", "Ask for the new copy."),
+    ("Call him, no, her.", "Call her."),
+    # The opposite of what was said.
+    ("The meeting is not on Monday, actually Tuesday.", "The meeting is not on Tuesday."),
+    ("I don't want the soup. No, the salad.", "I don't want the salad."),
+    ("We serve tea, sorry, no coffee, until five.", "We serve coffee, until five."),
+    ("No refunds after five, sorry, six.", "No, refunds after six."),
+    ("Refunds after five, sorry, six.", "Refunds, after six."),
+    ("I invited Dana, Levi, and Noa for Monday, no, Tuesday.", "I invited Dana Levi and Noa for Tuesday."),
+    # Nothing was corrected.
+    ("That was my phone, sorry, my bad.", "That was my bad."),
+    ("When I say five I mean six.", "When I say six."),
+    ("By five I mean six at the latest.", "By six at the latest."),
+    ("By five, I mean six at the latest.", "By six at the latest."),
+    ("Invite Dana, actually, Noa, too.", "Invite Noa, too."),
+    ("Boil it for five minutes, wait ten minutes, and serve.", "Boil it for ten minutes, and serve."),
+    # Only a part of the value was corrected, or would be.
+    ("I fly to New York, no, Boston.", "I fly to New Boston."),
+    ("We will be there at five thirty, no, six.", "We will be there at five six."),
+    ("Take bus forty two, no, three.", "Take bus 3."),
+    ("It starts at 5:30, no, 45.", "It starts at 45."),
+    ("We need twenty two-hour sessions at five, no, six.", "We need 22-hour sessions at six."),
+    ("Move the car quickly, no, the car keys.", "Move the car keys."),
+    ("Tell Dana no Peter is late.", "Tell Peter is late."),  # no comma: not a cue
+    ("We met Dana actually Tom was there.", "We met Tom was there."),
+    ("Buy the red, small car, no, the blue, small car.", "Buy the blue, small car."),  # a value has no comma in it
+    ("He weighs \u00a35, no, six pounds.", "He weighs six pounds."),
+    ("\u05e9\u05dc\u05d7 \u05dc\u05d3\u05e0\u05d4, no, \u05e8\u05d5\u05df.", "\u05e9\u05dc\u05d7 \u05e8\u05d5\u05df."),  # "to" is part of the word
+])
+def test_in_doubt_the_words_stay(said, answer):
+    assert not corrections.only_corrected(said, answer)
 
 
 @pytest.mark.parametrize("refused", [False, True])
