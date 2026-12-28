@@ -114,10 +114,16 @@ hotkey -> microphone -> Whisper (Lemonade, this computer) -> LM Studio (your Mac
 
 - Audio never leaves this computer. Only the text goes to the Mac, over your private Tailscale
   network. Nothing goes to a cloud service unless you turn on Claude as a back-up
-  (`backup = true` under `[claude]`), which is off.
+  (`backup = true` under `[claude]`), which is off. If you do, text also goes to Claude while the Mac
+  is still loading its model or is slow to answer, not only when it is switched off.
 - If the Mac does not answer in about two seconds, the text is pasted with simple tidying, and the
   Mac is not asked again for a minute, so the next dictation does not wait.
 - Set `enabled = false` under `[claude]` to use no language model at all.
+- Local Wisper keeps Lemonade running: if it stops, it is started again within about 20 seconds. If that
+  fails, it is tried less and less often, at least every five minutes, and at once when you press the hotkey.
+  To keep Lemonade closed, quit Local Wisper first.
+- If Lemonade does not answer within 30 seconds plus the length of the recording, the recording is kept and you
+  can press **Retry**, which waits up to 90 seconds plus that length.
 - Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
   tool on this machine can use the same Whisper model:
   `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`
@@ -189,4 +195,4 @@ Use `whispercpp.backend=vulkan` to switch back.
 
 ## Tests
 
-`uv run pytest` runs everything in about 15 seconds. The tests use no microphone, no models and no network.
+`uv run pytest` runs everything in about a minute. The tests use no microphone, no models and no network.

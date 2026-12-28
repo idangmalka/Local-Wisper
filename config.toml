@@ -30,8 +30,8 @@ model = "qwen/qwen3.5-4b"
 [claude]
 # false = no language model at all: paste exactly what Whisper heard.
 enabled = true
-# true = ask Claude when the Mac does not answer. Your words then go to Anthropic. Needs
-# ANTHROPIC_API_KEY in .env.
+# true = ask Claude when the Mac does not answer in time, also while it is still loading its model.
+# Your words then go to Anthropic. Needs ANTHROPIC_API_KEY in .env.
 backup = false
 model = "claude-haiku-5-5"
 # In ask mode, also send the current clipboard text as context

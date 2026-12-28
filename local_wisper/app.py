@@ -28,7 +28,7 @@ from .hub import Hub
 from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
-from .stt import SpeechError, Transcriber
+from .stt import Closing, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
 
@@ -206,6 +206,7 @@ class App:
         self.overlay.arming(manual=manual)
         self.recorder.start(functools.partial(self._on_live, recording),
                             functools.partial(self._on_mic_error, recording))
+        self.stt.wake()
         self.brain.warm()
         self._pressed_in = self._front_app()
         show_text = self.cfg.live_preview and self.cfg.overlay != "off"
@@ -395,21 +396,31 @@ class App:
 
     # --- pipeline (worker thread) ---
 
-    def _worker(self) -> None:
+    def _prepare(self) -> None:
+        """Get the speech engine ready, then keep an eye on it. Not on the worker: a dictation made meanwhile has
+        its own, shorter limit."""
         try:
-            self.stt.ensure_server()
-            self.stt.warm_up()
+            self.stt.prepare()
             if self._failed:
                 count = len(self._failed)
                 self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
                            "right-click the tray icon", seconds=6)
             else:
                 self._show()
+        except Closing:
+            log.info("Quitting before the speech engine was ready")
         except SpeechError as exc:
             log.warning("Speech engine: %s", exc.detail)
-            self._fail(str(exc))
+            with self._lock:  # a dictation that met the same problem says so itself, and offers Retry
+                told = self._busy or any(job.fresh for job in self._failed)
+            if not told:
+                self._fail(str(exc))
         except Exception:
             log.exception("Speech engine check failed")
+        self.stt.watch()
+
+    def _worker(self) -> None:
+        threading.Thread(target=self._prepare, name="speech watch", daemon=True).start()
         while True:
             job = self.jobs.get()
             finish = functools.partial(self._show)
@@ -478,7 +489,7 @@ class App:
 
         started = time.monotonic()
         try:
-            transcript = job.live.finish(job.samples)
+            transcript = job.live.finish(job.samples, job.retried)
         except SpeechError as exc:
             log.error("Transcription failed: %s", exc.detail)
             return functools.partial(self._fail, str(exc), retry=True)
@@ -661,6 +672,7 @@ class App:
                 self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
+        self.stt.stop_background()
         self.hotkey.stop()
         with self._lock:
             if self._recording_id:

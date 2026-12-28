@@ -1,9 +1,10 @@
+import threading
 import time
 
 import numpy as np
 import pytest
 
-from local_wisper import stt
+from local_wisper import live, stt
 from local_wisper.audio import SAMPLE_RATE, to_wav
 from local_wisper.config import Config
 from local_wisper.live import LiveTranscript, cut_point, speech_end
@@ -25,14 +26,14 @@ class FakeStt:
     def __init__(self, fail=False, seconds=0.0):
         self.calls, self.finals, self.fail, self.seconds = [], 0, fail, seconds
 
-    def transcribe(self, samples):
+    def transcribe(self, samples, **_):
         if self.fail:
             raise SpeechError("no")
         time.sleep(self.seconds)
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
 
-    def transcribe_final(self, samples):
+    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
         self.finals += 1
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
@@ -115,7 +116,7 @@ def test_quiet_speech_is_not_a_place_to_cut(noise):
 def test_an_empty_live_result_is_not_final(seconds):
     samples = np.concatenate([tone(seconds - 2), quiet(0.6), tone(1), quiet(0.4)])
     fake = FakeStt()
-    fake.transcribe = lambda part: fake.calls.append(part) or ""
+    fake.transcribe = lambda part, **_: fake.calls.append(part) or ""
     lt = LiveTranscript(fake, lambda: samples)
     lt.start()
     run_until(lambda: fake.calls)
@@ -142,6 +143,42 @@ def test_a_silent_end_is_not_sent():
     lt.start()
     assert lt.finish(quiet(1)) == ""
     assert not fake.calls
+
+
+def test_live_goes_on_when_the_speech_engine_comes_back(monkeypatch):
+    monkeypatch.setattr(live, "_PREVIEW_GAP", 0.05)
+    recording, shown = np.concatenate([tone(2), quiet(0.4)]), []
+    fake = FakeStt(fail=True)
+    monkeypatch.setattr(fake, "transcribe", failing_first(fake, 2))
+    lt = LiveTranscript(fake, lambda: recording, shown.append)
+    lt.start()
+    run_until(lambda: shown)
+    assert lt.finish(recording) == f"<{recording.size}>" and lt.reused
+
+
+def failing_first(fake, times):
+    tries = []
+
+    def transcribe(samples, **_):
+        tries.append(1)
+        fake.fail = len(tries) <= times
+        return FakeStt.transcribe(fake, samples)
+    return transcribe
+
+
+def test_live_gives_up_on_a_speech_engine_that_stays_down(monkeypatch):
+    monkeypatch.setattr(live, "_PREVIEW_GAP", 0.02)
+    fake, tries = FakeStt(), []
+
+    def transcribe(samples, **_):
+        tries.append(1)
+        raise SpeechError("no")
+
+    monkeypatch.setattr(fake, "transcribe", transcribe)
+    lt = LiveTranscript(fake, lambda: tone(2))
+    lt.start()
+    lt._thread.join(3)
+    assert not lt._thread.is_alive() and len(tries) == live._MOST_FAILURES
 
 
 def test_the_end_still_works_when_live_requests_fail():
@@ -182,7 +219,7 @@ class FakeHttp:
         monkeypatch.setattr(self.stt, "_prompt", lambda: "")
         monkeypatch.setattr(self.stt._http, "post", self.post)
 
-    def post(self, _path, data, files):
+    def post(self, _path, data, files, timeout):
         import httpx
         self.sent.append(data)
         if self.errors:
@@ -250,3 +287,20 @@ def test_the_next_recording_never_ends_up_in_a_cancelled_one():
 def test_a_microphone_that_mutes_silence_does_not_lose_a_short_word():
     samples = np.concatenate([tone(0.3, level=1000), quiet(0.2) * 0]).astype(np.int16)
     assert drop_phantom("Thanks.", samples) == "Thanks."
+
+
+def test_a_preview_that_never_ends_does_not_hold_the_release_for_ever(monkeypatch):
+    monkeypatch.setattr(stt, "DICTATION_SECONDS", 0.2)
+    answer, samples, fake = threading.Event(), tone(1), FakeStt()
+    fake.transcribe = lambda part, **_: fake.calls.append(part) or answer.wait(10) and ""
+    lt = LiveTranscript(fake, lambda: samples)
+    lt.start()
+    run_until(lambda: fake.calls)
+    started = time.monotonic()
+    with pytest.raises(SpeechError):
+        lt.finish(samples)
+    assert time.monotonic() - started < 2
+    answer.set()
+    assert lt.finish(samples) == f"<{samples.size}>"  # Retry
+    lt._thread.join(3)
+    assert not lt._thread.is_alive()

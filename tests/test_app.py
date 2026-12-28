@@ -6,13 +6,15 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
 import pytest
 
 from local_wisper import app as app_module
+from local_wisper import stt as stt_module
 from local_wisper.config import Config
 from local_wisper.deliver import Outcome
-from local_wisper.stt import SpeechError
+from local_wisper.stt import SpeechError, Transcriber
 
 TONE = (np.sin(np.arange(32000) / 8) * 9000).astype(np.int16)
 SILENCE = np.zeros(32000, dtype=np.int16)
@@ -64,14 +66,23 @@ class Speech:
     def __init__(self, cfg):
         self.text, self.fail, self.gate = "um hello there", 0, threading.Event()
         self.gate.set()
+        self.woken, self.watched, self.stopped = 0, False, False
 
-    def ensure_server(self): ...
-    def warm_up(self): ...
+    def wake(self):
+        self.woken += 1
 
-    def transcribe(self, samples):
+    def watch(self):
+        self.watched = True
+
+    def stop_background(self):
+        self.stopped = True
+
+    def prepare(self): ...
+
+    def transcribe(self, samples, **_):
         return self.text
 
-    def transcribe_final(self, samples):
+    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
         assert self.gate.wait(5)
         if self.fail:
             self.fail -= 1
@@ -369,7 +380,7 @@ def test_the_clipboard_is_not_read_while_the_model_is_off(app, monkeypatch):
 
 
 def test_an_unexpected_failure_keeps_the_recording_too(app, monkeypatch):
-    monkeypatch.setattr(app.stt, "transcribe_final", lambda samples: 1 / 0)
+    monkeypatch.setattr(app.stt, "transcribe_final", lambda *a, **k: 1 / 0)
     hold(app)
     wait(lambda: app.overlay.state == "error")
     settled(app)
@@ -385,6 +396,12 @@ def test_silence_says_so_only_after_a_real_hold(app):
     hold(app, 2.0)
     settled(app)
     assert app.overlay.state == "notice" and "nothing" in app.played
+
+
+def test_the_press_already_wakes_the_speech_engine(app):
+    app._on_start()
+    assert app.stt.woken == 1
+    app._on_stop(ask=False, cancelled=True)
 
 
 def test_a_short_press_or_another_key_records_nothing(app):
@@ -488,6 +505,216 @@ def test_a_microphone_that_stops_half_way_still_pastes_what_it_heard(app):
     wait(lambda: app.deliverer.done)
     settled(app)
     assert app.overlay.state == "notice"
+
+
+def starting(monkeypatch, app, prepare):
+    """The same app once more, with a speech engine that is still getting ready."""
+    monkeypatch.setattr(Speech, "prepare", prepare)
+    made = app_module.App(app.cfg)
+    threading.Thread(target=made._worker, daemon=True).start()
+    return made
+
+
+def test_a_dictation_does_not_wait_until_the_speech_engine_is_prepared(monkeypatch, app):
+    ready = threading.Event()
+    made = starting(monkeypatch, app, lambda self: ready.wait(10))
+    try:
+        hold(made)
+        wait(lambda: made.deliverer.done)
+        assert not made.stt.watched
+    finally:
+        ready.set()
+    wait(lambda: made.stt.watched)
+
+
+def test_a_failed_start_does_not_take_the_retry_away(monkeypatch, app):
+    failed = threading.Event()
+
+    def prepare(self):
+        failed.wait(10)
+        raise SpeechError("Speech engine isn't answering")
+
+    made = starting(monkeypatch, app, prepare)
+    made.stt.fail = 1
+    hold(made)
+    wait(lambda: made._failed)
+    failed.set()
+    wait(lambda: made.stt.watched)
+    errors = [kwargs for name, _args, kwargs in made.overlay.calls if name == "error"]
+    assert errors == [{"retry": True}]
+
+
+def test_a_failed_start_is_told(monkeypatch, app):
+    def prepare(self):
+        raise SpeechError("Speech engine isn't answering")
+
+    made = starting(monkeypatch, app, prepare)
+    wait(lambda: made.stt.watched)
+    assert made.overlay.state == "error"
+
+
+KNOCK = np.concatenate([SILENCE[:4000], TONE[:1600] // 3, SILENCE[:4000]])  # too short for a word
+
+
+def with_hebrew(monkeypatch, app, first, second):
+    """The app with the real speech code and automatic language. The stock model hears Hebrew and answers `first`
+    in good time; `second` is what the Hebrew model does."""
+    def post(_path, data, **_kwargs):
+        if data["model"] == "hebrew":
+            return second()
+        return httpx.Response(200, json={"text": first, "language": "he"})
+
+    def speech(cfg):
+        made = Transcriber(dataclasses.replace(cfg, language="auto", hebrew_model="hebrew"))
+        monkeypatch.setattr(made._http, "post", post)
+        for name in ("prepare", "watch", "wake", "ensure_server", "_prompt"):
+            monkeypatch.setattr(made, name, lambda *a, **k: "")
+        return made
+
+    monkeypatch.setattr(app_module, "Transcriber", speech)
+    monkeypatch.setattr(stt_module, "DICTATION_SECONDS", 0.3)
+    made = app_module.App(app.cfg)
+    threading.Thread(target=made._worker, daemon=True).start()
+    return made
+
+
+@pytest.mark.parametrize("first, samples", [("wrong name", TONE[:8000]), ("Thanks.", KNOCK)])
+def test_a_slow_hebrew_model_keeps_the_recording(monkeypatch, app, first, samples):
+    answer = threading.Event()
+
+    def slow():
+        answer.wait(10)
+        return httpx.Response(200, json={"text": "the right name"})
+
+    made = with_hebrew(monkeypatch, app, first, slow)
+    made.recorder.samples = samples
+    hold(made)
+    wait(lambda: made._failed or made.deliverer.done or not (made._busy or made._recording_id), 5)
+    settled(made)
+    assert not made.deliverer.done and len(made._failed) == 1
+    assert ("error", {"retry": True}) in [(name, kwargs) for name, _args, kwargs in made.overlay.calls]
+    answer.set()  # and Retry gives the right words
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    assert made.deliverer.done[0][0] == "The right name."
+
+
+class BusyHebrew:
+    """Healthy, but it needs `free` to finish, and refuses other requests meanwhile."""
+
+    def __init__(self):
+        self.free, self.busy, self.asked, self.late = threading.Event(), False, 0, threading.Event()
+
+    def __call__(self):
+        self.asked += 1
+        if self.busy:
+            return httpx.Response(503, text="busy")
+        self.busy = True
+        if self.free.is_set():
+            self.busy = False
+            return httpx.Response(200, json={"text": "the right name"})
+        self.free.wait(10)
+        self.busy = False
+        self.late.set()
+        return httpx.Response(200, json={"text": "a late answer"})
+
+
+def failed_once_more(app):
+    wait(lambda: app._failed and not app._busy, 5)
+    assert not app.deliverer.done and len(app._failed) == 1
+
+
+def test_after_a_hebrew_timeout_a_refusal_does_not_bring_the_stock_words(monkeypatch, app):
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", hebrew)
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    made._retry()
+    failed_once_more(made)
+    assert hebrew.asked >= 2
+    hebrew.free.set()
+    assert hebrew.late.wait(5)
+    time.sleep(0.1)
+    failed_once_more(made)  # the late answer belongs to nobody
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_after_a_hebrew_timeout_in_a_preview_the_stock_words_are_not_pasted(monkeypatch, app):
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", hebrew)
+    made.recorder.samples = TONE[:8000]
+    made.recorder.snapshot = lambda: TONE[:8000]
+    made._on_start()
+    made._pressed_at -= 1.2
+    wait(lambda: hebrew.asked == 2, 5)  # the first preview ran out of time, and the next one was refused
+    made._on_stop(False, False)
+    failed_once_more(made)
+    hebrew.free.set()
+    assert hebrew.late.wait(5)
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_retry_has_time_for_a_hebrew_model_that_is_always_slow(monkeypatch, app):
+    monkeypatch.setattr(stt_module, "RETRY_SECONDS", 4.0, raising=False)
+
+    def slow():
+        time.sleep(1.2)  # a dictation gets 0.8 s
+        return httpx.Response(200, json={"text": "the right name"})
+
+    made = with_hebrew(monkeypatch, app, "wrong name", slow)
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    made._retry()
+    wait(lambda: made.deliverer.done or made._failed, 6)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_retry_does_not_wait_for_ever_either(monkeypatch, app):
+    monkeypatch.setattr(stt_module, "RETRY_SECONDS", 1.0, raising=False)
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", lambda: hebrew.free.wait(10) and httpx.Response(500, text="no"))
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    started = time.monotonic()
+    made._retry()
+    failed_once_more(made)
+    assert 1.2 < time.monotonic() - started < 3  # 1 s, and 0.5 s of sound
+    hebrew.free.set()
+
+
+def test_a_broken_hebrew_model_never_ends_in_silence(monkeypatch, app):
+    made = with_hebrew(monkeypatch, app, "Thanks.", lambda: httpx.Response(500, text="no memory"))
+    made.recorder.samples = KNOCK
+    hold(made)
+    wait(lambda: made._failed or made.deliverer.done, 5)
+    assert not made.deliverer.done and len(made._failed) == 1
+
+
+def test_a_broken_hebrew_model_still_leaves_the_stock_words(monkeypatch, app):
+    made = with_hebrew(monkeypatch, app, "some words", lambda: httpx.Response(500, text="no memory"))
+    hold(made)
+    wait(lambda: made.deliverer.done, 5)
+    assert made.deliverer.done[0][0] == "Some words."
+
+
+def test_the_speech_engine_is_watched_until_quitting(app):
+    settled(app)
+    deadline = time.monotonic() + 3
+    while not app.stt.watched and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert app.stt.watched and not app.stt.stopped
+    app._quit()
+    assert app.stt.stopped
 
 
 def test_quitting_pastes_what_was_already_said(app):

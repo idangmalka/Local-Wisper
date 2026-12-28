@@ -40,11 +40,21 @@ class LmStudio:
         self.answers = 0  # good replies so far
         self._lock = threading.Lock()
         self._warming = False
+        self._warm_started, self._warm_answers = 0.0, 0
         self._context, self._context_at = 8192, float("-inf")
 
     @property
     def down(self) -> bool:
         return time.monotonic() < self._down_until
+
+    def waking(self) -> float | None:
+        """Seconds the model has been waking up without an answer, or None if it is not. Normally it answers
+        in 0.3 s; loading the model takes it 2 to 10 s. Any answer counts: the waking request itself may be stuck
+        on a dead connection."""
+        with self._lock:
+            if not self._warming or self.answers != self._warm_answers:
+                return None
+            return time.monotonic() - self._warm_started
 
     def forget(self) -> None:
         """Ask again at once, whatever went wrong before: the user pressed Test."""
@@ -126,7 +136,7 @@ class LmStudio:
             now = time.monotonic()
             if self._warming or now - self._warmed_at < _WARM_EVERY or now < self._refused_until:
                 return
-            self._warming = True
+            self._warming, self._warm_started, self._warm_answers = True, now, self.answers
 
         def run() -> None:
             try:
