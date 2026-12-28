@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 
 from .audio import SAMPLE_RATE
-from .stt import SpeechError, Transcriber, noise_level
+from .stt import HebrewLate, NotAnswering, SpeechError, Transcriber, dictation_deadline, noise_level
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ _PAUSE_BLOCKS = 20  # 0.4 s of quiet is a safe place to cut
 _SETTLED_BLOCKS = 12  # after 0.24 s of quiet the user may be about to let go: transcribe at once
 _PREVIEW_GAP = 0.9  # otherwise wait this long between previews, so a release rarely has to queue
 _MIN_SPEECH = int(0.5 * SAMPLE_RATE)
+_MOST_FAILURES = 3  # the speech engine may be starting again, which takes a second
 
 
 def _loud_blocks(samples: np.ndarray) -> np.ndarray:
@@ -75,6 +76,7 @@ class LiveTranscript:
         self._parts: list[str] = []  # text of the finished parts
         self._done = 0  # samples those parts cover
         self._latest = (0, 0, "")  # start and end sample of the newest preview, and its text
+        self._hebrew_late = False  # its model needed too long for this recording: never use the stock words
         self.reused = False  # the last preview was the result (for the log)
 
     def start(self) -> None:
@@ -84,21 +86,33 @@ class LiveTranscript:
     def cancel(self) -> None:
         self._stop.set()
 
-    def finish(self, samples: np.ndarray) -> str:
-        """The whole recording as text. `samples` starts with everything snapshot() returned."""
+    def finish(self, samples: np.ndarray, retried: bool = False) -> str:
+        """The whole recording as text. `samples` starts with everything snapshot() returned. One limit holds for
+        all of it, a longer one if the user asked for it again; SpeechError after that, and it can be called
+        again."""
+        deadline = dictation_deadline(samples, retried)
         self._stop.set()
         if self._thread is not None:
-            self._thread.join()  # at most one request, which often is the one needed
+            self._thread.join(max(0.0, deadline - time.monotonic()))  # at most one request, often the one needed
+            if self._thread.is_alive():
+                raise NotAnswering("The last preview never got an answer", gone=False)
         rest = samples[self._done:]
         start, end, text = self._latest
         self.reused = bool(text) and start == self._done and end > start and self._done + speech_end(rest) <= end
         if not self.reused:
-            text = self._stt.transcribe_final(rest) if speech_end(rest) else ""
+            try:
+                text = self._stt.transcribe_final(rest, deadline, self._hebrew_late) if speech_end(rest) else ""
+            except HebrewLate:
+                self._hebrew_late = True
+                raise
         return " ".join(part for part in (*self._parts, text) if part)
 
     def _run(self) -> None:
-        next_preview = 0.0
+        next_preview = resume_at = 0.0
+        failures = 0
         while not self._stop.wait(0.06):
+            if time.monotonic() < resume_at:
+                continue
             samples = self._snapshot()
             if self._stop.is_set():  # it may already be the next recording's sound
                 return
@@ -108,7 +122,7 @@ class LiveTranscript:
                 continue  # nothing new was said
             try:
                 if rest.size > SPLIT_AFTER and (cut := cut_point(rest)):
-                    text = self._stt.transcribe(rest[:cut])
+                    text = self._stt.transcribe(rest[:cut], hebrew_late=self._hebrew_late)
                     if not text:  # there was sound in it: leave it to the final request, with all the rest
                         log.info("A finished part came back empty; the recording is transcribed at the end")
                         return
@@ -118,8 +132,13 @@ class LiveTranscript:
                 settled = rest.size - spoken >= _SETTLED_BLOCKS * _BLOCK
                 if not settled and time.monotonic() < next_preview:
                     continue
-                text = self._stt.transcribe(rest)
+                text = self._stt.transcribe(rest, hebrew_late=self._hebrew_late)
             except SpeechError as exc:
+                self._hebrew_late |= isinstance(exc, HebrewLate)
+                failures += 1
+                if failures < _MOST_FAILURES:
+                    resume_at = time.monotonic() + _PREVIEW_GAP
+                    continue
                 log.info("Live transcription stopped (%s); the recording is transcribed at the end", exc.detail)
                 return
             except Exception:

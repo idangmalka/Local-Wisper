@@ -75,9 +75,16 @@ every wrong word: another form or spelling of a word passes, and so do changes t
 Not tested: a real microphone (Bluetooth above all), pasting into real apps and Jump Desktop, and
 listening to the sounds.
 
-After LM Studio or the Mac restarts, or an hour without use, the first request loads the model again (about 1.5 s).
-Pressing the hotkey already asks for it. With a stand-in service that took 1.5 s to load, the clean-up still arrived in
-time after only 0.3 s of talking. With slower loading the first dictation gets simple tidying, and the app
-uses the Mac again as soon as its late answer comes.
+After LM Studio or the Mac restarts, or an hour without use, the first request loads the model again. That was measured
+at 1.5 s, and at 6.8 s after the Mac had restarted. Pressing the hotkey already asks for it. If the model is still not
+awake 1.5 s after that, a dictation waits for it only about a second (0.8 s, plus 1 s per 500 characters), then gets
+simple tidying and the note "Pasted without clean-up". The model goes on loading, and the app uses it again as soon as
+it answers.
+
+If the speech engine (Lemonade) has stopped, the app notices within about 20 s, starts it and loads the model, which takes about
+5 s. Pressing the hotkey looks as well, so that this happens while you talk. After a failure the app waits twice as long
+each time before it tries again by itself, up to five minutes. It never starts a second copy while one is running or still
+starting (Lemonade itself allows only one), and never ends one. A recording waits at most half a minute plus its own length
+for an engine that hangs; then it is kept, and Retry sends it again.
 
 How to switch the daily copy, and how to go back: [switching.md](switching.md).
