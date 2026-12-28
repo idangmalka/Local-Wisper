@@ -207,3 +207,124 @@ def test_the_second_look_says_what_to_look_for(monkeypatch):
     first, second = mac.systems
     assert second.startswith(first) and "correct" in second[len(first):]
     assert "I mean three." in second[len(first):] and " becomes " in second[len(first):]  # a small model needs an example
+
+
+# --- what a review of the first version found ---
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We are open Saturday all day, no Sunday.", "We are open Sunday all day."),
+    ("There are five chairs, no two, alike.", "There are two chairs, alike."),
+])
+def test_rule1_no_without_a_pause_after_it_is_no_correction(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Do we need five chairs?\nNo, six.", "Do we need six chairs?"),
+    ("Do we need five chairs? ... No, six.", "Do we need six chairs?"),
+    ("Do we need five chairs? he asked. No, six.", "Do we need six chairs? he asked."),
+    ("Do we need five chairs? That is, no, six.", "Do we need six chairs?"),
+])
+def test_rule2_an_answer_stays_an_answer_whatever_stands_between(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Be there at 9:05 sharp, no, ten.", "Be there at 9:10 sharp."),
+    ("Be there at five thirty sharp, no, ten.", "Be there at 5:10 sharp."),
+    ("We need five chairs, no, six, seven or eight.", "We need six chairs, seven or eight."),
+])
+def test_rule3_only_a_whole_number_is_replaced_by_a_whole_number(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("I have five kids. Actually, two, Tom and Ann, are adopted.", "I have two kids. Tom and Ann are adopted."),
+    ("Monday morning works. No, Tuesday, I have a dentist.", "Tuesday morning works. I have a dentist."),
+    ("I was off yesterday with flu. Sorry, tomorrow, I am busy.", "I was off tomorrow with flu. I am busy."),
+])
+def test_rule4_a_new_sentence_that_goes_on_is_no_correction(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("Meet on Tuesday morning, no, June.", "Meet on June morning."),
+    ("We may come early, sorry, tomorrow.", "We tomorrow come early."),
+    ("Meet me tomorrow morning, no, Friday.", "Meet me Friday morning."),  # in doubt, as it was said
+])
+def test_rule5_a_weekday_is_only_replaced_by_a_weekday(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We do not need five chairs, no, six.", "We do not need six chairs."),
+    ("We never had five chairs, no, six.", "We never had six chairs."),
+    ("That one is broken, no, two.", "That two is broken."),
+])
+def test_rule6_after_a_not_or_a_pointing_word_nothing_is_replaced(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We do not know yet. We need five chairs, no, six.", "We do not know yet. We need six chairs."),
+    ("Is it ready? We need five chairs, no, six.", "Is it ready? We need six chairs."),
+    ("The trip is in March this year, no, April.", "The trip is in April this year."),
+    ("They said no. We need five chairs, no, six.", "They said no. We need six chairs."),
+])
+def test_an_earlier_sentence_does_not_matter(heard, cleaned):
+    assert changed_too_much(heard, cleaned) == ""
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We need five big old wooden folding chairs, no, six.", "We need six big old wooden folding chairs."),
+])
+def test_a_correction_far_from_its_value_is_left_alone(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+@pytest.mark.parametrize("text", ["no, " * 5000, ", no" * 5000, "1," * 10000, ", scratch that" * 1500, "no, no. " * 2500])
+def test_part_a_a_recognizer_stuck_in_a_loop_costs_no_time(text):
+    started = time.perf_counter()
+    corrections.overlooked(text)
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("text, part", [
+    ("Hi all. Sorry, Dana. I was late. We need four. I mean three. Bye.", "We need four. I mean three."),
+    ("No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
+    ("Is it done? No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
+])
+def test_part_b_a_false_start_does_not_hide_a_correction(text, part):
+    start, end = corrections.overlooked(text)
+    assert text[start:end] == part
+
+
+@pytest.mark.parametrize("text", [
+    "The plan is done. Sorry, Dana. See you.",
+    "Thanks for the notes, Peter. Sorry, Maria.",
+    "We are open Saturday, no Sunday.",
+])
+def test_part_b_a_name_or_a_plain_no_is_not_enough(text):
+    assert corrections.overlooked(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "It is done. We need five.\n\nNo, six.",
+    "It is done. Send \u27e6S1\u27e7 at five, no, six. Bye.",
+])
+def test_part_c_paragraphs_are_not_joined_and_snippets_not_touched(text):
+    assert corrections.overlooked(text) is None
+
+
+def test_look_a_the_full_stop_is_put_back(monkeypatch):
+    mac = Mac(monkeypatch, {PART: "For example, let's say there's three"})
+    assert mac.brain.clean(LONG) == LONG.replace("four. I mean three.", "three.")
+
+
+def test_look_b_a_snippet_is_not_lost_with_the_second_answer(monkeypatch):
+    said = "The plan is done. Meet at five, no, six, and sign off as Dana. We can start today."
+    part = "Meet at five, no, six, and sign off as Dana."
+    mac = Mac(monkeypatch, {said: "The plan is done.", part: "Meet at six, and sign off Dana."})
+    text = mac.brain.clean(said, snippet_list=[{"trigger": "sign off as Dana", "text": "Best, Dana"}])
+    assert "Best, Dana" in text and mac.asked == [said, part]

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+_LONGEST = 300  # a speech recognizer stuck in a loop repeats a word for ever, and the search gets slow.
+
 _CUES = r"i\s+mean|scratch\s+that|make\s+that|no|sorry|wait|actually|or\s+rather|rather"
 _ARTICLE_CUES = r"i\s+mean|scratch\s+that|no|sorry|or\s+rather|rather"
 _ARTICLES = r"the|a|an|my|our|your"
@@ -35,18 +37,18 @@ _CUE_RE = re.compile(rf"""
             (?:\s*,\s*|\s+)
         )*
         (?i:{_ARTICLE_CUES})
-        (?:\s*,\s*|\s+)
+        (?:\s*,\s*|(?<![nN][oO])\s+)
         (?i:{_ARTICLES})\s+[a-z]+(?:\s+[a-z]+)?
       | (?i:{_CUES})
         (?:
             (?:\s*,\s*|\s+)
             (?i:{_CUES})
         )*
-        (?:\s*,\s*|\s+)
+        (?:\s*,\s*|(?<![nN][oO])\s+)
         (?:
             {_AMOUNT}
           | (?i:{_DAYS_MONTHS})\b
-          | [A-Z][A-Za-z]*\b(?:\s+[A-Z][A-Za-z]*\b)?
+          | (?P<name>[A-Z][A-Za-z]*\b(?:\s+[A-Z][A-Za-z]*\b)?)
         )
     )
     (?=[.,?!;]|\Z)
@@ -88,18 +90,24 @@ def overlooked(text: str) -> tuple[int, int] | None:
     sentence with the cue, plus the sentence before it when the cue starts its sentence."""
     sentences = _sentences(text)
     for index, (start, end) in enumerate(sentences):
-        match = _CUE_RE.search(text[start:end])
-        if match is None:
-            if _INLINE_RE.search(text[start:end]) is not None:
-                return (start, end)
+        if end - start > _LONGEST:
             continue
-        if match.start() == 0:
-            if index == 0:
-                continue  # nothing before it to correct
-            if text[sentences[index - 1][0]:sentences[index - 1][1]].endswith("?"):
-                continue  # an answer to a question, not a correction
-            part = (sentences[index - 1][0], end)
-        else:
-            part = (start, end)
-        return part
+        for match in _CUE_RE.finditer(text[start:end]):
+            if match.start() == 0:
+                if index == 0:
+                    continue  # nothing before it to correct
+                if "\n" in text[sentences[index - 1][1]:start] or "\r" in text[sentences[index - 1][1]:start]:
+                    continue  # paragraphs are not joined
+                if text[sentences[index - 1][0]:sentences[index - 1][1]].endswith("?"):
+                    continue  # an answer to a question, not a correction
+                if match.group("name"):
+                    continue  # "Sorry, Dana." is mostly said to Dana
+                if "\u27e6" in text[sentences[index - 1][0]:end]:
+                    continue  # a snippet's token, the second look cannot be checked with it
+                return (sentences[index - 1][0], end)
+            if "\u27e6" in text[start:end]:
+                continue  # a snippet's token, the second look cannot be checked with it
+            return (start, end)
+        if _INLINE_RE.search(text[start:end]) is not None and "\u27e6" not in text[start:end]:
+            return (start, end)
     return None

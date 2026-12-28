@@ -192,9 +192,9 @@ class Brain:
 
     def _second_look(self, transcript: str, app: str, words: Sequence[str],
                      snippet_list: Sequence[dict]) -> str | None:
-        """Ask the Mac again about one part, without _run: a timeout there would mark it down
-        and fall back to Claude, and the first answer already proved the Mac is up."""
-        if self._mac is None or not self.last_provider.startswith("Mac"):
+        """Ask the Mac again about one part, without _run: a slow answer does not go to Claude;
+        the client may still note that the Mac is down if it fails."""
+        if self._mac is None:
             return None
         text, _error = _within(SECOND_LOOK, lambda: self._mac.chat(
             CLEANUP_SYSTEM + SECOND_LOOK_HINT, [{"role": "user", "content": self._clean_message(transcript, app, words, snippet_list)}],
@@ -203,17 +203,21 @@ class Brain:
 
     def _look_again(self, transcript: str, result: str, app: str, words: Sequence[str],
                     snippet_list: Sequence[dict]) -> str:
+        """Second look at one overlooked part, from the Mac only."""
         if not self.last_provider.startswith("Mac"):
             return result
         if not (span := corrections.overlooked(result)):
             return result
         start, end = span
         part = result[start:end]
-        if (answer := self._second_look(part, app, words, snippet_list)) and len(answer) < len(part) \
-                and not faithful.changed_too_much(part, answer, words, [s["trigger"] for s in snippet_list]) \
-                and not faithful.changed_too_much(transcript, result[:start] + answer + result[end:], words,
-                                                  [s["trigger"] for s in snippet_list]):
-            result = result[:start] + answer + result[end:]
+        triggers = [s["trigger"] for s in snippet_list]
+        if answer := self._second_look(part, app, words, snippet_list):
+            if part[-1] in ".!?" and answer[-1] not in ".!?":
+                answer += part[-1]
+            if len(answer) < len(part) \
+                    and not faithful.changed_too_much(part, answer, words, triggers) \
+                    and not faithful.changed_too_much(transcript, result[:start] + answer + result[end:], words, triggers):
+                result = result[:start] + answer + result[end:]
         return result
 
     def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
@@ -257,7 +261,13 @@ class Brain:
             if problem := faithful.changed_too_much(transcript, result, words,
                                                        [s["trigger"] for s in snippet_list]):
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
-                tidied = self._look_again(transcript, tidy.tidy(transcript), app, words, [])
+                plain = tidy.tidy(transcript)
+                tidied = self._look_again(transcript, plain, app, words, [])
+                if snippet_list:
+                    triggers = [s["trigger"] for s in snippet_list]
+                    asked = lambda text: [number for _, _, number in faithful.asked_snippets(text, triggers)]
+                    if asked(tidied) != asked(plain):
+                        tidied = plain
                 self.last_provider = ""
                 return snippets.replace_triggers(tidied, snippet_list)
         if result is None:

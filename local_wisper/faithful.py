@@ -36,8 +36,10 @@ _TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make",
 _SYMBOLS = {"dash": r"[-\u2013\u2014]", "hyphen": "-", "minus": r"[-\u2212]", "dot": r"\.", "period": r"\.", "comma": ",", "colon": ":",
             "semicolon": ";", "underscore": "_", "hash": "#", "sign": "[@#=+$%&]",
             "quote": "[\"'\u2018\u2019\u201c\u201d]", "unquote": "[\"'\u2018\u2019\u201c\u201d]"}
-_DAYS = set("""monday tuesday wednesday thursday friday saturday sunday today tomorrow yesterday january february march april
-    may june july august september october november december""".split())
+_WEEKDAYS = set("""monday tuesday wednesday thursday friday saturday sunday""".split())
+_MONTHS = set("""january february march april june july august september october november december""".split())
+# "may" is left out of _MONTHS: it is mostly the verb, but it stays in _DAYS.
+_DAYS = _WEEKDAYS | _MONTHS | {"today", "tomorrow", "yesterday", "may"}
 # Close in spelling to another word that means something else: never taken for a spelling of it.
 _EXACT = NEGATIONS | _DAYS | set("""i we you he she it they me us him her them my our his more most less least all any some
     same than then this these those there where when were with within can could will would should must might""".split())
@@ -127,7 +129,7 @@ def _tokens(text: str, written: bool = False) -> list[_Token]:
         if word[0] in ",.;:!?\u2026\u2014":
             if found:
                 stop = "line" if ";" in word else "sentence" if word.strip(",\u2014") else ""
-                found[-1] = found[-1]._replace(pause=True, asks="?" in word,
+                found[-1] = found[-1]._replace(pause=True, asks=found[-1].asks or "?" in word,
                                                stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
         elif word == "|":
             pass
@@ -482,13 +484,21 @@ class _Comparison:
         """A value corrected after the words that go with it: "five chairs, no, six" as "six chairs". The
         correction takes the place of the first value, and the words between them must all survive."""
         before, after = self.before, self.after
-        if i > 0 and before[i - 1].text in NEGATIONS:
+        if i > 0 and before[i - 1].text in ("that", "this", "the", "which", "another", "each"):
             return
         first = before[i]
-        if first.kind != "number" and not (first.kind == "word" and first.text in _DAYS):
+        if first.kind == "number" and ((i > 0 and before[i - 1].kind == "number")
+                                       or (i + 1 < len(before) and before[i + 1].kind == "number")):
             return
+        if first.kind != "number" and not (first.kind == "word" and first.text in (_WEEKDAYS | _MONTHS)):
+            return
+        for p in range(i - 1, -1, -1):
+            if before[p].stop:
+                break
+            if before[p].text in NEGATIONS:
+                return
         for k in range(i + 1, min(len(before), i + 8)):
-            if k not in self._cues or not before[k - 1].pause or before[k - 1].asks:
+            if k not in self._cues or not before[k - 1].pause or any(t.asks for t in before[i:k]):
                 continue
             rest = before[i + 1:k]
             if not 1 <= sum(not self._free(t) for t in rest) <= 3:
@@ -499,10 +509,16 @@ class _Comparison:
             end, _strong = self._cues[k]
             if end >= len(before) or self._due.intersection(range(i, end + 1)):
                 continue
-            second = before[end]
-            if second.kind != first.kind or first.kind == "word" and second.text not in _DAYS:
+            if before[end - 1].text == "no" and not before[end - 1].pause:
                 continue
-            if end + 1 != len(before) and not second.pause:
+            second = before[end]
+            if end + 1 < len(before) and before[end + 1].kind == "number":
+                continue
+            if second.kind != first.kind or first.kind == "word" and (
+                    first.text in _WEEKDAYS and second.text not in _WEEKDAYS
+                    or first.text in _MONTHS and second.text not in _MONTHS):
+                continue
+            if end + 1 != len(before) and (not second.stop if before[k - 1].stop else not second.pause):
                 continue
             if j >= len(after) or after[j].kind != second.kind or after[j].text != second.text:
                 continue
