@@ -196,23 +196,23 @@ class Brain:
         log.warning("No language model answered: %s", error)
         return None
 
-    def _second_look(self, transcript: str, app: str, words: Sequence[str],
-                     snippet_list: Sequence[dict], ends: float) -> str | None:
-        """Ask the Mac again about one part, without _run: a slow answer does not go to Claude;
-        the client may still note that the Mac is down if it fails."""
+    def _second_look(self, transcript: str, app: str, words: Sequence[str], ends: float) -> str | None:
+        """Ask the Mac again about one part, without _run: a slow answer does not go to Claude. It is not told
+        about snippets, so it has no reason to put one in."""
         seconds = min(SECOND_LOOK, ends - time.monotonic())
         if self._mac is None or seconds <= 0:
             return None
         text, _error = _within(seconds, lambda: self._mac.chat(
             CLEANUP_SYSTEM + SECOND_LOOK_HINT,
-            [{"role": "user", "content": self._clean_message(transcript, app, words, snippet_list)}],
-            seconds, MAX_REPLY))
+            [{"role": "user", "content": self._clean_message(transcript, app, words, [])}],
+            seconds, MAX_REPLY, optional=True))
         return _unwrap(text, "transcript") if text else None
 
     def _look_again(self, transcript: str, result: str, app: str, words: Sequence[str],
                     snippet_list: Sequence[dict], ends: float) -> str:
         """`result`, or with one overlooked part as the Mac cleans it when asked about that part alone. The same
-        check as for the first answer decides, for the part and for the whole text."""
+        check as for the first answer decides, for the part and for the whole text, and besides the corrected value
+        every word must still be there."""
         if not self.last_provider.startswith("Mac"):
             return result
         if not (span := corrections.overlooked(result)):
@@ -220,24 +220,14 @@ class Brain:
         start, end = span
         part = result[start:end]
         triggers = [s["trigger"] for s in snippet_list]
-        if answer := self._second_look(part, app, words, snippet_list, ends):
+        if answer := self._second_look(part, app, words, ends):
             if part[-1] in ".!?" and answer[-1] not in ".!?":
                 answer += part[-1]
-            if len(answer) < len(part) \
+            if "\u27e6" not in answer and corrections.only_corrected(part, answer) \
                     and not faithful.changed_too_much(part, answer, words, triggers) \
                     and not faithful.changed_too_much(transcript, result[:start] + answer + result[end:], words, triggers):
                 result = result[:start] + answer + result[end:]
         return result
-
-    @staticmethod
-    def _same_snippets(before: str, after: str, triggers: Sequence[str]) -> bool:
-        try:
-            before_numbers = [number for _, _, number in faithful.asked_snippets(before, triggers)]
-            after_numbers = [number for _, _, number in faithful.asked_snippets(after, triggers)]
-            return before_numbers == after_numbers
-        except Exception as exc:  # its message could hold what was said
-            log.warning("Could not compare snippets (%s); keeping the plain tidying", type(exc).__name__)
-            return False
 
     def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
                      stream: bool) -> tuple[str | None, str]:
@@ -294,12 +284,13 @@ class Brain:
                                                        [s["trigger"] for s in snippet_list]):
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
                 plain = tidy.tidy(transcript)
-                tidied = plain if loading is not None else self._look_again(transcript, plain, app, words, [], ends)
-                if snippet_list and tidied != plain and not self._same_snippets(
-                        plain, tidied, [s["trigger"] for s in snippet_list]):
-                    tidied = plain
+                today = snippets.replace_triggers(plain, snippet_list)
+                if loading is None and today == plain:  # a snippet and a second answer are never mixed
+                    tidied = self._look_again(transcript, plain, app, words, [], ends)
+                    if snippets.replace_triggers(tidied, snippet_list) == tidied:
+                        today = tidied
                 self.last_provider = ""
-                return snippets.replace_triggers(tidied, snippet_list)
+                return today
         if result is None:
             return snippets.replace_triggers(tidy.tidy(transcript), snippet_list)
         if loading is None:

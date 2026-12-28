@@ -83,15 +83,17 @@ class LmStudio:
                 log.info("LM Studio did not say how much text the model takes; assuming %d tokens", self._context)
         return self._context
 
-    def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
-        """(reply, "") or (None, a plain message)."""
+    def chat(self, system: str, messages: list[dict], timeout: float, max_tokens: int,
+             optional: bool = False) -> tuple[str | None, str]:
+        """(reply, "") or (None, a plain message). `optional`: if this fails, the next requests go on as before."""
         if time.monotonic() < self._refused_until:
             return None, self._key_problem
         if self.down:
             return None, NO_ANSWER
-        return self._send(system, messages, timeout, max_tokens)
+        return self._send(system, messages, timeout, max_tokens, optional)
 
-    def _send(self, system: str, messages: list[dict], timeout: float, max_tokens: int) -> tuple[str | None, str]:
+    def _send(self, system: str, messages: list[dict], timeout: float, max_tokens: int,
+              optional: bool = False) -> tuple[str | None, str]:
         key, answers = os.environ.get(KEY_VAR), self.answers
         body = {"model": self._model, "messages": [{"role": "system", "content": system}, *messages],
                 "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none"}
@@ -102,7 +104,11 @@ class LmStudio:
                                        # later still shows that the Mac is up, which clears the mark below.
                                        timeout=httpx.Timeout(timeout + LATE_SECONDS, connect=2.0))
         except httpx.HTTPError as exc:
-            self.mark_down(type(exc).__name__, answers)
+            if not optional:
+                self.mark_down(type(exc).__name__, answers)
+            return None, NO_ANSWER
+        if optional and response.status_code != 200:
+            log.info("LM Studio did not answer an optional request (%d)", response.status_code)
             return None, NO_ANSWER
         if response.status_code in (401, 403):
             log.warning("LM Studio refused the key (%d)", response.status_code)

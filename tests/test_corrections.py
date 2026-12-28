@@ -85,7 +85,7 @@ def test_after_a_refused_answer_snippets_are_still_put_in(monkeypatch):
     said = LONG + " My street address."
     mac = Mac(monkeypatch, {said: REFUSED, PART: "For example, let's say there's three."})
     text = mac.brain.clean(said, snippet_list=[{"trigger": "my street address", "text": "1 Main Street"}])
-    assert "there's three. Then" in text and "1 Main Street" in text and "four" not in text
+    assert text == LONG + " 1 Main Street." and mac.asked == [said]  # and then nothing is asked again
 
 
 def test_nothing_is_asked_again_when_the_mac_did_not_answer(monkeypatch):
@@ -204,7 +204,7 @@ def test_look_b_a_snippet_is_not_lost_with_the_second_answer(monkeypatch):
     part = "Meet at five, no, six, and sign off as Dana."
     mac = Mac(monkeypatch, {said: "The plan is done.", part: "Meet at six, and sign off Dana."})
     text = mac.brain.clean(said, snippet_list=[{"trigger": "sign off as Dana", "text": "Best, Dana"}])
-    assert "Best, Dana" in text and mac.asked == [said, part]
+    assert "Best, Dana" in text and mac.asked == [said]
 
 
 def test_more1_wait_two_is_not_asked_about():
@@ -225,15 +225,7 @@ def test_more5_a_problem_with_snippets_does_not_cost_the_text(monkeypatch):
     def broken(text, triggers):
         raise ValueError
     monkeypatch.setattr(brain_module.faithful, "asked_snippets", broken)
-    assert mac.brain.clean(LONG, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}]) == LONG
-
-
-def test_more5_snippets_are_only_compared_after_a_change(monkeypatch):
-    mac = Mac(monkeypatch, {LONG: REFUSED})
-    calls, real = [], brain_module.faithful.asked_snippets
-    monkeypatch.setattr(brain_module.faithful, "asked_snippets", lambda *a: calls.append(a) or real(*a))
-    mac.brain.clean(LONG, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}])
-    assert len(calls) == 1  # only to put them in
+    assert mac.brain.clean(LONG, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}]) == LONG.replace("four. I mean three.", "three.")
 
 
 def test_an_answer_from_claude_is_not_looked_at_again(monkeypatch):
@@ -317,7 +309,7 @@ def test_both_looks_together_stay_within_the_time_of_one(monkeypatch, refused):
 
 def test_without_time_left_nothing_is_asked_again(monkeypatch):
     mac = Mac(monkeypatch, {})
-    assert mac.brain._second_look(PART, "", [], [], time.monotonic()) is None and mac.asked == []
+    assert mac.brain._second_look(PART, "", [], time.monotonic()) is None and mac.asked == []
 
 
 def broken(_request):
@@ -344,10 +336,108 @@ def test_a_second_request_that_goes_wrong_changes_nothing_and_logs_nothing_said(
     assert "SECRET" not in caplog.text
 
 
-def test_a_problem_with_snippets_does_not_bring_them_into_the_log(monkeypatch, caplog):
-    def problem(text, triggers):
-        raise ValueError("SECRET")
+# --- what the check of the second look found ---
 
-    monkeypatch.setattr(brain_module.faithful, "asked_snippets", problem)
-    assert Brain._same_snippets("a", "b", ["c"]) is False
-    assert "ValueError" in caplog.text and "SECRET" not in caplog.text
+
+@pytest.mark.parametrize("said, answer", [
+    ("Book a table for four at six, sorry, seven.", "Book a table for seven."),
+    ("Increase the budget by five, no, ten percent.", "Increase the budget to ten percent."),
+    ("Please arrive before five, sorry, six.", "Please arrive at six."),
+    ("Please send the slides to Maya on Tuesday, sorry, Wednesday.", "Please send the slides on Wednesday."),
+    ("\u05d0\u05e0\u05d9 \u05e6\u05e8\u05d9\u05da \u05dc\u05e4\u05d7\u05d5\u05ea five, no, six.", "\u05d0\u05e0\u05d9 \u05e6\u05e8\u05d9\u05da six."),
+    ("We need at least five, no, six.", "We need six."),
+    ("I told you, no, Sam.", "I told Sam."),
+    ("Thanks, sorry, Sam.", "Sam."),
+    ("The answer is yes, sorry, Sam.", "The answer is Sam."),
+    ("I really need the red one by Monday, no, Tuesday.", "I need the red one by Tuesday."),
+])
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_second_answer_may_not_touch_any_other_word(monkeypatch, said, answer, refused):
+    whole = "The plan is done. " + said
+    mac = Mac(monkeypatch, {said: answer} | ({whole: "Something else."} if refused else {}))
+    assert mac.brain.clean(whole) == whole
+    assert mac.asked == [whole, said]
+
+
+@pytest.mark.parametrize("said, answer", [
+    ("Book a table for four at six, sorry, seven.", "Book a table for four at seven."),
+    ("Increase the budget by five, no, ten percent.", "Increase the budget by 10%."),
+    ("Please arrive before five, sorry, six.", "Please arrive before six."),
+    ("The flight lands at nine fifteen, I mean nine fifty.", "The flight lands at nine fifty."),
+    ("We need four. I mean three.", "We need three."),
+    ("Turn left at the bank, sorry, the school.", "Turn left at the school."),
+    ("My sister, sorry, my mother, will call.", "My mother will call."),
+])
+def test_only_the_corrected_value_changes(said, answer):
+    assert corrections.only_corrected(said, answer)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_second_answer_never_puts_in_a_snippet(monkeypatch, refused):
+    said = "Forward my emails to Jane, no, Kate, to be safe."
+    mac = Mac(monkeypatch, {said: "Something else."} if refused else {})
+    mac.answers |= {} if refused else {said: said}
+    handle = mac.handle
+
+    def with_token(request):
+        if mac.asked:
+            mac.answers = {said: "Forward \u27e6S1\u27e7 to Kate, to be safe."}
+        return handle(request)
+
+    mac.brain._mac = LmStudio("https://mac.test", "small", httpx.MockTransport(with_token))
+    assert mac.brain.clean(said, snippet_list=[{"trigger": "my email", "text": "dana@example.test"}]) == said
+    assert len(mac.asked) == 2
+
+
+def test_a_snippet_is_refused_whatever_the_word_check_says(monkeypatch):
+    said = "Forward my emails to Jane, no, Kate, to be safe."
+    mac = Mac(monkeypatch, {})
+    monkeypatch.setattr(corrections, "only_corrected", lambda *_: True)
+    monkeypatch.setattr(mac.brain, "_second_look", lambda *_: "Forward \u27e6S1\u27e7 to Kate, to be safe.")
+    assert mac.brain.clean(said, snippet_list=[{"trigger": "my email", "text": "dana@example.test"}]) == said
+
+
+def test_a_text_with_a_snippet_is_not_mixed_with_a_second_answer(monkeypatch):
+    said = "Meet at five, no, six. Add my my signature."
+    listed = [{"trigger": "add my signature", "text": "Best, Dana"}]
+    today = Mac(monkeypatch, {said: "Something else."})
+    monkeypatch.setattr(today.brain, "_look_again", lambda result, *a: result)
+    mac = Mac(monkeypatch, {said: "Something else.", "Meet at five, no, six.": "Meet at six."})
+    assert mac.brain.clean(said, snippet_list=listed) == today.brain.clean(said, snippet_list=listed)
+
+
+@pytest.mark.parametrize("problem", [503, 401, httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("gone")])
+def test_a_failed_second_request_does_not_spoil_the_next_dictation(monkeypatch, problem):
+    mac = Mac(monkeypatch, {})
+    handle = mac.handle
+
+    def fails(request):
+        if len(mac.asked) == 1:
+            mac.asked.append("failed")
+            if isinstance(problem, int):
+                return httpx.Response(problem)
+            raise problem
+        return handle(request)
+
+    mac.brain._mac = LmStudio("https://mac.test", "small", httpx.MockTransport(fails))
+    assert mac.brain.clean(PART) == PART and not mac.brain._mac.down
+    mac.answers = {"um hello there": "Hello there!"}
+    assert mac.brain.clean("um hello there") == "Hello there!" and mac.brain.last_error is None
+
+
+def test_a_correction_never_makes_a_snippet(monkeypatch):
+    said = "The plan is done. Meet at five, no, six."
+    mac = Mac(monkeypatch, {said: "Something else.", "Meet at five, no, six.": "Meet at six."})
+    assert mac.brain.clean(said) == "The plan is done. Meet at six."
+    mac.asked.clear()
+    assert mac.brain.clean(said, snippet_list=[{"trigger": "meet at six", "text": "1 Main Street"}]) == said
+    assert len(mac.asked) == 2
+
+
+def test_the_second_request_is_not_told_about_snippets(monkeypatch):
+    mac = Mac(monkeypatch, {})
+    told = []
+    chat = mac.brain._mac.chat
+    monkeypatch.setattr(mac.brain._mac, "chat", lambda system, messages, *a, **k: told.append(messages) or chat(system, messages, *a, **k))
+    mac.brain.clean(PART, snippet_list=[{"trigger": "my address", "text": "1 Main Street"}])
+    assert ["my address" in str(messages) for messages in told] == [True, False]
