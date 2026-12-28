@@ -32,7 +32,7 @@ _CHATTER = set("well like so okay ok oh yeah just really basically actually then
 _CHATTER_PAIRS = {("you", "know"), ("i", "mean"), ("kind", "of"), ("sort", "of")}
 # Said to take something back. One of these alone can also be ordinary speech ("no refund").
 _TAKE_BACK = {"no", "sorry", "wait", "actually", "rather", "instead", "correction"}
-_TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make", "that")}
+_TAKE_BACK_PAIRS = {("scratch", "that"), ("i", "mean"), ("make", "it"), ("make", "that"), ("or", "rather")}
 _SYMBOLS = {"dash": r"[-\u2013\u2014]", "hyphen": "-", "minus": r"[-\u2212]", "dot": r"\.", "period": r"\.", "comma": ",", "colon": ":",
             "semicolon": ";", "underscore": "_", "hash": "#", "sign": "[@#=+$%&]",
             "quote": "[\"'\u2018\u2019\u201c\u201d]", "unquote": "[\"'\u2018\u2019\u201c\u201d]"}
@@ -100,6 +100,7 @@ class _Token(NamedTuple):
     run: int = -1  # numbers said or written without a word between them share this
     pause: bool = False  # punctuation follows
     stop: str = ""  # "sentence" or "line" if that ends here too
+    asks: bool = False  # a question mark follows
 
 
 # --- reading a text -----------------------------------------------------------------
@@ -126,7 +127,8 @@ def _tokens(text: str, written: bool = False) -> list[_Token]:
         if word[0] in ",.;:!?\u2026\u2014":
             if found:
                 stop = "line" if ";" in word else "sentence" if word.strip(",\u2014") else ""
-                found[-1] = found[-1]._replace(pause=True, stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
+                found[-1] = found[-1]._replace(pause=True, asks="?" in word,
+                                               stop=max(found[-1].stop, stop, key=["", "sentence", "line"].index))
         elif word == "|":
             pass
         elif word[0] == "\u27e6":
@@ -474,6 +476,51 @@ class _Comparison:
             texts = {t.text for t in spelling}
             if n and not self._due.intersection(range(i, i + n)) and all(t.text in texts or t.kind == "word" and t.text not in NEGATIONS for t in before[i:i + n]):
                 yield i + n, j + len(spelling)
+        yield from self._deferred_correction(i, j)
+
+    def _deferred_correction(self, i: int, j: int) -> Iterator[tuple[int, int]]:
+        """A value corrected after the words that go with it: "five chairs, no, six" as "six chairs". The
+        correction takes the place of the first value, and the words between them must all survive."""
+        before, after = self.before, self.after
+        if i > 0 and before[i - 1].text in NEGATIONS:
+            return
+        first = before[i]
+        if first.kind != "number" and not (first.kind == "word" and first.text in _DAYS):
+            return
+        for k in range(i + 1, min(len(before), i + 8)):
+            if k not in self._cues or not before[k - 1].pause or before[k - 1].asks:
+                continue
+            rest = before[i + 1:k]
+            if not 1 <= sum(not self._free(t) for t in rest) <= 3:
+                continue
+            if any(t.text in NEGATIONS or t.kind == "number" or t.kind == "word" and t.text in _DAYS
+                   or t.kind not in ("word", "unit") for t in rest):
+                continue
+            end, _strong = self._cues[k]
+            if end >= len(before) or self._due.intersection(range(i, end + 1)):
+                continue
+            second = before[end]
+            if second.kind != first.kind or first.kind == "word" and second.text not in _DAYS:
+                continue
+            if end + 1 != len(before) and not second.pause:
+                continue
+            if j >= len(after) or after[j].kind != second.kind or after[j].text != second.text:
+                continue
+            q = j + 1
+            for token in rest:
+                if self._free(token):
+                    continue
+                while q < len(after) and self._free(after[q]):
+                    q += 1
+                if q >= len(after):
+                    break
+                if token.kind == after[q].kind and (token.kind == "word" and _same_word(token.text, after[q].text)
+                                                    or token.kind == "unit" and token.text == after[q].text):
+                    q += 1
+                else:
+                    break
+            else:
+                yield end + 1, q
 
     @staticmethod
     def _joined(parts: list[_Token], whole: _Token, n: int) -> bool:

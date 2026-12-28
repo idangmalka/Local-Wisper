@@ -16,7 +16,7 @@ from collections.abc import Sequence
 import anthropic
 import httpx2
 
-from . import faithful, lmstudio, snippets, tidy
+from . import corrections, faithful, lmstudio, snippets, tidy
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,12 @@ transcript has a word or phrase that sounds like one of them, even split into ot
 speaker says a trigger phrase (allowing for mis-hearing and surrounding punctuation), write its \
 token exactly as shown in place of the phrase; the token is expanded into stored text later. \
 Never write out what you think a snippet contains."""
+
+SECOND_LOOK_HINT = """\
+\n\nThe speaker corrected themselves here. Keep only the corrected version, \
+and keep every other word. For example, "The desk is two metres wide. \
+I mean three." becomes "The desk is three metres wide."\
+"""
 
 ASK_SYSTEM = """\
 The user's spoken request arrives as speech-to-text inside <request> tags, so allow for \
@@ -114,6 +120,7 @@ exchange needs a few lines, not a page. Write in the language the meeting was he
 
 
 DEADLINE = 2.0  # seconds a dictation waits for the clean-up, plus 1 s per 250 characters
+SECOND_LOOK = 1.0  # seconds a second look at a missed correction may take
 MAX_REPLY = 6000  # tokens
 MOST_TEXT = 300_000  # characters of meetings sent at once, however much the model could take
 CHARS_PER_TOKEN = 3  # on the low side for English, so a request never turns out too long
@@ -183,6 +190,32 @@ class Brain:
         log.warning("No language model answered: %s", error)
         return None
 
+    def _second_look(self, transcript: str, app: str, words: Sequence[str],
+                     snippet_list: Sequence[dict]) -> str | None:
+        """Ask the Mac again about one part, without _run: a timeout there would mark it down
+        and fall back to Claude, and the first answer already proved the Mac is up."""
+        if self._mac is None or not self.last_provider.startswith("Mac"):
+            return None
+        text, _error = _within(SECOND_LOOK, lambda: self._mac.chat(
+            CLEANUP_SYSTEM + SECOND_LOOK_HINT, [{"role": "user", "content": self._clean_message(transcript, app, words, snippet_list)}],
+            SECOND_LOOK, MAX_REPLY))
+        return _unwrap(text, "transcript") if text else None
+
+    def _look_again(self, transcript: str, result: str, app: str, words: Sequence[str],
+                    snippet_list: Sequence[dict]) -> str:
+        if not self.last_provider.startswith("Mac"):
+            return result
+        if not (span := corrections.overlooked(result)):
+            return result
+        start, end = span
+        part = result[start:end]
+        if (answer := self._second_look(part, app, words, snippet_list)) and len(answer) < len(part) \
+                and not faithful.changed_too_much(part, answer, words, [s["trigger"] for s in snippet_list]) \
+                and not faithful.changed_too_much(transcript, result[:start] + answer + result[end:], words,
+                                                  [s["trigger"] for s in snippet_list]):
+            result = result[:start] + answer + result[end:]
+        return result
+
     def _claude_call(self, system: str, messages: list[dict], *, effort: str, timeout: float,
                      stream: bool) -> tuple[str | None, str]:
         args = dict(model=self._cfg.claude_model, max_tokens=32000 if stream else 16000,
@@ -216,6 +249,25 @@ class Brain:
         self.last_provider, self.last_error = "", None
         if not self._cfg.claude_enabled:
             return snippets.replace_triggers(transcript, snippet_list)
+        result = self._run(CLEANUP_SYSTEM, [{"role": "user", "content": self._clean_message(
+            transcript, app, words, snippet_list)}], effort="low",
+            timeout=DEADLINE + len(transcript) / 250)
+        if result is not None:
+            result = _unwrap(result, "transcript")
+            if problem := faithful.changed_too_much(transcript, result, words,
+                                                       [s["trigger"] for s in snippet_list]):
+                log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
+                tidied = self._look_again(transcript, tidy.tidy(transcript), app, words, [])
+                self.last_provider = ""
+                return snippets.replace_triggers(tidied, snippet_list)
+        if result is None:
+            return snippets.replace_triggers(tidy.tidy(transcript), snippet_list)
+        result = self._look_again(transcript, result, app, words, snippet_list)
+        return snippets.expand_tokens(result, snippet_list)
+
+    def _clean_message(self, transcript: str, app: str, words: Sequence[str],
+                       snippet_list: Sequence[dict]) -> str:
+        """The user message for a clean-up: context first, then the transcript."""
         parts = []
         if app:
             parts.append(f"<app>{app}</app>")
@@ -224,18 +276,7 @@ class Brain:
         if snippet_list:
             parts.append(f"<snippets>\n{snippets.prompt_lines(snippet_list)}\n</snippets>")
         parts.append(f"<transcript>\n{transcript}\n</transcript>")
-        result = self._run(CLEANUP_SYSTEM, [{"role": "user", "content": "\n\n".join(parts)}], effort="low",
-                           timeout=DEADLINE + len(transcript) / 250)
-        if result is not None:
-            result = _unwrap(result, "transcript")
-            if problem := faithful.changed_too_much(transcript, result, words,
-                                                       [s["trigger"] for s in snippet_list]):
-                log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
-                self.last_provider = ""
-                result = None
-        if result is None:
-            return snippets.replace_triggers(tidy.tidy(transcript), snippet_list)
-        return snippets.expand_tokens(result, snippet_list)
+        return "\n\n".join(parts)
 
     # --- spoken requests ---
 
