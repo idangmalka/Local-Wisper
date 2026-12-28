@@ -167,6 +167,12 @@ def test_part_a_a_recognizer_stuck_in_a_loop_costs_no_time(text):
     assert time.perf_counter() - started < 0.5
 
 
+def test_a_long_sentence_before_the_cue_is_not_asked_about():
+    """The limit is for all that is asked about, not for each sentence."""
+    assert corrections.overlooked("We need " + "very " * 50 + "big chairs, about four. I mean three.")
+    assert corrections.overlooked("We need " + "very " * 60 + "big chairs, about four. I mean three.") is None
+
+
 @pytest.mark.parametrize("text, part", [
     ("Hi all. Sorry, Dana. I was late. We need four. I mean three. Bye.", "We need four. I mean three."),
     ("No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
@@ -398,6 +404,8 @@ def test_a_second_answer_may_not_touch_any_other_word(monkeypatch, said, answer,
     ("Ask Maria, no, Peter, to call me.", "Ask Peter to call me."),
     ("I paid Dana, Levi, and Noa on Monday, no, Tuesday.", "I paid Dana, Levi, and Noa on Tuesday."),
     ("Meet at 5:30, no, 6.", "Meet at 6."),
+    ("Can you call me Alex, no, Sam?", "Can you call me Sam?"),
+    ("Can you call me, Alex, no, Sam?", "Can you call me, Sam?"),
     ("I live in Paris, Texas, no, Ohio.", "I live in Paris, Ohio."),
     ("Pay thirty dollars, no, thirty five dollars.", "Pay $35."),
     ("It costs \u00a35, no, \u00a36.", "It costs \u00a36."),
@@ -417,6 +425,8 @@ def test_only_the_corrected_value_changes(said, answer):
     ("No refunds after five, sorry, six.", "No, refunds after six."),
     ("Refunds after five, sorry, six.", "Refunds, after six."),
     ("I invited Dana, Levi, and Noa for Monday, no, Tuesday.", "I invited Dana Levi and Noa for Tuesday."),
+    ("Can you call me Alex, no, Sam?", "Can you call me, Sam?"),
+    ("Can you call me, Alex, no, Sam?", "Can you call me Sam?"),
     # Nothing was corrected.
     ("That was my phone, sorry, my bad.", "That was my bad."),
     ("When I say five I mean six.", "When I say six."),

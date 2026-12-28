@@ -104,6 +104,8 @@ def overlooked(text: str) -> tuple[int, int] | None:
                     continue  # "Sorry, Dana." is mostly said to Dana
                 if "\u27e6" in text[sentences[index - 1][0]:end]:
                     continue  # a snippet's token, the second look cannot be checked with it
+                if end - sentences[index - 1][0] > _LONGEST:
+                    continue
                 return (sentences[index - 1][0], end)
             if "\u27e6" in text[start:end]:
                 continue  # a snippet's token, the second look cannot be checked with it
@@ -246,10 +248,11 @@ def _fits(before: list[str], old: list[str], after: list[str], apart: bool) -> b
 
 
 def _commas_kept(said: set[int], kept: set[int], start: int, skipped: int) -> bool:
-    """Are the commas still where they were? The one before the corrected value and the first one after it may go."""
-    left = {place if place <= start else place - skipped for place in said if not start < place < start + skipped}
-    after = min((place for place in left if place > start), default=start)
-    return left - {start, after} <= kept and kept - {start} <= left
+    """Are the commas still where they were? Only the first one after the corrected value may go. One before it
+    decides who is spoken to: "call me Sam", "call me, Sam"."""
+    left = {place if place <= start else place - skipped for place in said if not start < place <= start + skipped}
+    after = min((place for place in left if place > start), default=None)
+    return left - {after} <= kept <= left
 
 
 def only_corrected(part: str, answer: str) -> bool:
