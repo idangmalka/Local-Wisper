@@ -87,4 +87,4 @@ each time before it tries again by itself, up to five minutes. It never starts a
 starting (Lemonade itself allows only one), and never ends one. A recording waits at most half a minute plus its own length
 for an engine that hangs; then it is kept, and Retry sends it again.
 
-How to switch the daily copy, and how to go back: [switching.md](switching.md).
+How to update the daily copy, and how to go back: [switching.md](switching.md).

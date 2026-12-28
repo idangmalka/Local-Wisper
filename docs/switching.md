@@ -1,25 +1,20 @@
-# Switching the daily copy to this version
+# Updating the daily copy
 
-The new version goes in its own folder. The old folder is not touched, so it stays ready to go back to.
+The app this computer uses every day is in `C:\Users\idang\Apps\Local-Wisper`. It runs the `main` branch. An update
+changes only the program: history, dictionary, sounds and pill position are in `%LOCALAPPDATA%\LocalWisper`, and keys
+are in the folder's own `.env`, which is not in the repository.
 
-| | Folder |
-|---|---|
-| Old | `C:\Users\idang\Code\HP-Server\Local-Wisper` |
-| New | `C:\Users\idang\Apps\Local-Wisper` |
-
-Both use the same history, dictionary, sounds and pill position in `%LOCALAPPDATA%\LocalWisper`, in the same format.
-The hotkeys are the same. Only one copy can run at a time: a second one closes itself. So the running one
-must really be gone before the other is started.
+Only one copy can run at a time: a second one closes itself. So the running one must really be gone before the other
+is started.
 
 ## Closing the running copy properly
 
-Do this before switching and before going back. `startup.ps1` stops a running copy by force, which loses a
+Do this before updating and before going back. `startup.ps1` stops a running copy by force, which loses a
 recording that is still being worked on or waiting to be tried again.
 
 1. Finish any dictation. Stop any meeting recording and wait for its notes.
-2. In the new version, look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not
-   choose it now: it pastes them wherever the cursor is. Quit saves them for the next time the new version runs.
-   The old version cannot read them.
+2. Look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not choose it now: it pastes
+   them wherever the cursor is. Quit saves them for the next start.
 3. Right-click the tray icon and choose **Quit**.
 4. Check that nothing is left. This must print nothing (closing can take a while):
 
@@ -36,71 +31,82 @@ recording that is still being worked on or waiting to be tried again.
    Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue | Select-Object Name, Length
    ```
 
-To try saved recordings later in the new version: click into an empty note first, then choose it in the tray menu, and
-check the text that arrives.
+To try saved recordings later: click into an empty note first, then choose it in the tray menu, and check the text
+that arrives.
 
-## Going back
+## Updating
 
-1. Close the new version as above.
-2. Start the old one. This also makes it the one that starts at sign-in:
+1. Close the running copy as above. Dictation is away from here until step 4.
+2. Copy the program and the shared files, on this computer only, into new folders each time. This also prints the
+   version you have now: keep it for going back.
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\Users\idang\Code\HP-Server\Local-Wisper\scripts\startup.ps1
+   $time = Get-Date -Format yyyyMMdd-HHmmss
+   Copy-Item -Recurse C:\Users\idang\Apps\Local-Wisper "C:\Users\idang\Apps\Local-Wisper-before-$time"
+   Copy-Item -Recurse "$env:LOCALAPPDATA\LocalWisper" "$env:LOCALAPPDATA\LocalWisper-before-update-$time"
+   git -C C:\Users\idang\Apps\Local-Wisper rev-parse HEAD
    ```
 
-3. Wait until the tray icon is ready, then run the check from step 4 above again. One line must name `HP-Server\Local-Wisper\.venv`, and none `Apps\Local-Wisper`.
-   The script says "running" without checking, so do not go by that.
-4. Make one short dictation into an empty note, to be sure it works.
-
-What was written down in between stays in the history. Failed recordings are not in it. Leave the shared files as they are. Only if one of them is
-damaged: quit the app, copy the whole current `LocalWisper` folder somewhere first, then put back that one file from the
-copy made before the switch. Putting everything back would remove the newer history.
-
-## Switching
-
-1. Only the first time, get the new version ready while the old one keeps running. If the new folder already exists, skip
-   this step: it has its own settings and keys by now, and these lines would put the old ones back. If a line fails, the
-   rest does not run; do not go on. To finish one that stopped halfway, run `uv sync` in the new folder until it ends without an
-   error (it can be run again at any time; a `.venv` folder alone does not mean it finished), and copy `.env` only if the
-   old folder has one and the new one does not. If the new folder has no `pyproject.toml`, the download itself stopped:
-   there are no settings in it yet, so delete that folder and start this step again.
+3. Get the newest `main`. If a line fails, the rest does not run; do not go on, but go back as below.
 
    ```powershell
    & {
    $ErrorActionPreference = 'Stop'
-   if (Test-Path C:\Users\idang\Apps\Local-Wisper) { throw 'Already there. Skip this step.' }
-   git clone --branch smooth-dictation https://github.com/idangmalka/Local-Wisper.git C:\Users\idang\Apps\Local-Wisper
-   if ($LASTEXITCODE) { throw 'The download failed.' }
-   $keys = 'C:\Users\idang\Code\HP-Server\Local-Wisper\.env'
-   if (Test-Path $keys) { Copy-Item $keys C:\Users\idang\Apps\Local-Wisper\.env }
    Set-Location C:\Users\idang\Apps\Local-Wisper
-   uv sync
+   if (git status --porcelain) { throw 'Files were changed here. Look at them first: git status' }
+   git fetch origin
+   if ($LASTEXITCODE) { throw 'The download failed.' }
+   git switch main
+   if ($LASTEXITCODE) { throw 'Could not switch to main.' }
+   git merge --ff-only origin/main
+   if ($LASTEXITCODE) { throw 'main here is not the same as on GitHub.' }
+   uv sync --locked
    if ($LASTEXITCODE) { throw 'The installation failed.' }
    }
    ```
 
-   Settings do not come along by themselves. Before the first start, compare `config.toml` in the two folders and copy
-   over each value you had changed, such as the hotkeys, `folder` or `vocabulary`. If the old one has `enabled = false`
-   under `[claude]`, set that in the new one too, or it sends your words to the Mac. Leave `model` under `[claude]`,
-   `language` and the new `[mac]` part as they are in the new file, unless you mean to change them.
+   "Files were changed here" is mostly `config.toml`, because the Settings page writes to it. Those are your own
+   settings: commit them on a branch or note them down, and put them back after the update.
 
-2. Close the old version as above. Dictation is away from here until step 4.
-3. Copy the shared files, on this computer only, into a new folder each time:
-
-   ```powershell
-   Copy-Item -Recurse "$env:LOCALAPPDATA\LocalWisper" "$env:LOCALAPPDATA\LocalWisper-before-switch-$(Get-Date -Format yyyyMMdd-HHmmss)"
-   ```
-
-4. Start the new version, now and at every sign-in:
+4. Start it, now and at every sign-in:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
    ```
 
-5. Wait until the tray icon is ready, then run the check again. One line must name `Apps\Local-Wisper\.venv`, and none `HP-Server\Local-Wisper`. Also look for errors
-   in `%LOCALAPPDATA%\LocalWisper\local-wisper.log`.
+5. Wait until the tray icon is ready. That mostly takes a few seconds, but the first start can take half a minute. Then
+   check that the running version is the newest one:
+
+   ```powershell
+   Set-Location C:\Users\idang\Apps\Local-Wisper
+   git rev-parse HEAD origin/main    # two times the same
+   git status --porcelain            # nothing, or only config.toml with your own settings
+   ```
+
+   Run the check from step 4 of closing again: every line must be of one copy (Windows shows two lines for it, one of
+   them with `Apps\Local-Wisper\.venv`). Also look for new errors in `%LOCALAPPDATA%\LocalWisper\local-wisper.log`.
+   `uv run local-wisper check` tests the speech engine and the Mac, and names the microphone.
 6. Try one short dictation, one long one, one into the app used most, and one through Jump Desktop.
 
-If something is wrong, go back with the steps above, closing the new version properly first.
+If something is wrong, go back with the steps below.
 
-The copy of the shared files holds private dictations. Delete it once the new version is trusted. Keep the old folder until then too.
+## Going back
+
+1. Close the running copy as above.
+2. Put the version from step 2 of the update back, and start it:
+
+   ```powershell
+   git -C C:\Users\idang\Apps\Local-Wisper switch --detach <the version you kept>
+   uv sync --locked --directory C:\Users\idang\Apps\Local-Wisper
+   powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
+   ```
+
+   If that fails, rename `Apps\Local-Wisper`, copy the `Local-Wisper-before-...` folder to `Apps\Local-Wisper`, and run
+   the last line again. The copy must have the same folder name as before, because the `.venv` in it points there.
+3. Make one short dictation into an empty note, to be sure it works.
+
+What was written down in between stays in the history. Failed recordings are not in it. Leave the shared files as they
+are. Only if one of them is damaged: quit the app, copy the whole current `LocalWisper` folder somewhere first, then put
+back that one file from the copy made before the update. Putting everything back would remove the newer history.
+
+The copies hold private dictations and keys. Delete them once the new version is trusted.
