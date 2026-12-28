@@ -1,3 +1,4 @@
+import threading
 import time
 
 import numpy as np
@@ -32,7 +33,7 @@ class FakeStt:
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
 
-    def transcribe_final(self, samples):
+    def transcribe_final(self, samples, deadline=None):
         self.finals += 1
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
@@ -286,3 +287,20 @@ def test_the_next_recording_never_ends_up_in_a_cancelled_one():
 def test_a_microphone_that_mutes_silence_does_not_lose_a_short_word():
     samples = np.concatenate([tone(0.3, level=1000), quiet(0.2) * 0]).astype(np.int16)
     assert drop_phantom("Thanks.", samples) == "Thanks."
+
+
+def test_a_preview_that_never_ends_does_not_hold_the_release_for_ever(monkeypatch):
+    monkeypatch.setattr(stt, "DICTATION_SECONDS", 0.2)
+    answer, samples, fake = threading.Event(), tone(1), FakeStt()
+    fake.transcribe = lambda part: fake.calls.append(part) or answer.wait(10) and ""
+    lt = LiveTranscript(fake, lambda: samples)
+    lt.start()
+    run_until(lambda: fake.calls)
+    started = time.monotonic()
+    with pytest.raises(SpeechError):
+        lt.finish(samples)
+    assert time.monotonic() - started < 2
+    answer.set()
+    assert lt.finish(samples) == f"<{samples.size}>"  # Retry
+    lt._thread.join(3)
+    assert not lt._thread.is_alive()

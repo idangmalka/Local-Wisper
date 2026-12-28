@@ -396,10 +396,11 @@ class App:
 
     # --- pipeline (worker thread) ---
 
-    def _worker(self) -> None:
+    def _prepare(self) -> None:
+        """Get the speech engine ready, then keep an eye on it. Not on the worker: a dictation made meanwhile has
+        its own, shorter limit."""
         try:
-            self.stt.ensure_server(background=True)
-            self.stt.warm_up()
+            self.stt.prepare()
             if self._failed:
                 count = len(self._failed)
                 self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
@@ -410,10 +411,16 @@ class App:
             log.info("Quitting before the speech engine was ready")
         except SpeechError as exc:
             log.warning("Speech engine: %s", exc.detail)
-            self._fail(str(exc))
+            with self._lock:  # a dictation that met the same problem says so itself, and offers Retry
+                told = self._busy or any(job.fresh for job in self._failed)
+            if not told:
+                self._fail(str(exc))
         except Exception:
             log.exception("Speech engine check failed")
-        threading.Thread(target=self.stt.watch, name="speech watch", daemon=True).start()
+        self.stt.watch()
+
+    def _worker(self) -> None:
+        threading.Thread(target=self._prepare, name="speech watch", daemon=True).start()
         while True:
             job = self.jobs.get()
             finish = functools.partial(self._show)

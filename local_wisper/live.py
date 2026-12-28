@@ -18,7 +18,7 @@ from typing import Callable
 import numpy as np
 
 from .audio import SAMPLE_RATE
-from .stt import SpeechError, Transcriber, noise_level
+from .stt import NotAnswering, SpeechError, Transcriber, dictation_deadline, noise_level
 
 log = logging.getLogger(__name__)
 
@@ -86,15 +86,19 @@ class LiveTranscript:
         self._stop.set()
 
     def finish(self, samples: np.ndarray) -> str:
-        """The whole recording as text. `samples` starts with everything snapshot() returned."""
+        """The whole recording as text. `samples` starts with everything snapshot() returned. One limit holds for
+        all of it; SpeechError after that, and it can be called again."""
+        deadline = dictation_deadline(samples)
         self._stop.set()
         if self._thread is not None:
-            self._thread.join()  # at most one request, which often is the one needed
+            self._thread.join(max(0.0, deadline - time.monotonic()))  # at most one request, often the one needed
+            if self._thread.is_alive():
+                raise NotAnswering("The last preview never got an answer", gone=False)
         rest = samples[self._done:]
         start, end, text = self._latest
         self.reused = bool(text) and start == self._done and end > start and self._done + speech_end(rest) <= end
         if not self.reused:
-            text = self._stt.transcribe_final(rest) if speech_end(rest) else ""
+            text = self._stt.transcribe_final(rest, deadline) if speech_end(rest) else ""
         return " ".join(part for part in (*self._parts, text) if part)
 
     def _run(self) -> None:

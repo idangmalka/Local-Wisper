@@ -36,6 +36,9 @@ class Engine:
         self.starts, self.loads, self.requests, self.server, self.process = 0, 0, 0, None, None
         self.boots = True  # a launch leads to a listening server
         self.crashes = False  # it dies as soon as a model is wanted
+        self.crashes_on = None  # it dies when this model is asked, however often it is started
+        self.answer = None  # model -> what it answers, instead of the usual words
+        self.trickles = 0.0  # seconds between the bytes of an answer
         self.refuses = False  # the model fails to load, while the server goes on listening
         self.ends_with = None  # the code a launch ends with at once
         self.healthy = True
@@ -43,8 +46,9 @@ class Engine:
         self.may_load = threading.Event()
         self.may_load.set()
         self.loading = threading.Lock()
-        self.timers, self.threads = [], []
+        self.timers, self.threads, self.lives, self.asked = [], [], [], []
         monkeypatch.setattr(stt, "CONNECT_SECONDS", 0.1)  # enough here, and there are many looks
+        monkeypatch.setattr(stt, "CONNECT_PATIENTLY", 0.3)
         exe = tmp_path / "LemonadeServer.exe"
         exe.touch()
         monkeypatch.setattr(stt, "_SERVER_EXE", exe)
@@ -72,6 +76,12 @@ class Engine:
         thread.start()
         return thread
 
+    def live(self, snapshot):
+        live = LiveTranscript(self.stt, snapshot)
+        self.lives.append(live)
+        live.start()
+        return live
+
     def listen(self):
         engine = self
 
@@ -80,8 +90,14 @@ class Engine:
                 self.reply({"status": "ok"}, 200 if engine.healthy else 503)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                sent = self.rfile.read(int(self.headers["Content-Length"]))
+                model = sent.split(b'name="model"\r\n\r\n')[1].split(b"\r\n")[0].decode()
                 engine.requests += 1
+                engine.asked.append(model)
+                if model == engine.crashes_on:
+                    engine.stop(1)
+                    self.close_connection = True
+                    return
                 with engine.loading:
                     if not engine.loaded.is_set():
                         engine.loads += 1
@@ -93,7 +109,7 @@ class Engine:
                             return self.reply({"error": "no memory"}, 500)
                         engine.may_load.wait(10)
                         engine.loaded.set()
-                self.reply({"text": " Hello there"})
+                self.reply(engine.answer(model) if engine.answer else {"text": " Hello there"})
 
             def reply(self, body, status=200):
                 data = json.dumps(body).encode()
@@ -101,6 +117,11 @@ class Engine:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 try:
+                    if engine.trickles and status == 200 and self.command == "POST":
+                        for byte in data:
+                            self.wfile.write(bytes([byte]))
+                            time.sleep(engine.trickles)
+                        return
                     self.wfile.write(data)
                 except OSError:
                     pass  # nobody waited for it
@@ -128,7 +149,10 @@ class Engine:
             timer.cancel()
             timer.join()
         self.stop()
-        for thread in (*self.threads, *(t for t in threading.enumerate() if t.name == "speech engine")):
+        for live in self.lives:
+            live.cancel()
+        for thread in (*self.threads, *(live._thread for live in self.lives),
+                       *(t for t in threading.enumerate() if t.name in ("speech engine", "speech request"))):
             thread.join(10)
             assert not thread.is_alive()
 
@@ -168,8 +192,7 @@ def test_a_server_that_stopped_is_loaded_while_the_user_talks(engine):
     """As the app does: wake at the press, live transcription while talking, finish at the release."""
     samples, talking = speech(3), threading.Event()
     engine.stt.wake()
-    live = LiveTranscript(engine.stt, lambda: samples if talking.is_set() else samples[:0])
-    live.start()
+    live = engine.live(lambda: samples if talking.is_set() else samples[:0])
     until(engine.loaded.is_set)  # nothing was said yet
     talking.set()
     until(lambda: live._latest[2])
@@ -384,7 +407,7 @@ def test_only_a_meeting_and_a_second_try_get_longer_to_connect(monkeypatch):
         return httpx.Response(200, json={"text": "Hello"})
 
     monkeypatch.setattr(transcriber._http, "post", post)
-    monkeypatch.setattr(transcriber, "ensure_server", lambda: None)
+    monkeypatch.setattr(transcriber, "ensure_server", lambda wait=0: None)
     transcriber.transcribe_final(speech(1))
     transcriber.transcribe_meeting(speech(1))
     assert limits == [0.5, 2.0, 2.0]
@@ -443,3 +466,179 @@ def test_a_recording_still_starts_the_server_after_quitting(engine):
     engine.stt.stop_background()
     assert engine.stt.transcribe_final(speech(1)) == "Hello there"
     assert engine.starts == 1
+
+
+# --- one limit for the whole wait ---
+
+
+def test_a_failed_test_leaves_no_live_thread(monkeypatch, tmp_path):
+    engine = Engine(monkeypatch, tmp_path)
+    live = engine.live(lambda: speech(0))
+    engine.close()
+    assert not live._thread.is_alive()
+
+
+def test_an_answer_that_trickles_in_is_not_waited_for_longer(engine):
+    engine.listen()
+    engine.trickles = 0.1
+    started = time.monotonic()
+    with pytest.raises(NotAnswering) as caught:
+        engine.stt.transcribe(speech(1), deadline=started + 0.5)
+    assert time.monotonic() - started < 1.0 and not caught.value.gone
+
+
+def test_the_wait_after_the_release_has_one_limit(engine, monkeypatch):
+    """The engine hangs on the preview: the release waits for it, and does not get as long again after that."""
+    monkeypatch.setattr(stt, "DICTATION_SECONDS", 0.5)
+    engine.listen()
+    engine.may_load.clear()
+    samples = speech(1)
+    live = engine.live(lambda: samples)
+    until(lambda: engine.requests)
+    time.sleep(0.5)
+    started = time.monotonic()
+    with pytest.raises(NotAnswering) as caught:
+        live.finish(np.concatenate([samples, speech(0.5)]))
+    assert time.monotonic() - started < 2.6 and not caught.value.gone  # 0.5 s, and 1.5 s of sound
+    engine.may_load.set()
+    assert live.finish(np.concatenate([samples, speech(0.5)])) == "Hello there"  # Retry
+
+
+def test_a_start_only_gets_what_is_left_of_the_wait(engine):
+    engine.boots = False
+    started = time.monotonic()
+    with pytest.raises(NotAnswering):
+        engine.stt.transcribe_final(speech(1), started + 2.0)
+    assert time.monotonic() - started < 3.5
+
+
+def test_nobody_queues_longer_than_the_wait_for_a_start_that_is_under_way(engine):
+    started = time.monotonic()
+    with engine.stt._start_lock, pytest.raises(NotAnswering):
+        engine.stt.ensure_server(wait=0.5)
+    assert time.monotonic() - started < 2.0 and engine.starts == 0
+
+
+# --- the start of the app ---
+
+
+def test_loading_at_the_start_of_the_app_is_limited_too(engine, monkeypatch):
+    monkeypatch.setattr(stt, "LOAD_SECONDS", 0.3)
+    engine.may_load.clear()
+    started = time.monotonic()
+    engine.stt.prepare()  # nothing to tell the user: it is still loading, and the watch looks again
+    assert time.monotonic() - started < 3
+    assert engine.stt._to_load and engine.stt._watch_again_at > time.monotonic()
+
+
+def test_a_start_of_the_app_that_fails_is_told(engine):
+    engine.crashes = True
+    with pytest.raises(NotAnswering):
+        engine.stt.prepare()
+    assert engine.stt._failures == 1
+
+
+# --- crashes that come back ---
+
+
+def test_an_engine_that_crashes_on_every_meeting_chunk_is_not_started_for_each(engine):
+    engine.crashes_on = engine.stt._cfg.stt_model
+    for _ in range(4):
+        with pytest.raises(SpeechError):
+            engine.stt.transcribe_meeting(speech(1))
+        until(lambda: engine.server is None)
+    assert engine.starts == 1
+    assert engine.stt._watch_again_at > time.monotonic()
+
+
+def test_an_old_failure_does_not_cost_a_meeting_chunk_after_a_recovery(engine, monkeypatch):
+    engine.boots = False
+    ensure = engine.stt.ensure_server
+    monkeypatch.setattr(engine.stt, "ensure_server", lambda: ensure(wait=0.2))
+    with pytest.raises(SpeechError):
+        engine.stt.transcribe_meeting(speech(1))
+    monkeypatch.setattr(engine.stt, "ensure_server", ensure)
+    engine.boots = True
+    engine.listen()
+    assert engine.stt.transcribe_meeting(speech(1)) == "Hello there"
+    engine.stop()  # and it stops once more
+    assert engine.stt.transcribe_meeting(speech(1)) == "Hello there"
+
+
+def test_loading_alone_does_not_make_the_watch_forget_crashes_on_speech(engine):
+    engine.stt._wake()
+    engine.crashes_on = engine.stt._cfg.stt_model
+    with pytest.raises(SpeechError):
+        engine.stt.transcribe(speech(1))
+    until(lambda: engine.server is None)
+    engine.crashes_on = None
+    engine.stt._wake()  # silence does not crash it
+    assert engine.stt._failures == 1 and engine.stt._watch_again_at < 0
+    engine.stt.transcribe(speech(1))
+    assert engine.stt._failures == 0
+
+
+def test_an_extra_model_that_crashes_the_engine_counts_as_a_failure(engine, monkeypatch):
+    engine.stt = Transcriber(Config(language="en", meeting_engine="npu", server=f"http://localhost:{engine.port}/v1"))
+    engine.crashes_on = engine.stt._cfg.npu_model
+    pauses = []
+    for _ in range(3):
+        engine.stt._wake()
+        until(lambda: engine.server is None)
+        pauses.append(engine.stt._watch_again_at - time.monotonic())
+    assert 30 < pauses[0] < pauses[1] < pauses[2]
+
+
+def test_any_model_that_answers_ends_the_pause(engine):
+    engine.stt = Transcriber(Config(language="he", hebrew_model="hebrew", server=f"http://localhost:{engine.port}/v1"))
+    engine.listen()
+    engine.stt._failed()
+    assert engine.stt.transcribe(speech(1)) == "Hello there"
+    assert engine.asked == ["hebrew"] and engine.stt._watch_again_at < 0
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"error": "busy"}, {"text": 5}])
+def test_a_strange_answer_is_an_error_and_not_silence(engine, answer):
+    engine.listen()
+    engine.answer = lambda model: answer
+    with pytest.raises(SpeechError):
+        engine.stt.transcribe(speech(1))
+    engine.stt._to_load = True
+    engine.stt._wake()
+    assert engine.stt._failures == 1
+
+
+def test_a_launch_that_ends_well_with_nobody_listening_is_not_waited_for_long(engine, monkeypatch):
+    monkeypatch.setattr(stt, "ENDED_SECONDS", 0.5)
+    engine.boots, engine.ends_with = False, 0
+    started = time.monotonic()
+    with pytest.raises(NotAnswering):
+        engine.stt.ensure_server(wait=20)
+    assert time.monotonic() - started < 5
+    engine.after(0.3, engine.listen)  # but somebody else's copy may still come up
+    engine.stt.ensure_server(wait=5)
+
+
+# --- no words are lost ---
+
+
+def test_no_words_at_first_and_no_answer_from_the_hebrew_model_is_an_error(engine):
+    engine.stt = Transcriber(Config(language="auto", hebrew_model="hebrew", server=f"http://localhost:{engine.port}/v1"))
+    engine.listen()
+    first = {"text": " ...", "language": "he"}
+    engine.answer = lambda model: engine.may_load.wait(10) and {"text": "x"} if model == "hebrew" else first
+    engine.stt.transcribe(speech(1))
+    engine.may_load.clear()
+    with pytest.raises(NotAnswering):  # so the app keeps the recording
+        engine.stt.transcribe(speech(1), deadline=time.monotonic() + 0.7)
+    first["text"] = " Shalom"
+    assert engine.stt.transcribe(speech(1), deadline=time.monotonic() + 0.7) == "Shalom"  # better than nothing
+
+
+def test_quitting_waits_for_a_launch_that_is_under_way(engine):
+    quits = threading.Event()
+    with engine.stt._launch_lock:
+        thread = engine.run(lambda: (engine.stt.stop_background(), quits.set()))
+        assert not quits.wait(0.2)
+    thread.join(3)
+    assert quits.is_set()

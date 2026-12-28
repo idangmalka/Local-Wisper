@@ -75,13 +75,12 @@ class Speech:
     def stop_background(self):
         self.stopped = True
 
-    def ensure_server(self, background=False): ...
-    def warm_up(self): ...
+    def prepare(self): ...
 
     def transcribe(self, samples):
         return self.text
 
-    def transcribe_final(self, samples):
+    def transcribe_final(self, samples, deadline=None):
         assert self.gate.wait(5)
         if self.fail:
             self.fail -= 1
@@ -379,7 +378,7 @@ def test_the_clipboard_is_not_read_while_the_model_is_off(app, monkeypatch):
 
 
 def test_an_unexpected_failure_keeps_the_recording_too(app, monkeypatch):
-    monkeypatch.setattr(app.stt, "transcribe_final", lambda samples: 1 / 0)
+    monkeypatch.setattr(app.stt, "transcribe_final", lambda samples, deadline: 1 / 0)
     hold(app)
     wait(lambda: app.overlay.state == "error")
     settled(app)
@@ -504,6 +503,52 @@ def test_a_microphone_that_stops_half_way_still_pastes_what_it_heard(app):
     wait(lambda: app.deliverer.done)
     settled(app)
     assert app.overlay.state == "notice"
+
+
+def starting(monkeypatch, app, prepare):
+    """The same app once more, with a speech engine that is still getting ready."""
+    monkeypatch.setattr(Speech, "prepare", prepare)
+    made = app_module.App(app.cfg)
+    threading.Thread(target=made._worker, daemon=True).start()
+    return made
+
+
+def test_a_dictation_does_not_wait_until_the_speech_engine_is_prepared(monkeypatch, app):
+    ready = threading.Event()
+    made = starting(monkeypatch, app, lambda self: ready.wait(10))
+    try:
+        hold(made)
+        wait(lambda: made.deliverer.done)
+        assert not made.stt.watched
+    finally:
+        ready.set()
+    wait(lambda: made.stt.watched)
+
+
+def test_a_failed_start_does_not_take_the_retry_away(monkeypatch, app):
+    failed = threading.Event()
+
+    def prepare(self):
+        failed.wait(10)
+        raise SpeechError("Speech engine isn't answering")
+
+    made = starting(monkeypatch, app, prepare)
+    made.stt.fail = 1
+    hold(made)
+    wait(lambda: made._failed)
+    failed.set()
+    wait(lambda: made.stt.watched)
+    errors = [kwargs for name, _args, kwargs in made.overlay.calls if name == "error"]
+    assert errors == [{"retry": True}]
+
+
+def test_a_failed_start_is_told(monkeypatch, app):
+    def prepare(self):
+        raise SpeechError("Speech engine isn't answering")
+
+    made = starting(monkeypatch, app, prepare)
+    wait(lambda: made.stt.watched)
+    assert made.overlay.state == "error"
 
 
 def test_the_speech_engine_is_watched_until_quitting(app):

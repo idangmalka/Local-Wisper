@@ -122,6 +122,8 @@ hotkey -> microphone -> Whisper (Lemonade, this computer) -> LM Studio (your Mac
 - Local Wisper keeps Lemonade running: if it stops, it is started again within about 20 seconds. If that
   fails, it is tried less and less often, at least every five minutes, and at once when you press the hotkey.
   To keep Lemonade closed, quit Local Wisper first.
+- If Lemonade does not answer within 30 seconds plus the length of the recording, the recording is kept and you
+  can press **Retry**.
 - Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
   tool on this machine can use the same Whisper model:
   `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`
@@ -193,4 +195,4 @@ Use `whispercpp.backend=vulkan` to switch back.
 
 ## Tests
 
-`uv run pytest` runs everything in about 15 seconds. The tests use no microphone, no models and no network.
+`uv run pytest` runs everything in about a minute. The tests use no microphone, no models and no network.
