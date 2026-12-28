@@ -360,11 +360,14 @@ class Transcriber:
         probs = body.get("language_probabilities") or {}
         return detected in _HEBREW_LIKE or (isinstance(probs, dict) and probs.get("he", 0) >= 0.3)
 
-    def transcribe_wav(self, wav: bytes, language: str | None = None, **limits: float | None) -> str:
+    def transcribe_wav(self, wav: bytes, language: str | None = None, dictated: np.ndarray | None = None,
+                       **limits: float | None) -> str:
         """Transcribe with the dictation model. With a Hebrew model configured, recordings
         detected as Hebrew are transcribed again by it (English stays on the stock model,
         which is far better at English). With a fixed language there is one pass and no guessing:
-        less than half the time. `limits`: `deadline` and `connect`, as for _request."""
+        less than half the time. `dictated`: the sound, if the user can try it again. Then a Hebrew model that
+        only needs longer is an error, because what the stock model heard may be wrong. A meeting chunk cannot be
+        tried again and keeps those words. `limits`: `deadline` and `connect`, as for _request."""
         language = language or self._cfg.language
         hebrew = self._cfg.hebrew_model
         if hebrew and language == "he":
@@ -377,13 +380,16 @@ class Transcriber:
         try:
             return self._request(wav, hebrew, "he", **limits)["text"]
         except SpeechError as exc:
-            if not re.search(r"\w", first["text"]):
-                raise  # there are no words to keep, but there was speech
+            slow = isinstance(exc, NotAnswering) and not exc.gone
+            kept = first["text"] if dictated is None else drop_phantom(first["text"], dictated)
+            if slow and dictated is not None or not re.search(r"\w", kept):
+                raise  # never end with nothing: Hebrew was heard
             log.warning("Hebrew model failed, keeping the stock transcript: %s", exc.detail)
             return first["text"]
 
     def transcribe(self, samples: np.ndarray, connect: float = CONNECT_SECONDS, deadline: float | None = None) -> str:
-        text = self.transcribe_wav(to_wav(samples), connect=connect, deadline=deadline or dictation_deadline(samples))
+        text = self.transcribe_wav(to_wav(samples), dictated=samples, connect=connect,
+                                   deadline=deadline or dictation_deadline(samples))
         return drop_phantom(text, samples)
 
     def transcribe_final(self, samples: np.ndarray, deadline: float | None = None) -> str:

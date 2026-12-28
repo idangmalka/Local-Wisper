@@ -631,8 +631,9 @@ def test_no_words_at_first_and_no_answer_from_the_hebrew_model_is_an_error(engin
     engine.may_load.clear()
     with pytest.raises(NotAnswering):  # so the app keeps the recording
         engine.stt.transcribe(speech(1), deadline=time.monotonic() + 0.7)
-    first["text"] = " Shalom"
-    assert engine.stt.transcribe(speech(1), deadline=time.monotonic() + 0.7) == "Shalom"  # better than nothing
+    first["text"] = " Shalom"  # may be wrong, and the recording can be tried again
+    with pytest.raises(NotAnswering):
+        engine.stt.transcribe(speech(1), deadline=time.monotonic() + 0.7)
 
 
 def test_quitting_waits_for_a_launch_that_is_under_way(engine):
@@ -642,3 +643,29 @@ def test_quitting_waits_for_a_launch_that_is_under_way(engine):
         assert not quits.wait(0.2)
     thread.join(3)
     assert quits.is_set()
+
+
+def test_a_meeting_keeps_the_stock_words_when_the_hebrew_model_is_slow(engine, monkeypatch):
+    """A chunk cannot be tried again, so there they are better than nothing."""
+    monkeypatch.setattr(stt, "MEETING_SECONDS", 0.7)
+    engine.stt = Transcriber(Config(language="auto", hebrew_model="hebrew", server=f"http://localhost:{engine.port}/v1"))
+    engine.listen()
+    engine.answer = lambda model: engine.may_load.wait(10) and {"text": "x"} if model == "hebrew" else {
+        "text": " Shalom", "language": "he"}
+    engine.stt.transcribe_meeting(speech(1))
+    engine.may_load.clear()
+    assert engine.stt.transcribe_meeting(speech(1)) == "Shalom"
+
+
+def test_the_hebrew_pass_only_gets_what_the_first_one_left(monkeypatch):
+    transcriber, given = Transcriber(Config(language="auto", hebrew_model="hebrew")), []
+
+    def post(_path, timeout, **_kwargs):
+        given.append(timeout.read)
+        time.sleep(0.5)
+        return httpx.Response(200, json={"text": "Shalom", "language": "he"})
+
+    monkeypatch.setattr(transcriber._http, "post", post)
+    monkeypatch.setattr(transcriber, "_prompt", lambda: "")
+    assert transcriber.transcribe_final(speech(1)) == "Shalom"
+    assert len(given) == 2 and given[1] < given[0] - 0.4

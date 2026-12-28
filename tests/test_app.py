@@ -6,13 +6,15 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
 import pytest
 
 from local_wisper import app as app_module
+from local_wisper import stt as stt_module
 from local_wisper.config import Config
 from local_wisper.deliver import Outcome
-from local_wisper.stt import SpeechError
+from local_wisper.stt import SpeechError, Transcriber
 
 TONE = (np.sin(np.arange(32000) / 8) * 9000).astype(np.int16)
 SILENCE = np.zeros(32000, dtype=np.int16)
@@ -549,6 +551,67 @@ def test_a_failed_start_is_told(monkeypatch, app):
     made = starting(monkeypatch, app, prepare)
     wait(lambda: made.stt.watched)
     assert made.overlay.state == "error"
+
+
+KNOCK = np.concatenate([SILENCE[:4000], TONE[:1600] // 3, SILENCE[:4000]])  # too short for a word
+
+
+def with_hebrew(monkeypatch, app, first, second):
+    """The app with the real speech code and automatic language. The stock model hears Hebrew and answers `first`
+    in good time; `second` is what the Hebrew model does."""
+    def post(_path, data, **_kwargs):
+        if data["model"] == "hebrew":
+            return second()
+        return httpx.Response(200, json={"text": first, "language": "he"})
+
+    def speech(cfg):
+        made = Transcriber(dataclasses.replace(cfg, language="auto", hebrew_model="hebrew"))
+        monkeypatch.setattr(made._http, "post", post)
+        for name in ("prepare", "watch", "wake", "ensure_server", "_prompt"):
+            monkeypatch.setattr(made, name, lambda *a, **k: "")
+        return made
+
+    monkeypatch.setattr(app_module, "Transcriber", speech)
+    monkeypatch.setattr(stt_module, "DICTATION_SECONDS", 0.3)
+    made = app_module.App(app.cfg)
+    threading.Thread(target=made._worker, daemon=True).start()
+    return made
+
+
+@pytest.mark.parametrize("first, samples", [("wrong name", TONE[:8000]), ("Thanks.", KNOCK)])
+def test_a_slow_hebrew_model_keeps_the_recording(monkeypatch, app, first, samples):
+    answer = threading.Event()
+
+    def slow():
+        answer.wait(10)
+        return httpx.Response(200, json={"text": "the right name"})
+
+    made = with_hebrew(monkeypatch, app, first, slow)
+    made.recorder.samples = samples
+    hold(made)
+    wait(lambda: made._failed or made.deliverer.done or not (made._busy or made._recording_id), 5)
+    settled(made)
+    assert not made.deliverer.done and len(made._failed) == 1
+    assert ("error", {"retry": True}) in [(name, kwargs) for name, _args, kwargs in made.overlay.calls]
+    answer.set()  # and Retry gives the right words
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    assert made.deliverer.done[0][0] == "The right name."
+
+
+def test_a_broken_hebrew_model_never_ends_in_silence(monkeypatch, app):
+    made = with_hebrew(monkeypatch, app, "Thanks.", lambda: httpx.Response(500, text="no memory"))
+    made.recorder.samples = KNOCK
+    hold(made)
+    wait(lambda: made._failed or made.deliverer.done, 5)
+    assert not made.deliverer.done and len(made._failed) == 1
+
+
+def test_a_broken_hebrew_model_still_leaves_the_stock_words(monkeypatch, app):
+    made = with_hebrew(monkeypatch, app, "some words", lambda: httpx.Response(500, text="no memory"))
+    hold(made)
+    wait(lambda: made.deliverer.done, 5)
+    assert made.deliverer.done[0][0] == "Some words."
 
 
 def test_the_speech_engine_is_watched_until_quitting(app):
