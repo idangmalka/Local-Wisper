@@ -343,3 +343,11 @@ def test_the_back_up_gets_its_full_time_while_the_mac_is_loading(mac, monkeypatc
 
 def test_an_awake_model_gets_the_usual_time(mac):
     assert mac.brain._loading_timeout(100) is None
+
+
+def test_the_clean_up_is_told_the_app_the_dictionary_and_the_snippets(mac):
+    mac.answer = lambda body: reply("Hello there.")
+    mac.brain.clean("um hello there", "Mail", ["Zorvex"], [{"trigger": "my sign off", "text": "Best, Sam"}])
+    said = mac.requests[-1]["messages"][-1]["content"]
+    assert "<app>Mail</app>" in said and "<dictionary>\nZorvex\n</dictionary>" in said
+    assert "my sign off" in said and said.endswith("<transcript>\num hello there\n</transcript>")
