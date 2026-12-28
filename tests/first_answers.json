@@ -119,5 +119,13 @@
 ["We never had five chairs, no, six.", "We never had six chairs.", false],
 ["Yes, five votes. No, six.", "Yes, six votes.", false],
 ["we need five chairs, no, six", "We need 6 chairs.", false],
-["“We need five chairs.” “No, six.”", "We need six chairs.", false]
+["“We need five chairs.” “No, six.”", "We need six chairs.", false],
+["We had five abstentions. No, six. Yes, seven.", "We had six abstentions. Yes, seven.", false],
+["We sold five tickets, actually two, for Friday and three for Sunday.", "We sold two tickets for Friday and three for Sunday.", false],
+["The puppy weighs seven pounds, no, eight.", "The puppy weighs £8.", false],
+["The lock combination is ten, twenty, five, no, six.", "The lock combination is ten, 26.", false],
+["Please bring five cakes, no, six, for twenty four-year-olds.", "Please bring six cakes for 24-year-olds.", false],
+["The cost was $5, I mean 6 cents.", "The cost was $6 cents.", false],
+["I lost my keys, no, my phone, and my wallet.", "I lost my phone and my wallet.", true],
+["My sister, sorry, my mother, and my aunt are coming.", "My mother and my aunt are coming.", true]
 ]

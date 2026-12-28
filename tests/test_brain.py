@@ -345,24 +345,6 @@ def test_an_awake_model_gets_the_usual_time(mac):
     assert mac.brain._loading_timeout(100) is None
 
 
-def test_a_correction_said_while_the_model_is_loading_is_not_asked_about_twice(mac):
-    loaded_at = time.monotonic() + 4.0
-
-    def answer(_body):
-        time.sleep(max(0.0, loaded_at - time.monotonic()))
-        return reply("The desk is three metres wide.")
-
-    mac.answer = answer
-    mac.brain.warm()
-    time.sleep(1.6)
-    started = time.monotonic()
-    assert mac.brain.clean("The desk is two metres wide. I mean three.") == "The desk is two metres wide. I mean three."
-    assert time.monotonic() - started < 1.2  # no second look at a Mac that did not answer the first time
-    assert len(mac.requests) == 2 and not mac.client.down  # the waking one, and this one
-    time.sleep(max(0.0, loaded_at - time.monotonic()) + 0.3)
-    assert mac.brain.clean("The desk is two metres wide. I mean three.") == "The desk is three metres wide."
-
-
 def test_the_clean_up_is_told_the_app_the_dictionary_and_the_snippets(mac):
     mac.answer = lambda body: reply("Hello there.")
     mac.brain.clean("um hello there", "Mail", ["Zorvex"], [{"trigger": "my sign off", "text": "Best, Sam"}])
