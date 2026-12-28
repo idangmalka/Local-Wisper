@@ -102,7 +102,7 @@ class LmStudio:
                                        # later still shows that the Mac is up, which clears the mark below.
                                        timeout=httpx.Timeout(timeout + LATE_SECONDS, connect=2.0))
         except httpx.HTTPError as exc:
-            self.mark_down(repr(exc), answers)
+            self.mark_down(type(exc).__name__, answers)
             return None, NO_ANSWER
         if response.status_code in (401, 403):
             log.warning("LM Studio refused the key (%d)", response.status_code)
@@ -112,15 +112,16 @@ class LmStudio:
         if response.status_code >= 500:
             self.mark_down(f"error {response.status_code}", answers)
             return None, NO_ANSWER
+        # An error reply may repeat what the user said, so log only kinds, not contents.
         try:
             if response.status_code != 200:
-                log.warning("LM Studio error %d: %s", response.status_code, response.text[:300])
+                log.warning("LM Studio error %d", response.status_code)
                 too_long = "context" in response.text
                 return None, "That was too long for the clean-up model" if too_long else "The clean-up model had a problem"
             choice = response.json()["choices"][0]
             text = (choice["message"].get("content") or "").strip()
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            log.warning("LM Studio sent an unexpected reply: %s", response.text[:200])
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            log.warning("LM Studio sent an unexpected reply: %s", type(exc).__name__)
             return None, "The clean-up model had a problem"
         with self._lock:
             self.answers += 1

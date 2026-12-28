@@ -550,8 +550,7 @@ class _Comparison:
                     q += 1
                 if q >= len(after):
                     break
-                if token.kind == after[q].kind and (token.kind == "word" and _same_word(token.text, after[q].text)
-                                                    or token.kind == "unit" and token.text == after[q].text):
+                if token.kind == after[q].kind and token.text == after[q].text:
                     q += 1
                 else:
                     break
@@ -688,6 +687,17 @@ class _Comparison:
 
 
 # --- the check ------------------------------------------------------------------------
+
+
+def same_words(one: str, other: str) -> bool:
+    """Exactly the same words, numbers and units in the same order. Only capitals, punctuation, fillers and the
+    way a number is written may differ."""
+    try:
+        rows = [[token[:2] for token in _tokens(text, written=True)] for text in (one, other)]
+    except Exception:  # as in changed_too_much
+        log.exception("Could not compare the second answer")
+        return False
+    return rows[0] == rows[1]
 
 
 def changed_too_much(heard: str, cleaned: str, dictionary: Sequence[str] = (), triggers: Sequence[str] = ()) -> str:

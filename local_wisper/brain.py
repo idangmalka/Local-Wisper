@@ -213,13 +213,14 @@ class Brain:
             return result
         if not (span := corrections.overlooked(result)):
             return result
-        start, end = span
+        start, end, corrected = span
         part = result[start:end]
         triggers = [s["trigger"] for s in snippet_list]
         if answer := self._second_look(part, app, words, snippet_list):
             if part[-1] in ".!?" and answer[-1] not in ".!?":
                 answer += part[-1]
-            if len(answer) < len(part) \
+            # A small model may drop other words with the correction.
+            if faithful.same_words(answer, corrected) \
                     and not faithful.changed_too_much(part, answer, words, triggers) \
                     and not faithful.changed_too_much(transcript, result[:start] + answer + result[end:], words, triggers):
                 result = result[:start] + answer + result[end:]
@@ -277,17 +278,19 @@ class Brain:
         self.last_provider, self.last_error = "", None
         if not self._cfg.claude_enabled:
             return snippets.replace_triggers(transcript, snippet_list)
+        # The first answer clears the loading state, so decide this before asking.
+        loading = self._loading_timeout(len(transcript))
         result = self._run(CLEANUP_SYSTEM, [{"role": "user", "content": self._clean_message(
             transcript, app, words, snippet_list)}], effort="low",
             timeout=DEADLINE + len(transcript) / 250,
-            mac_timeout=self._loading_timeout(len(transcript)))
+            mac_timeout=loading)
         if result is not None:
             result = _unwrap(result, "transcript")
             if problem := faithful.changed_too_much(transcript, result, words,
                                                        [s["trigger"] for s in snippet_list]):
                 log.warning("Clean-up result not used (%s, %d to %d characters)", problem, len(transcript), len(result))
                 plain = tidy.tidy(transcript)
-                tidied = self._look_again(transcript, plain, app, words, [])
+                tidied = plain if loading is not None else self._look_again(transcript, plain, app, words, [])
                 if snippet_list and tidied != plain and not self._same_snippets(
                         plain, tidied, [s["trigger"] for s in snippet_list]):
                     tidied = plain
@@ -295,7 +298,8 @@ class Brain:
                 return snippets.replace_triggers(tidied, snippet_list)
         if result is None:
             return snippets.replace_triggers(tidy.tidy(transcript), snippet_list)
-        result = self._look_again(transcript, result, app, words, snippet_list)
+        if loading is None:
+            result = self._look_again(transcript, result, app, words, snippet_list)
         return snippets.expand_tokens(result, snippet_list)
 
     def _clean_message(self, transcript: str, app: str, words: Sequence[str],

@@ -1,7 +1,9 @@
 """The speaker corrects themselves: only the correction is pasted, and nothing else is lost."""
 
 import json
+import logging
 import re
+import threading
 import time
 
 import httpx
@@ -169,12 +171,12 @@ def test_a_correction_that_was_carried_out_is_not_asked_about_again(monkeypatch)
     ("It is done. Meet at 6:30, wait, 7:15. Thanks.", "Meet at 6:30, wait, 7:15."),
     ("It is done. There are four I mean three people coming. Thanks.", "There are four I mean three people coming."),
     ("It is done. There are four, I mean three people coming. Thanks.", "There are four, I mean three people coming."),
-    ("It is done. Turn left at the bank, sorry, the old school. Thanks.", "Turn left at the bank, sorry, the old school."),
+    ("It is done. Turn left at the bank, sorry, the school. Thanks.", "Turn left at the bank, sorry, the school."),
     ("Book two rooms. Actually, three.", "Book two rooms. Actually, three."),  # all of it: asked in another way now
     ("Ask Maria, no, Peter, to call me.", "Ask Maria, no, Peter, to call me."),
 ])
 def test_what_is_asked_about_again(text, part):
-    start, end = corrections.overlooked(text)
+    start, end, _corrected = corrections.overlooked(text)
     assert text[start:end] == part
 
 
@@ -296,7 +298,7 @@ def test_part_a_a_recognizer_stuck_in_a_loop_costs_no_time(text):
     ("Is it done? No, Dana, meet at five, no, six, there. Bye.", "No, Dana, meet at five, no, six, there."),
 ])
 def test_part_b_a_false_start_does_not_hide_a_correction(text, part):
-    start, end = corrections.overlooked(text)
+    start, end, _corrected = corrections.overlooked(text)
     assert text[start:end] == part
 
 
@@ -450,3 +452,155 @@ def test_quoted_the_part_is_checked_after_a_second_look(monkeypatch):
     monkeypatch.setattr(brain_module.faithful, "changed_too_much",
                         lambda heard, *a: "lost" if heard == PART else real(heard, *a))
     assert mac.brain.clean(LONG) == LONG
+
+
+# --- what the check of the two pull requests together found ---
+
+
+@pytest.mark.parametrize("said, wrong", [
+    ("I told you, no, Sam.", "I told Sam."),
+    ("The answer is yes, sorry, Sam.", "The answer is Sam."),
+    ("We need five chairs, no, six.", "We need six."),
+    ("We need five shirts, no, six.", "We need six shorts."),
+    ("We need five chairs, no, six.", "We need sixty chairs."),
+    ("I told Bob, sorry, Sam.", "I told Sam."),  # said to Sam?
+    ("I was on the phone, sorry, the baby.", "I was on the baby."),
+    ("We need five good chairs, no, six.", "We need six chairs."),
+    ("Please, we really need five chairs, no, six.", "Please, we need six chairs."),
+])
+@pytest.mark.parametrize("first", ["right", "refused"])
+def test_words_are_never_lost_with_a_second_answer(monkeypatch, said, wrong, first):
+    whole = "The plan is done. " + said + " We can start today."
+    mac = Mac(monkeypatch, {said: wrong} | ({whole: "The plan is done."} if first == "refused" else {}))
+    assert mac.brain.clean(whole) == whole
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("We need five shirts, no, six.", "We need six shorts."),
+    ("We need five desks, no, six.", "We need six decks."),
+])
+def test_what_belongs_to_a_corrected_number_stays_exactly_the_same(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+def test_the_unit_of_a_corrected_number_may_still_be_written_as_a_sign():
+    assert changed_too_much("It costs forty dollars, no, fifty.", "It costs $50.") == ""
+
+
+@pytest.mark.parametrize("text, corrected", [
+    ("We need five chairs, no, six.", "We need six chairs."),
+    ("We need four. I mean three.", "We need three."),
+    ("Buy seven bags of soil, sorry, eight.", "Buy eight bags of soil."),
+    ("Pay 30 dollars. I mean, 35 dollars.", "Pay 35 dollars."),
+    ("Meet at six thirty, wait, seven.", "Meet at seven."),
+    ("Dinner is on Friday evening, sorry, Saturday.", "Dinner is on Saturday evening."),
+    ("He was born in March, I mean May.", "He was born in May."),
+    ("There are four, I mean three people coming.", "There are three people coming."),
+    ("Ask Maria, no, Peter, to call me.", "Ask Peter, to call me."),
+    ("Give the keys to Martin, I mean, Oliver.", "Give the keys to Oliver."),
+    ("Turn left at the bank, sorry, the school.", "Turn left at the school."),
+    ("Meet me at the museum, I mean, the library.", "Meet me at the library."),
+])
+def test_what_the_correction_makes_of_it(text, corrected):
+    start, end, expected = corrections.overlooked(text)
+    assert (start, end) == (0, len(text)) and re.findall(r"\w+", expected) == re.findall(r"\w+", corrected)
+
+
+@pytest.mark.parametrize("text", [
+    "I told you, no, Sam.",
+    "The answer is yes, sorry, Sam.",
+    "I told Bob, no, Sam.",
+    "I told Bob, no, Sam, he is late.",
+    "Meet on Monday, sorry, Sam, to talk.",
+    "We ate at five, no, Tuesday.",
+    "The trip is in March, no, Monday.",
+    "I waited for an hour. Wait, two.",
+    "The red one is broken, no, two.",
+    "It is not five, no, six.",
+    "He never came on Monday, sorry, Tuesday.",
+    "They can\u2019t come at five, no, six.",
+    "We cannot take five chairs, no, six.",
+    "We need five chairs, she told me, no, six.",
+    "Monday or Tuesday, no, Wednesday.",
+    "It takes five to ten minutes, no, six.",
+    "Pay five dollars, no, six pounds.",
+    "She offered five dollars he said, no, six.",
+    "I was on the phone, sorry, the baby.",
+    "I lost the key, no, the door.",
+    "We are at the bank, sorry, the old school.",
+    "I will come at five, I mean three things could go wrong.",
+    "Look at the five, no, six.",
+    "Ring five shops on Monday, no, six.",
+    "We need five chairs and tables, no, six.",
+    "It takes 5 to 10 minutes, no, 6.",
+    "It costs 5, no, $6.",
+    "There are five chairs, I mean three people sit there.",
+    "Turn left at my bank, no, the school.",
+    "Ask Maria, actually, Peter, to call me.",
+    "Tell Dr Brown, no, Smith, to wait.",
+    "We are at the bank, actually, the school.",
+    "I was four I mean 3rd in line.",
+    "We need four" + " good" * 4 + " chairs" + "." * 300 + " I mean three.",
+])
+def test_without_two_things_of_the_same_kind_nothing_is_asked_again(text):
+    assert corrections.overlooked(text) is None
+
+
+def test_the_sign_of_an_amount_is_kept():
+    assert corrections.overlooked("I owe you $5, no, 6.")[2] == "I owe you $6."
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("We need six chairs.", "we need 6 chairs", True), ("It costs $50.", "It costs fifty dollars.", True),
+    ("We need six chairs.", "We need sixty chairs.", False), ("Pay six dollars.", "Pay six euros.", False),
+    ("We need six chairs.", "We need six chair.", False), ("We need the six chairs.", "We need six chairs.", False),
+])
+def test_same_words_means_exactly_the_same(one, other, same):
+    assert brain_module.faithful.same_words(one, other) == same
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_no_second_look_while_the_model_is_loading(monkeypatch, refused):
+    """The first answer came early, and the second request then went over the limit for a model that is loading."""
+    loaded, said = threading.Event(), "We need four chairs. I mean three."
+    mac = Mac(monkeypatch, {said: "Good."} if refused else {})
+    handle = mac.handle
+
+    def slow(request):
+        if "<transcript>\\nok\\n" in request.content.decode():
+            loaded.wait(10)
+        else:
+            time.sleep(0.4)
+        return handle(request)
+
+    client = LmStudio("https://mac.test", "small", httpx.MockTransport(slow))
+    mac.brain._mac = client
+    mac.brain.warm()
+    time.sleep(1.6)
+    assert mac.brain._loading_timeout(len(said)) < 1
+    started = time.monotonic()
+    assert mac.brain.clean(said) == said
+    assert time.monotonic() - started < 0.75 and mac.asked == [said]
+    loaded.set()
+
+
+@pytest.mark.parametrize("status, body", [
+    (400, '{"error": "cannot read: SECRET context"}'), (404, "SECRET"), (500, "SECRET"), (401, "SECRET"),
+    (200, "SECRET"), (200, '{"choices": "SECRET"}'), (200, '["SECRET"]'),
+    (200, '{"choices": [{"message": {"content": ["SECRET"]}}]}'),
+])
+def test_nothing_that_was_said_reaches_the_log(caplog, status, body):
+    caplog.set_level(logging.DEBUG)
+    client = LmStudio("https://mac.test", "small", httpx.MockTransport(lambda request: httpx.Response(status, text=body)))
+    text, problem = client.chat("system", [{"role": "user", "content": "SECRET"}], 1.0, 10)
+    assert text is None and problem
+    assert "SECRET" not in caplog.text and "SECRET" not in problem and (status == 200 or str(status) in caplog.text)
+
+
+def test_a_broken_connection_does_not_bring_its_text_into_the_log(caplog):
+    def broken(_request):
+        raise httpx.RemoteProtocolError("illegal status line: SECRET")
+
+    client = LmStudio("https://mac.test", "small", httpx.MockTransport(broken))
+    assert client.chat("system", [{"role": "user", "content": "SECRET"}], 1.0, 10)[0] is None
+    assert "RemoteProtocolError" in caplog.text and "SECRET" not in caplog.text
