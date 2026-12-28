@@ -82,6 +82,9 @@ simple tidying and the note "Pasted without clean-up". The model goes on loading
 it answers.
 
 If the speech engine (Lemonade) has stopped, the app notices within about 20 s, starts it and loads the model, which takes about
-5 s. Pressing the hotkey looks as well, so that this happens while you talk.
+5 s. Pressing the hotkey looks as well, so that this happens while you talk. After a failure the app waits twice as long
+each time before it tries again by itself, up to five minutes. It never starts a second copy while one is running or still
+starting (Lemonade itself allows only one), and never ends one. A recording waits at most half a minute plus its own length
+for an engine that hangs; then it is kept, and Retry sends it again.
 
 How to switch the daily copy, and how to go back: [switching.md](switching.md).

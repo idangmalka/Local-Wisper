@@ -64,13 +64,18 @@ class Speech:
     def __init__(self, cfg):
         self.text, self.fail, self.gate = "um hello there", 0, threading.Event()
         self.gate.set()
-        self.woken = 0
+        self.woken, self.watched, self.stopped = 0, False, False
 
     def wake(self):
         self.woken += 1
 
-    def watch(self, stop): ...
-    def ensure_server(self): ...
+    def watch(self):
+        self.watched = True
+
+    def stop_background(self):
+        self.stopped = True
+
+    def ensure_server(self, background=False): ...
     def warm_up(self): ...
 
     def transcribe(self, samples):
@@ -499,6 +504,16 @@ def test_a_microphone_that_stops_half_way_still_pastes_what_it_heard(app):
     wait(lambda: app.deliverer.done)
     settled(app)
     assert app.overlay.state == "notice"
+
+
+def test_the_speech_engine_is_watched_until_quitting(app):
+    settled(app)
+    deadline = time.monotonic() + 3
+    while not app.stt.watched and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert app.stt.watched and not app.stt.stopped
+    app._quit()
+    assert app.stt.stopped
 
 
 def test_quitting_pastes_what_was_already_said(app):

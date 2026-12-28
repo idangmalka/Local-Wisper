@@ -321,6 +321,11 @@ def test_a_wake_up_stuck_on_a_dead_connection_does_not_stop_the_clean_up(mac):
     mac.brain.warm()
     time.sleep(1.6)
     assert mac.brain.clean("um hello there") == "Hello there."
+    assert mac.client.waking() is None  # it has answered, so the next one gets the usual time
+    mac.answer = lambda body: time.sleep(1.2) or reply("Hello there!")
+    assert mac.brain.clean("um hello there") == "Hello there!"
+    mac.brain.warm()
+    assert len(mac.requests) == 3  # the stuck one still counts as under way
 
 
 def test_the_back_up_gets_its_full_time_while_the_mac_is_loading(mac, monkeypatch):

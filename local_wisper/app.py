@@ -28,7 +28,7 @@ from .hub import Hub
 from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
-from .stt import SpeechError, Transcriber
+from .stt import Closing, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
 
@@ -101,7 +101,6 @@ class App:
         self._meeting_lock = threading.RLock()  # opening the sound devices takes a while: dictation must not wait
         self._recording_id = 0  # bumped per recording; 0 while not recording
         self._next_id = 0
-        self._quitting = threading.Event()
         self._live: LiveTranscript | None = None
         self._pressed_in: context.ForegroundApp | None = None
         self._mic_errors: dict[int, str] = {}  # recording id -> what went wrong with the microphone
@@ -399,7 +398,7 @@ class App:
 
     def _worker(self) -> None:
         try:
-            self.stt.ensure_server()
+            self.stt.ensure_server(background=True)
             self.stt.warm_up()
             if self._failed:
                 count = len(self._failed)
@@ -407,12 +406,14 @@ class App:
                            "right-click the tray icon", seconds=6)
             else:
                 self._show()
+        except Closing:
+            log.info("Quitting before the speech engine was ready")
         except SpeechError as exc:
             log.warning("Speech engine: %s", exc.detail)
             self._fail(str(exc))
         except Exception:
             log.exception("Speech engine check failed")
-        threading.Thread(target=self.stt.watch, args=(self._quitting,), name="speech watch", daemon=True).start()
+        threading.Thread(target=self.stt.watch, name="speech watch", daemon=True).start()
         while True:
             job = self.jobs.get()
             finish = functools.partial(self._show)
@@ -664,7 +665,7 @@ class App:
                 self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
-        self._quitting.set()
+        self.stt.stop_background()
         self.hotkey.stop()
         with self._lock:
             if self._recording_id:

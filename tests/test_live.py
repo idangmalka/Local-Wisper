@@ -218,7 +218,7 @@ class FakeHttp:
         monkeypatch.setattr(self.stt, "_prompt", lambda: "")
         monkeypatch.setattr(self.stt._http, "post", self.post)
 
-    def post(self, _path, data, files):
+    def post(self, _path, data, files, timeout):
         import httpx
         self.sent.append(data)
         if self.errors:
