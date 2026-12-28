@@ -123,7 +123,7 @@ hotkey -> microphone -> Whisper (Lemonade, this computer) -> LM Studio (your Mac
   fails, it is tried less and less often, at least every five minutes, and at once when you press the hotkey.
   To keep Lemonade closed, quit Local Wisper first.
 - If Lemonade does not answer within 30 seconds plus the length of the recording, the recording is kept and you
-  can press **Retry**.
+  can press **Retry**, which waits up to 90 seconds plus that length.
 - Lemonade is an OpenAI-compatible server on `http://localhost:13305/v1`, so any other
   tool on this machine can use the same Whisper model:
   `curl http://localhost:13305/v1/audio/transcriptions -F model=Whisper-Large-v3-Turbo -F file=@speech.wav`

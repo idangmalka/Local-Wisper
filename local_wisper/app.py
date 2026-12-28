@@ -489,7 +489,7 @@ class App:
 
         started = time.monotonic()
         try:
-            transcript = job.live.finish(job.samples)
+            transcript = job.live.finish(job.samples, job.retried)
         except SpeechError as exc:
             log.error("Transcription failed: %s", exc.detail)
             return functools.partial(self._fail, str(exc), retry=True)

@@ -79,10 +79,10 @@ class Speech:
 
     def prepare(self): ...
 
-    def transcribe(self, samples):
+    def transcribe(self, samples, **_):
         return self.text
 
-    def transcribe_final(self, samples, deadline=None):
+    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
         assert self.gate.wait(5)
         if self.fail:
             self.fail -= 1
@@ -380,7 +380,7 @@ def test_the_clipboard_is_not_read_while_the_model_is_off(app, monkeypatch):
 
 
 def test_an_unexpected_failure_keeps_the_recording_too(app, monkeypatch):
-    monkeypatch.setattr(app.stt, "transcribe_final", lambda samples, deadline: 1 / 0)
+    monkeypatch.setattr(app.stt, "transcribe_final", lambda *a, **k: 1 / 0)
     hold(app)
     wait(lambda: app.overlay.state == "error")
     settled(app)
@@ -597,6 +597,99 @@ def test_a_slow_hebrew_model_keeps_the_recording(monkeypatch, app, first, sample
     made._retry()
     wait(lambda: made.deliverer.done, 5)
     assert made.deliverer.done[0][0] == "The right name."
+
+
+class BusyHebrew:
+    """Healthy, but it needs `free` to finish, and refuses other requests meanwhile."""
+
+    def __init__(self):
+        self.free, self.busy, self.asked, self.late = threading.Event(), False, 0, threading.Event()
+
+    def __call__(self):
+        self.asked += 1
+        if self.busy:
+            return httpx.Response(503, text="busy")
+        self.busy = True
+        if self.free.is_set():
+            self.busy = False
+            return httpx.Response(200, json={"text": "the right name"})
+        self.free.wait(10)
+        self.busy = False
+        self.late.set()
+        return httpx.Response(200, json={"text": "a late answer"})
+
+
+def failed_once_more(app):
+    wait(lambda: app._failed and not app._busy, 5)
+    assert not app.deliverer.done and len(app._failed) == 1
+
+
+def test_after_a_hebrew_timeout_a_refusal_does_not_bring_the_stock_words(monkeypatch, app):
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", hebrew)
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    made._retry()
+    failed_once_more(made)
+    assert hebrew.asked >= 2
+    hebrew.free.set()
+    assert hebrew.late.wait(5)
+    time.sleep(0.1)
+    failed_once_more(made)  # the late answer belongs to nobody
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_after_a_hebrew_timeout_in_a_preview_the_stock_words_are_not_pasted(monkeypatch, app):
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", hebrew)
+    made.recorder.samples = TONE[:8000]
+    made.recorder.snapshot = lambda: TONE[:8000]
+    made._on_start()
+    made._pressed_at -= 1.2
+    wait(lambda: hebrew.asked == 2, 5)  # the first preview ran out of time, and the next one was refused
+    made._on_stop(False, False)
+    failed_once_more(made)
+    hebrew.free.set()
+    assert hebrew.late.wait(5)
+    made._retry()
+    wait(lambda: made.deliverer.done, 5)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_retry_has_time_for_a_hebrew_model_that_is_always_slow(monkeypatch, app):
+    monkeypatch.setattr(stt_module, "RETRY_SECONDS", 4.0, raising=False)
+
+    def slow():
+        time.sleep(1.2)  # a dictation gets 0.8 s
+        return httpx.Response(200, json={"text": "the right name"})
+
+    made = with_hebrew(monkeypatch, app, "wrong name", slow)
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    made._retry()
+    wait(lambda: made.deliverer.done or made._failed, 6)
+    settled(made)
+    assert [text for text, _target in made.deliverer.done] == ["The right name."] and not made._failed
+
+
+def test_retry_does_not_wait_for_ever_either(monkeypatch, app):
+    monkeypatch.setattr(stt_module, "RETRY_SECONDS", 1.0, raising=False)
+    hebrew = BusyHebrew()
+    made = with_hebrew(monkeypatch, app, "wrong name", lambda: hebrew.free.wait(10) and httpx.Response(500, text="no"))
+    made.recorder.samples = TONE[:8000]
+    hold(made)
+    failed_once_more(made)
+    started = time.monotonic()
+    made._retry()
+    failed_once_more(made)
+    assert 1.2 < time.monotonic() - started < 3  # 1 s, and 0.5 s of sound
+    hebrew.free.set()
 
 
 def test_a_broken_hebrew_model_never_ends_in_silence(monkeypatch, app):

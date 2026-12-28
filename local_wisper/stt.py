@@ -45,6 +45,13 @@ class NotAnswering(SpeechError):
         self.gone = gone
 
 
+class HebrewLate(NotAnswering):
+    """Hebrew was heard, but its model needed too long. What the stock model wrote may be wrong."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail, gone=False)
+
+
 class Closing(SpeechError):
     """The app is quitting, so the engine is not started any more."""
 
@@ -52,6 +59,7 @@ class Closing(SpeechError):
 CONNECT_SECONDS = 0.5  # a running local server accepts within 0.02 s; Windows takes 2 s to say that nobody is there
 CONNECT_PATIENTLY = 2.0  # where a failure would lose what was said
 DICTATION_SECONDS = 30.0  # for all of it, plus the length of the recording; then the recording is kept to try again
+RETRY_SECONDS = 90.0  # the same when the user presses Retry: for models that are healthy, but slow
 MEETING_SECONDS = 180.0
 MEETING_START_AGAIN = 60.0  # so that every chunk does not wait for an engine that will not start
 LOAD_SECONDS = 20.0  # that loading the model in the background may keep a dictation waiting
@@ -64,8 +72,8 @@ MOST_WATCH_SECONDS = 300.0  # the watch waits twice as long after every failure,
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "you", "bye", "okay", "ok"}
 
 
-def dictation_deadline(samples: np.ndarray) -> float:
-    return time.monotonic() + DICTATION_SECONDS + samples.size / SAMPLE_RATE
+def dictation_deadline(samples: np.ndarray, retried: bool = False) -> float:
+    return time.monotonic() + (RETRY_SECONDS if retried else DICTATION_SECONDS) + samples.size / SAMPLE_RATE
 
 
 def noise_level(peaks: np.ndarray) -> float:
@@ -361,13 +369,14 @@ class Transcriber:
         return detected in _HEBREW_LIKE or (isinstance(probs, dict) and probs.get("he", 0) >= 0.3)
 
     def transcribe_wav(self, wav: bytes, language: str | None = None, dictated: np.ndarray | None = None,
-                       **limits: float | None) -> str:
+                       hebrew_late: bool = False, **limits: float | None) -> str:
         """Transcribe with the dictation model. With a Hebrew model configured, recordings
         detected as Hebrew are transcribed again by it (English stays on the stock model,
         which is far better at English). With a fixed language there is one pass and no guessing:
         less than half the time. `dictated`: the sound, if the user can try it again. Then a Hebrew model that
-        only needs longer is an error, because what the stock model heard may be wrong. A meeting chunk cannot be
-        tried again and keeps those words. `limits`: `deadline` and `connect`, as for _request."""
+        only needs longer is an error (HebrewLate), because what the stock model heard may be wrong, and with
+        `hebrew_late`, for a recording where that happened before, so is any other failure of it. A meeting chunk
+        cannot be tried again and keeps those words. `limits`: `deadline` and `connect`, as for _request."""
         language = language or self._cfg.language
         hebrew = self._cfg.hebrew_model
         if hebrew and language == "he":
@@ -380,31 +389,33 @@ class Transcriber:
         try:
             return self._request(wav, hebrew, "he", **limits)["text"]
         except SpeechError as exc:
-            slow = isinstance(exc, NotAnswering) and not exc.gone
+            if dictated is not None and isinstance(exc, NotAnswering) and not exc.gone:
+                raise HebrewLate(exc.detail) from exc
             kept = first["text"] if dictated is None else drop_phantom(first["text"], dictated)
-            if slow and dictated is not None or not re.search(r"\w", kept):
+            if hebrew_late or not re.search(r"\w", kept):
                 raise  # never end with nothing: Hebrew was heard
             log.warning("Hebrew model failed, keeping the stock transcript: %s", exc.detail)
             return first["text"]
 
-    def transcribe(self, samples: np.ndarray, connect: float = CONNECT_SECONDS, deadline: float | None = None) -> str:
-        text = self.transcribe_wav(to_wav(samples), dictated=samples, connect=connect,
+    def transcribe(self, samples: np.ndarray, connect: float = CONNECT_SECONDS, deadline: float | None = None,
+                   hebrew_late: bool = False) -> str:
+        text = self.transcribe_wav(to_wav(samples), dictated=samples, hebrew_late=hebrew_late, connect=connect,
                                    deadline=deadline or dictation_deadline(samples))
         return drop_phantom(text, samples)
 
-    def transcribe_final(self, samples: np.ndarray, deadline: float | None = None) -> str:
+    def transcribe_final(self, samples: np.ndarray, deadline: float | None = None, hebrew_late: bool = False) -> str:
         """Like transcribe, but if the speech engine is down or restarting, start it and try again. All of it
         ends at the deadline."""
         deadline = deadline or dictation_deadline(samples)
         try:
-            return self.transcribe(samples, deadline=deadline)
+            return self.transcribe(samples, deadline=deadline, hebrew_late=hebrew_late)
         except SpeechError as exc:
             if isinstance(exc, NotAnswering) and not exc.gone:
                 raise  # it hangs: waiting as long again would not help, and the recording is kept
             log.warning("Transcription failed, trying once more: %s", exc.detail)
         time.sleep(0.5)  # Lemonade restarts a crashed model by itself
         self.ensure_server(min(40.0, deadline - time.monotonic()))
-        return self.transcribe(samples, CONNECT_PATIENTLY, deadline)
+        return self.transcribe(samples, CONNECT_PATIENTLY, deadline, hebrew_late)
 
     def transcribe_meeting(self, samples: np.ndarray) -> str:
         """Transcribe a meeting chunk. On the NPU engine the language must be fixed (detecting

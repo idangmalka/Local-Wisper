@@ -26,14 +26,14 @@ class FakeStt:
     def __init__(self, fail=False, seconds=0.0):
         self.calls, self.finals, self.fail, self.seconds = [], 0, fail, seconds
 
-    def transcribe(self, samples):
+    def transcribe(self, samples, **_):
         if self.fail:
             raise SpeechError("no")
         time.sleep(self.seconds)
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
 
-    def transcribe_final(self, samples, deadline=None):
+    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
         self.finals += 1
         self.calls.append(samples.copy())
         return f"<{samples.size}>"
@@ -116,7 +116,7 @@ def test_quiet_speech_is_not_a_place_to_cut(noise):
 def test_an_empty_live_result_is_not_final(seconds):
     samples = np.concatenate([tone(seconds - 2), quiet(0.6), tone(1), quiet(0.4)])
     fake = FakeStt()
-    fake.transcribe = lambda part: fake.calls.append(part) or ""
+    fake.transcribe = lambda part, **_: fake.calls.append(part) or ""
     lt = LiveTranscript(fake, lambda: samples)
     lt.start()
     run_until(lambda: fake.calls)
@@ -159,7 +159,7 @@ def test_live_goes_on_when_the_speech_engine_comes_back(monkeypatch):
 def failing_first(fake, times):
     tries = []
 
-    def transcribe(samples):
+    def transcribe(samples, **_):
         tries.append(1)
         fake.fail = len(tries) <= times
         return FakeStt.transcribe(fake, samples)
@@ -170,7 +170,7 @@ def test_live_gives_up_on_a_speech_engine_that_stays_down(monkeypatch):
     monkeypatch.setattr(live, "_PREVIEW_GAP", 0.02)
     fake, tries = FakeStt(), []
 
-    def transcribe(samples):
+    def transcribe(samples, **_):
         tries.append(1)
         raise SpeechError("no")
 
@@ -292,7 +292,7 @@ def test_a_microphone_that_mutes_silence_does_not_lose_a_short_word():
 def test_a_preview_that_never_ends_does_not_hold_the_release_for_ever(monkeypatch):
     monkeypatch.setattr(stt, "DICTATION_SECONDS", 0.2)
     answer, samples, fake = threading.Event(), tone(1), FakeStt()
-    fake.transcribe = lambda part: fake.calls.append(part) or answer.wait(10) and ""
+    fake.transcribe = lambda part, **_: fake.calls.append(part) or answer.wait(10) and ""
     lt = LiveTranscript(fake, lambda: samples)
     lt.start()
     run_until(lambda: fake.calls)
