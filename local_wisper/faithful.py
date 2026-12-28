@@ -42,6 +42,8 @@ _MONTHS = set("""january february march april june july august september october
 _DAYS = _WEEKDAYS | _MONTHS | {"today", "tomorrow", "yesterday", "may"}
 # Words after a corrected value that show the sentence goes on with it, not that it ended there.
 _GOES_ON = {"and", "for", "at", "on", "in", "from", "to", "please"}
+# Words of telling: between the values it quotes somebody, not a correction ("he said, no, six").
+_TELLING = set("""say says said ask asks asked reply replied tell tells told answer answered think thought""".split())
 # Close in spelling to another word that means something else: never taken for a spelling of it.
 _EXACT = NEGATIONS | _DAYS | set("""i we you he she it they me us him her them my our his more most less least all any some
     same than then this these those there where when were with within can could will would should must might""".split())
@@ -511,7 +513,7 @@ class _Comparison:
                     or any(t.stop for t in before[i:k - 1]):
                 continue
             rest = before[i + 1:k]
-            if any(t.text in ("and", "or", "but", "then") for t in rest):
+            if any(t.text in ("and", "or", "but", "then") or t.text in _TELLING for t in rest):
                 continue
             if not 1 <= sum(not self._free(t) for t in rest) <= 3:
                 continue

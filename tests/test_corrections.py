@@ -424,3 +424,29 @@ def test_an_answer_from_claude_is_not_looked_at_again(monkeypatch):
         return LONG
     monkeypatch.setattr(mac.brain, "_run", claude)
     assert mac.brain.clean(LONG) == LONG and mac.asked == []
+
+
+@pytest.mark.parametrize("heard, cleaned", [
+    ("She offered five dollars, he said, no, six.", "She offered six dollars, he said."),
+    ("Dana asked for Friday off, I said, no, Monday.", "Dana asked for Monday off, I said."),
+    ("We need five chairs, she told me, no, six.", "We need six chairs, she told me."),
+])
+def test_quoted_somebody_elses_no_is_no_correction(heard, cleaned):
+    assert changed_too_much(heard, cleaned)
+
+
+def test_quoted_the_whole_text_is_checked_after_a_second_look(monkeypatch):
+    """Either check alone must do: here the part on its own looks fine."""
+    mac = Mac(monkeypatch, {PART: "For example, let's say there's three."})
+    real = changed_too_much
+    monkeypatch.setattr(brain_module.faithful, "changed_too_much",
+                        lambda heard, *a: "lost" if heard == LONG and len(mac.asked) == 2 else real(heard, *a))
+    assert mac.brain.clean(LONG) == LONG
+
+
+def test_quoted_the_part_is_checked_after_a_second_look(monkeypatch):
+    mac = Mac(monkeypatch, {PART: "For example, let's say there's three."})
+    real = changed_too_much
+    monkeypatch.setattr(brain_module.faithful, "changed_too_much",
+                        lambda heard, *a: "lost" if heard == PART else real(heard, *a))
+    assert mac.brain.clean(LONG) == LONG
