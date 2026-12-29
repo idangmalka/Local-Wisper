@@ -35,10 +35,13 @@ jobs:
         run: uv sync --locked
 
       - name: Run all tests
-        run: uv run --no-sync pytest -ra --durations=10 | tee "$RUNNER_TEMP/tests.txt"
+        run: uv run --no-sync pytest -ra --no-fold-skipped --durations=10 | tee "$RUNNER_TEMP/tests.txt"
 
       # A green run must not hide a test that did not run: each one becomes a warning on the pull request.
+      # Without a result file the tests never started, and an earlier step is already red.
       - name: Name the tests that did not run
         if: always()
         run: |
-          sed -nE 's/^(SKIPPED|XFAIL) .*/::warning title=Test did not run::&/p' "$RUNNER_TEMP/tests.txt"
+          if [ -f "$RUNNER_TEMP/tests.txt" ]; then
+            sed -nE 's/^(SKIPPED|XFAIL) .*/::warning title=Test did not run::&/p' "$RUNNER_TEMP/tests.txt"
+          fi

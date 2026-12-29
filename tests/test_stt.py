@@ -397,7 +397,10 @@ def test_a_dictation_does_not_queue_for_ever(engine, monkeypatch):
 # --- meetings ---
 
 
-def test_only_a_meeting_and_a_second_try_get_longer_to_connect(monkeypatch):
+def test_only_a_meeting_and_a_second_try_get_longer_to_connect(monkeypatch, tmp_path):
+    made_up = tmp_path / "dictionary.json"  # never the owner's own
+    made_up.write_text('{"words": ["Zorvex"]}', encoding="utf-8")
+    monkeypatch.setattr(stt.dictionary, "DICTIONARY_FILE", made_up)
     transcriber, limits = Transcriber(Config(language="en")), []
 
     def post(_path, timeout, **_kwargs):

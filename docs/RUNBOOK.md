@@ -14,7 +14,8 @@ GitHub is set to run the same tests on Windows for every pull request and every 
 request, look at the check "All tests (Windows)":
 
 - **Green:** every test passed, except any named in a "Test did not run" warning on the check's page.
-- **Red with a failed step:** open the check. The end of "Run all tests" names the tests that failed.
+- **Red with a failed step:** open the check and look at the first failed step. If that is "Run all tests", its end names
+  the tests that failed. If it is an earlier one, no test ran.
 - **Red with no steps at all:** GitHub did not start the job, so nothing was tested. Run the tests on this PC instead.
 
 To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV), without pasting anything:
