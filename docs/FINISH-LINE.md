@@ -23,7 +23,7 @@ meetings are written down correctly or that real voices are told apart. The owne
 
 ## What is left, in order
 
-1. **Tests.** Run them on GitHub for every pull request, and write the missing meeting tests: speaker names.
+1. **Tests.** Run them on GitHub for every pull request.
 2. **Two meeting bugs.**
    - A second meeting started in the same minute as the first overwrites the first one's file.
    - If recording the microphone or the speakers fails, only the log says so.

@@ -74,7 +74,7 @@ from local_wisper.brain import Brain  # noqa: E402
 from local_wisper.config import Config  # noqa: E402
 from local_wisper.stt import Transcriber  # noqa: E402
 from pretend import (Clock, Mac, Meetings, Mic, MicrophoneUse, Model, Paste, Pill, Room, Speech,  # noqa: E402
-                     SpeechEngine, one_voice, wait)
+                     SpeechEngine, Voices, wait)
 
 
 @pytest.fixture
@@ -116,14 +116,14 @@ def meetings(app, monkeypatch, tmp_path):
         return transcriber
 
     clock.install(monkeypatch, meeting_module)
-    microphone_use = MicrophoneUse()
+    microphone_use, voices = MicrophoneUse(), Voices()
     microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
     monkeypatch.setattr(hub_module, "_PORT", 0)
     monkeypatch.setitem(sys.modules, "soundcard", room)
-    monkeypatch.setitem(sys.modules, "sherpa_onnx", one_voice())
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", voices)
     monkeypatch.setattr(diarize, "ensure_model", lambda: tmp_path / "voices.onnx")
     monkeypatch.setattr(lmstudio, "shared", lambda server, model: mac_client)
     monkeypatch.setattr(Transcriber, "_listening", lambda self: True)
@@ -132,7 +132,7 @@ def meetings(app, monkeypatch, tmp_path):
 
     def start(**settings):
         whole = app_module.App(dataclasses.replace(app.cfg, **settings))
-        meetings = Meetings(whole, clock, room, engine, mac, folder, microphone_use)
+        meetings = Meetings(whole, clock, room, engine, mac, folder, microphone_use, voices)
         whole.hub.open = lambda meeting_id="": meetings.opened.append(meeting_id)
         whole.played = app.played
         whole.hub.start()
