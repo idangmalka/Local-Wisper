@@ -3,6 +3,7 @@ else is the app's own code. The fixtures `app` (dictation) and `meetings` in con
 
 import io
 import json
+import queue
 import re
 import threading
 import time
@@ -17,6 +18,7 @@ import numpy as np
 
 from local_wisper.audio import SAMPLE_RATE
 from local_wisper.brain import NOTES_SYSTEM
+from local_wisper.config import Config
 from local_wisper.deliver import Outcome
 from local_wisper.stt import SpeechError
 
@@ -64,6 +66,21 @@ class Mic:
 
     def close(self):
         pass
+
+
+class Jobs(queue.Queue):
+    """The app's queue of recordings. Its worker never ends by itself; END ends it after the test."""
+
+    END = object()
+
+    class Ended(Exception):
+        pass
+
+    def get(self, *args, **kwargs):
+        job = super().get(*args, **kwargs)
+        if job is self.END:
+            raise self.Ended
+        return job
 
 
 class Speech:
@@ -366,19 +383,32 @@ class SpeechEngine:
         self._room = room
         self.noise = ""  # what it makes up from sound without words
         self.pieces = []  # seconds of sound in each piece with sound
+        self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
 
     def _handle(self, request):
-        assert request.url.host == "127.0.0.1"
-        if request.method == "GET":
+        asked = f"{request.method} {request.url}"
+        if asked == "GET http://127.0.0.1:13305/v1/health":
             return httpx.Response(200, json={"status": "ok"})
-        body = request.read()
-        with wave.open(io.BytesIO(body[body.index(b"RIFF"):])) as wav:
+        if asked != "POST http://127.0.0.1:13305/v1/audio/transcriptions":
+            return self._refuse(404, asked)
+        fields = _form(request)
+        if fields.get("model", b"").decode() not in (Config.stt_model, Config.hebrew_model, Config.npu_model):
+            return self._refuse(404, "unknown model")
+        if "file" not in fields:
+            return self._refuse(400, f"no file, only {sorted(fields)}")
+        with wave.open(io.BytesIO(fields["file"])) as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, SAMPLE_RATE):
+                return self._refuse(400, "not 16 kHz, 16-bit, mono")
             samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16) / 32768
         if not samples.any():
             return httpx.Response(200, json={"text": ""})  # the app loads the model with silence
         self.pieces.append(samples.size / SAMPLE_RATE)
         return httpx.Response(200, json={"text": self._words(samples) or self.noise})
+
+    def _refuse(self, status, why):
+        self.wrong.append(why)
+        return httpx.Response(status, text=why)
 
     def _words(self, samples):
         size = SAMPLE_RATE // 10  # looks at a tenth of a second at a time, so 10 Hz apart
@@ -391,21 +421,40 @@ class SpeechEngine:
         return " ".join(heard)
 
 
+def _form(request):
+    """The fields of a form with files: name -> content."""
+    edge = b"--" + request.headers["Content-Type"].partition("boundary=")[2].encode()
+    fields = {}
+    for part in request.read().split(edge)[1:-1]:
+        head, _, content = part.partition(b"\r\n\r\n")
+        fields[re.search(rb'name="(.*?)"', head)[1].decode()] = content.removesuffix(b"\r\n")
+    return fields
+
+
 class Mac:
     """LM Studio on the Mac as the app's own code sees it."""
+
+    SERVER, MODEL = "https://mac.test", "small"  # as in the settings of the app under test
 
     def __init__(self):
         self.on = True
         self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
         self.asked = []  # the text of every request for notes
+        self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
 
     def _handle(self, request):
         if not self.on:
             raise httpx.ConnectError("the Mac is off")
-        if request.method == "GET":
+        asked = f"{request.method} {request.url}"
+        if asked == f"GET {self.SERVER}/api/v0/models":
             return httpx.Response(200, json={"data": []})
-        system, user = [m["content"] for m in json.loads(request.content)["messages"]]
+        body = json.loads(request.content or "{}")
+        if asked != f"POST {self.SERVER}/v1/chat/completions" or body.get("model") != self.MODEL \
+                or [m["role"] for m in body["messages"]] != ["system", "user"]:
+            self.wrong.append(asked)
+            return httpx.Response(404, text="wrong address, model or roles")
+        system, user = [m["content"] for m in body["messages"]]
         if system == NOTES_SYSTEM:
             self.asked.append(user)
         text = self.notes if system == NOTES_SYSTEM else "ok"
@@ -419,8 +468,8 @@ class Voices:
     def __init__(self):
         self.fail = False
 
-    def SpeakerEmbeddingExtractorConfig(self, **_):  # noqa: N802 - the library's names
-        return SimpleNamespace(validate=lambda: True)
+    def SpeakerEmbeddingExtractorConfig(self, model, num_threads, provider):  # noqa: N802 - the library's names
+        return SimpleNamespace(validate=lambda: model.endswith(".onnx") and provider == "cpu")
 
     def SpeakerEmbeddingExtractor(self, config):  # noqa: N802
         return SimpleNamespace(create_stream=_Stream, compute=self._compute)
@@ -434,6 +483,7 @@ class Voices:
 
 class _Stream:
     def accept_waveform(self, sample_rate, waveform):
+        assert sample_rate == SAMPLE_RATE and waveform.dtype == np.float32 and np.abs(waveform).max() > 0.1
         self.rate, self.sound = sample_rate, waveform
 
     def input_finished(self): ...
