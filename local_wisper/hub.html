@@ -53,6 +53,9 @@
   header .grow { flex: 1; min-width: 0; }
   .ghost { border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; font-size: 14px; background: var(--panel); }
   .ghost:hover { background: var(--hover); }
+  .gap { margin: 0 30px 16px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+         background: color-mix(in srgb, var(--red) 12%, transparent); }
+  .gap:empty { margin: 0; padding: 0; background: none; }  /* not hidden: a screen reader would miss the first message */
   .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 18px; padding: 0 30px 26px; }
   @media (max-width: 900px) { .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
@@ -312,6 +315,7 @@ function renderNav() {
 
 function meetingShell(title, sub, actions, id) {
   $("#main").innerHTML = `<header><div class="grow"><h1 id="title" dir="auto">${esc(title)}</h1><p id="sub">${sub}</p></div>${actions}</header>
+    <div class="gap" id="gap" role="status"></div>
     <div class="cols">
       <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
       <section><h2>Notes <span id="notesState"></span></h2>
@@ -428,6 +432,8 @@ function renderLive(fresh) {
   else if ($("#transcript .empty")) $("#transcript").innerHTML = all();
   $("#title").textContent = titleOf(live.notes) || "Live meeting";
   $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.started)}`;
+  const gap = live.missing.length ? live.missing.join(" ") + (live.status === "recording" ? " To record it again, stop this meeting and start a new one." : "") : "";
+  if ($("#gap").textContent !== gap) $("#gap").textContent = gap;
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";
   $("#notesState").textContent = live.status === "writing" ? "finalising…" : live.notes ? "updates as you go" : "";
   const notes = live.notes ? markdown(live.notes)
@@ -442,6 +448,7 @@ async function renderMeeting(id) {
   if (m.error) { selected = null; shown = null; return renderMain([]); }
   meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
   $("#transcript").innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
+  $("#gap").textContent = m.missing.join(" ");
   $("#count").textContent = `${m.entries.length} segments`;
   $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
   $("#copy").onclick = () => { navigator.clipboard.writeText(m.notes); $("#copy").textContent = "Copied"; };

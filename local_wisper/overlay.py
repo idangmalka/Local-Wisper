@@ -368,6 +368,7 @@ class Overlay:
         self._text = ""
         self._fresh_text = True  # the next live text belongs to a new recording
         self._meeting_started: float | None = None
+        self._meeting_lost = ""  # the side of the meeting that is not being recorded
         self._writing = False  # the notes of the last meeting
         self._offer = ""  # the app in a call that is being offered
         self._offer_until = 0.0
@@ -502,10 +503,15 @@ class Overlay:
     def set_meeting(self, started: float | None, writing: bool = False) -> None:
         def apply() -> None:
             self._meeting_started = started
+            self._meeting_lost = ""
             self._writing = writing
             if started is not None:
                 self._offer = ""
         self._post(apply)
+
+    def meeting_lost(self, text: str) -> None:
+        """Say beside the clock, until the meeting ends, which side is not being recorded."""
+        self._post(lambda: setattr(self, "_meeting_lost", text))
 
     def offer(self, app: str, seconds: float = 20.0) -> None:
         """Offer to take notes for a call that was just detected; it hides itself after a while."""
@@ -674,8 +680,9 @@ class Overlay:
         if view in ("meeting", "meeting_menu"):
             elapsed = max(0, int(self._now - self._meeting_started))
             clock = ("clock", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
-            return (clock,) if view == "meeting" else (clock, ("button", "open_meeting", "", "Open"),
-                                                       ("button", "stop_meeting", "stop", "Stop"))
+            segs = (clock, ("text", self._meeting_lost, look.AMBER)) if self._meeting_lost else (clock,)
+            return segs if view == "meeting" else (*segs, ("button", "open_meeting", "", "Open"),
+                                                   ("button", "stop_meeting", "stop", "Stop"))
         if view == "offer":
             return (("text", f"{self._offer} call", look.TEXT), ("button", "take_notes", "rec", "Take notes"),
                     ("button", "dismiss_offer", "x", ""))

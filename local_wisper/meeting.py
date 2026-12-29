@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TextIO
 
 import numpy as np
 
@@ -34,13 +34,53 @@ _SUMMARY_EVERY = 45.0  # seconds between rolling summaries
 # Whole-chunk outputs Whisper is known to produce from noise rather than speech.
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "okay", "ok", "you", "bye", ""}
 _SUFFIX = " meeting.md"
+_NUMBERED = re.compile(r"(.+) \((\d+)\)")  # the second meeting of a minute is "... 1000 (2) meeting.md"
 _LINE = re.compile(r"^\*\*\[(\d\d:\d\d:\d\d)\] ([^:*]+):\*\* (.*)$")
+
+# What the owner reads about a side that stopped being recorded, during the meeting and in the saved file.
+_GAPS = {"Me": "Your microphone was not recorded from {}, so what you said after that is missing.",
+         # Without the speakers the microphone is no longer ignored while they play, so it can hear them.
+         "Others": "The speakers were not recorded from {}, so the other side may be missing after that, "
+                   "or be written down as \"Me\"."}
+_GAP = re.compile("|".join(re.escape(f"_{gap}_").replace(re.escape("{}"), r"\d\d:\d\d:\d\d") for gap in _GAPS.values()))
+_DATE = re.compile(r"_\d{4}-\d\d-\d\d \d\d:\d\d( · \d+ min)?_")
 
 
 def notes_folder(cfg: Config) -> Path:
     if cfg.meeting_folder:
         return Path(cfg.meeting_folder).expanduser()
     return Path.home() / "Documents" / "Meeting Notes"
+
+
+def _new_file(folder: Path, started: datetime) -> tuple[Path, TextIO]:
+    """A new file for a meeting, open for writing. No other file has its name, also if another meeting began in the same minute."""
+    name, number = f"{started:%Y-%m-%d %H%M}", 1
+    while True:
+        path = folder / f"{name}{f' ({number})' if number > 1 else ''}{_SUFFIX}"
+        try:
+            return path, path.open("x", encoding="utf-8")  # fails if the file is there
+        except FileExistsError:
+            number += 1
+
+
+def _began(name: str) -> tuple[datetime, int]:
+    """The minute a meeting began and its number within that minute, from its file name. ValueError if it has none."""
+    name = name[: -len(_SUFFIX)]
+    numbered = _NUMBERED.fullmatch(name)
+    name, number = (numbered[1], int(numbered[2])) if numbered else (name, 1)
+    return datetime.strptime(name, "%Y-%m-%d %H%M"), number
+
+
+def _own_lines(head: list[str]) -> list[int]:
+    """Which of the lines before the transcript the app wrote itself, right below the title: the date and the gaps.
+    What looks like them further down is part of the notes."""
+    filled = [i for i, line in enumerate(head) if line.strip()]
+    own = []
+    for i in filled[1:]:
+        if not (_DATE.fullmatch(head[i].strip()) or _GAP.fullmatch(head[i].strip())):
+            break
+        own.append(i)
+    return own
 
 
 def _split_title(notes: str) -> tuple[str, str]:
@@ -57,11 +97,16 @@ def list_meetings(cfg: Config) -> list[dict]:
     folder = notes_folder(cfg)
     if not folder.is_dir():
         return meetings
-    for path in sorted(folder.glob(f"*{_SUFFIX}"), reverse=True)[:300]:
+    found = []
+    for path in folder.glob(f"*{_SUFFIX}"):
+        try:
+            found.append((*_began(path.name), path))
+        except ValueError:
+            continue
+    for when, _number, path in sorted(found, reverse=True)[:300]:
         try:
             with path.open(encoding="utf-8") as fh:
                 title = fh.readline().lstrip("# ").strip()
-            when = datetime.strptime(path.name[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
         except (OSError, ValueError):
             continue
         meetings.append({"id": path.name, "title": title or "Meeting", "when": when.timestamp()})
@@ -75,19 +120,23 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
     path = notes_folder(cfg) / meeting_id
     try:
         text = path.read_text(encoding="utf-8")
-        when = datetime.strptime(meeting_id[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
+        when, _number = _began(meeting_id)
     except (OSError, ValueError):
         return None
     head, _, transcript = text.partition("## Transcript")
     lines = head.strip().splitlines()
     title = lines[0].lstrip("# ").strip() if lines else "Meeting"
-    body = [line for line in lines[1:] if not (line.startswith("_") and line.endswith("_"))]
+    own = _own_lines(lines)
+    body = [line for i, line in enumerate(lines) if i and i not in own]
+    # During the meeting a gap is added below the lines there are; in the finished file it is below the date.
+    missing = [line.strip().strip("_") for line in [*(lines[i] for i in own), *transcript.splitlines()]
+               if _GAP.fullmatch(line.strip())]
     entries = []
     for line in transcript.splitlines():
         if match := _LINE.match(line.strip()):
             entries.append({"clock": match[1], "who": match[2], "text": match[3]})
     return {"id": meeting_id, "title": title, "when": when.timestamp(),
-            "notes": "\n".join(body).strip(), "entries": entries, "path": str(path)}
+            "notes": "\n".join(body).strip(), "missing": missing, "entries": entries, "path": str(path)}
 
 
 _NAME_BAD = re.compile(r"[:*\[\]\r\n\t#_`<>]")
@@ -126,7 +175,10 @@ def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | No
             line = f"**[{match[1]}] {new}:** {match[3]}"
         lines.append(line)
     if old not in ("Me", "Others"):  # generic words: only the transcript labels are renamed
-        head = _word(old).sub(lambda _m: new, head)
+        lines_above = head.split("\n")
+        own = _own_lines(lines_above)
+        head = "\n".join(line if i in own else _word(old).sub(lambda _m: new, line)
+                         for i, line in enumerate(lines_above))
     _write_whole(path, head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
     return None
 
@@ -144,7 +196,7 @@ def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
     notes = meeting["notes"] or "(no notes were written)"
     if max_chars is not None and len(notes) > max_chars // 2:
         notes = notes[:max(0, max_chars // 2)] + "\n[the rest of the notes was left out: too long]"
-    notes = f"<notes>\n{notes}\n</notes>\n"
+    notes = f"<notes>\n{notes}\n</notes>\n" + "".join(gap + "\n" for gap in meeting.get("missing", ()))
     lines, size = [], len(notes)
     for entry in meeting["entries"]:
         line = f"[{entry['clock']}] {entry['who']}: {entry['text']}"
@@ -158,9 +210,13 @@ def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
 
 class MeetingRecorder:
     def __init__(self, cfg: Config, stt: Transcriber, brain: Brain,
-                 on_done: Callable[[Path | None, str], None]) -> None:
-        """on_done(path, message) is called once the notes file is written (path None on failure)."""
-        self._cfg, self._stt, self._brain, self._on_done = cfg, stt, brain, on_done
+                 on_done: Callable[[Path | None, str], None],
+                 on_lost: Callable[[str], None] = lambda label: None) -> None:
+        """on_done(path, message) is called once the notes file is written (path None on failure).
+        on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on."""
+        self._cfg, self._stt, self._brain, self._on_done, self._on_lost = cfg, stt, brain, on_done, on_lost
+        self.lost: dict[str, float] = {}  # "Me" or "Others" -> since when it is not recorded (epoch seconds)
+        self._file_lock = threading.Lock()  # for adding to the file while the meeting goes on
         self._stop = threading.Event()
         self._chunks: queue.Queue[tuple[float, str, np.ndarray] | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
@@ -176,7 +232,7 @@ class MeetingRecorder:
         self.started_monotonic = time.monotonic()
         folder = notes_folder(cfg)
         folder.mkdir(parents=True, exist_ok=True)
-        self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"
+        self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"  # start() takes another name if this is taken
 
     @property
     def id(self) -> str:
@@ -188,16 +244,29 @@ class MeetingRecorder:
         entries = [{"clock": f"{datetime.fromtimestamp(when):%H:%M:%S}", "who": self.display(who), "text": text}
                    for when, who, text in sorted(self.entries)]
         return {"id": self.id, "title": title or "Meeting in progress", "when": self.started.timestamp(),
-                "notes": notes, "entries": entries, "path": str(self.path)}
+                "notes": notes, "missing": self.missing, "entries": entries, "path": str(self.path)}
 
     def start(self) -> None:
         import soundcard as sc  # imported here: it initialises COM for the importing thread
 
-        mic = sc.default_microphone()
-        loopback = sc.get_microphone(sc.default_speaker().id, include_loopback=True)
-        self.path.write_text(f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n",
-                             encoding="utf-8")
-        for device, label in ((mic, "Me"), (loopback, "Others")):
+        devices = {}
+        for label, find in (("Me", sc.default_microphone),
+                            ("Others", lambda: sc.get_microphone(sc.default_speaker().id, include_loopback=True))):
+            try:
+                devices[label] = find()
+            except Exception:
+                log.exception("No device to record %s", label)
+                devices[label] = None  # its thread reports it
+        if all(device is None for device in devices.values()):
+            raise RuntimeError("No microphone and no speakers")
+        self.path, file = _new_file(self.path.parent, self.started)
+        try:
+            with file:
+                file.write(f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n")
+        except OSError:
+            self.path.unlink(missing_ok=True)  # else an empty meeting would be listed
+            raise
+        for label, device in devices.items():
             thread = threading.Thread(target=self._capture, args=(device, label), daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -250,6 +319,8 @@ class MeetingRecorder:
                 emit(keep=_KEPT_BACK)
 
         try:
+            if device is None:
+                raise RuntimeError("No device")
             with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
                 while not self._stop.is_set():
                     block = recorder.record(numframes=_BLOCK)[:, 0]
@@ -268,11 +339,44 @@ class MeetingRecorder:
                     add(*part)
             if blocks:
                 emit()
-        except Exception:
-            log.exception("Meeting capture failed for %s", label)
+        except Exception as exc:
+            if self._echo and label == "Others":
+                self._echo.speakers_gone()
+            try:
+                if blocks:
+                    emit()  # what was heard before
+            finally:
+                if not self._stop.is_set():  # else nothing more was wanted
+                    self._side_lost(label)
+                log.error("Meeting capture failed for %s", label, exc_info=exc)  # last: the disk may be slow
         finally:
             if self._echo and label == "Others":
                 self._echo.speakers_gone()
+
+    def _side_lost(self, label: str) -> None:
+        self.lost[label] = when = time.time()
+        try:
+            self._on_lost(label)  # first: the disk may be slow
+        except Exception:
+            log.exception("Could not tell that a side is not recorded")
+        try:
+            self._append(f"_{self._gap(label, when)}_")
+        except Exception:  # everything is written again at the end
+            log.exception("Could not add to the meeting file")
+
+    @staticmethod
+    def _gap(label: str, when: float) -> str:
+        return _GAPS[label].format(f"{datetime.fromtimestamp(when):%H:%M:%S}")
+
+    @property
+    def missing(self) -> list[str]:
+        """What is not in this meeting, in the owner's words."""
+        return [self._gap(label, when) for label, when in list(self.lost.items())]
+
+    def _append(self, text: str) -> None:
+        """Saved as we go, in case of a crash."""
+        with self._file_lock, self.path.open("a", encoding="utf-8") as fh:
+            fh.write(text + "\n\n")
 
     # --- transcription and notes ---
 
@@ -296,6 +400,10 @@ class MeetingRecorder:
     def _transcript(self) -> str:
         return "\n\n".join(self._line(*entry) for entry in sorted(self.entries))
 
+    def _for_notes(self) -> str:
+        """The transcript, after what is missing from it: else silence could be taken for an answer."""
+        return "\n\n".join([*self.missing, self._transcript()])
+
     def _transcribe_and_finish(self) -> None:
         """Whatever goes wrong, the app must hear that the meeting is over: it can start no other until then."""
         try:
@@ -317,17 +425,29 @@ class MeetingRecorder:
         """Save at least what was said. The file existing does not prove that it is in there."""
         if not self.entries:
             return None, "Something went wrong with the meeting"
-        text = f"# Meeting\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n{self._transcript()}\n"
-        for path in (self.path, DATA_DIR / self.path.name):
+        head = "\n\n".join([f"# Meeting\n\n_{self.started:%Y-%m-%d %H:%M}_", *(f"_{gap}_" for gap in self.missing)])
+        text = f"{head}\n\n## Transcript\n\n{self._transcript()}\n"
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            _write_whole(self.path, text)
+            return self.path, "The notes failed, but the transcript is saved"
+        except OSError:
+            log.exception("Could not save the transcript in %s", self.path.parent)
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            path, file = _new_file(DATA_DIR, self.started)
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _write_whole(path, text)
+                with file:
+                    file.write(text)
             except OSError:
-                log.exception("Could not save the transcript in %s", path.parent)
-                continue
-            if path == self.path:
-                return path, "The notes failed, but the transcript is saved"
+                log.exception("Could not save the whole transcript in %s", DATA_DIR)
+                if path.stat().st_size:
+                    return None, f"The meeting could not be saved whole. The first part of the transcript is in {path}"
+                path.unlink()
+                raise
             return None, f"The notes folder can't be written. The transcript is in {path}"
+        except OSError:
+            log.exception("Could not save the transcript in %s", DATA_DIR)
         return None, "The meeting could not be saved. Is the disk full?"
 
     def _write_up(self) -> tuple[Path | None, str]:
@@ -356,8 +476,7 @@ class MeetingRecorder:
                         log.exception("Speaker labelling failed; keeping \"Others\"")
                 self.entries.append((when, label, text))
                 try:
-                    with self.path.open("a", encoding="utf-8") as fh:  # saved as we go, in case of a crash
-                        fh.write(self._line(when, label, text) + "\n\n")
+                    self._append(self._line(when, label, text))
                 except OSError:  # everything is written again at the end
                     log.exception("Could not add to the meeting file")
         if speakers is not None:
@@ -406,19 +525,19 @@ class MeetingRecorder:
             if len(self.entries) == summarised:
                 continue
             summarised = len(self.entries)
-            notes = self._brain.meeting_notes(self._transcript(), in_progress=True)
+            notes = self._brain.meeting_notes(self._for_notes(), in_progress=True)
             if notes and not self._stop.is_set():
                 self.notes = notes
 
     def _finish(self) -> tuple[Path | None, str]:
         if not self.entries:
             self.path.unlink(missing_ok=True)
-            return None, "Meeting ended: no speech was captured"
+            return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.lost), *self.missing])
         transcript = self._transcript()
         minutes = max(1, round((datetime.now() - self.started).total_seconds() / 60))
         title, body, message = "", "", "Meeting notes are ready"
         if self._cfg.claude_enabled:
-            notes = self._brain.meeting_notes(transcript)
+            notes = self._brain.meeting_notes(self._for_notes())
             if notes is None:
                 message = f"Transcript saved, but the notes failed: {self._brain.last_error}"
                 notes = self.notes  # fall back to the last rolling summary, if there was one
@@ -426,7 +545,8 @@ class MeetingRecorder:
             self.notes = notes or ""
         else:
             message = "Meeting transcript saved"
-        parts = [f"# {title or 'Meeting'}", f"_{self.started:%Y-%m-%d %H:%M} · {minutes} min_"]
+        parts = [f"# {title or 'Meeting'}", f"_{self.started:%Y-%m-%d %H:%M} · {minutes} min_",
+                 *(f"_{gap}_" for gap in self.missing)]
         if body:
             parts.append(body)
         parts.append("## Transcript\n\n" + transcript)

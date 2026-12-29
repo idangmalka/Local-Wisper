@@ -23,23 +23,40 @@ meetings are written down correctly or that real voices are told apart. The owne
 
 ## What is left, in order
 
-1. **Tests.** Run them on GitHub for every pull request.
+Finished steps stay in this list. A step is finished when all its tickets are closed and its boxes ticked.
+
+1. **Tests.** Run them on GitHub for every pull request ([#7](https://github.com/idangmalka/Local-Wisper/issues/7)), and test a normal meeting ([#8](https://github.com/idangmalka/Local-Wisper/issues/8)),
+   noticing calls ([#9](https://github.com/idangmalka/Local-Wisper/issues/9)) and
+   speaker names ([#10](https://github.com/idangmalka/Local-Wisper/issues/10)).
 2. **Two meeting bugs.**
-   - A second meeting started in the same minute as the first overwrites the first one's file.
-   - If recording the microphone or the speakers fails, only the log says so.
-3. **Keep failed dictations through a crash.** A recording that could not be written down is saved to disk only by **Quit**.
+   - Every meeting keeps its own file, also when two start in the same minute
+     ([#11](https://github.com/idangmalka/Local-Wisper/issues/11)).
+   - If recording the microphone or the speakers fails, the pill, the window and the saved meeting say so
+     ([#12](https://github.com/idangmalka/Local-Wisper/issues/12)).
+3. **Keep failed dictations through a crash** ([#13](https://github.com/idangmalka/Local-Wisper/issues/13)). A recording that could not be written down is saved to disk only by **Quit**.
    Today a crash or a forced stop loses it, and a Windows shutdown probably does too.
 4. **Safer meetings.**
    - Keep a piece of sound the speech engine could not write down, and try it again. Today it is lost. Only failed pieces
-     are kept.
-   - Write the notes again from a saved transcript, for when the Mac was off.
-   - Use the microphone chosen in Settings. Today meetings always use the Windows default.
+     are kept ([#16](https://github.com/idangmalka/Local-Wisper/issues/16),
+     [#17](https://github.com/idangmalka/Local-Wisper/issues/17)).
+   - Write the notes again from a saved transcript, for when the Mac was off
+     ([#15](https://github.com/idangmalka/Local-Wisper/issues/15)).
+   - Use the microphone chosen in Settings. Today meetings always use the Windows default
+     ([#14](https://github.com/idangmalka/Local-Wisper/issues/14)).
+   - Keep the end of long speech, also without a pause
+     ([#21](https://github.com/idangmalka/Local-Wisper/issues/21)).
+   - Keep a quick answer, and the other side's first word, in the right place
+     ([#22](https://github.com/idangmalka/Local-Wisper/issues/22)).
    - Offer notes for a call that starts while the last meeting's notes are being written. Today it is never offered
      ([#27](https://github.com/idangmalka/Local-Wisper/issues/27)).
 5. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
-   notes stay. Today nothing is deleted by itself.
-6. **Real use.** Update the daily copy, then do the dictation check above.
-7. **Remove the old copy** in `Code\HP-Server\Local-Wisper` and any copy of the data made before the switch.
+   notes stay. Today nothing is deleted by itself ([#18](https://github.com/idangmalka/Local-Wisper/issues/18)).
+6. **Real use.**
+   - [ ] Update the daily copy.
+   - [ ] Do the dictation check above.
+7. **Remove the old copy.**
+   - [ ] The old folder, `Code\HP-Server\Local-Wisper`.
+   - [ ] Any copy of the data made before the switch.
 
 Merging, updating the daily copy and removing the old one each need the owner's yes.
 
