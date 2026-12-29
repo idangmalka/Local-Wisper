@@ -78,6 +78,17 @@ not protected: add it. A selection of over 20,000 characters is refused.
 - If the sound can't be saved either, for example on a full disk, that piece is lost and the meeting goes on. The pill
   says so once, and the window, the transcript and the message at the end say it too. The same goes for a piece that was
   being saved when the app crashed. Sound that was still waiting for the speech engine at a crash is lost without a line.
+- **Try again**, on a meeting with missing pieces in the window, has them written down by the same speech engine, one by one
+  (`saved_meetings.py`). The words replace the line about the piece, as "Me" or "Others", or the name you gave that side:
+  the voices can't be told apart any more. If you deleted that line, they go in by their time. Nothing else in the file changes, also
+  not the notes: have those written again after it. A piece without speech is cleared. The sound is deleted once the words are saved,
+  and what fails again stays. After a crash or **Quit** halfway, no piece is lost or written twice.
+  - A dictation goes first: no piece is begun while you dictate, but one that is already with the speech engine is
+    finished, which can take a second or two.
+  - It is refused, or stops after the piece it is at, while a meeting is recorded or its notes are written. Of one
+    meeting, new notes and missing pieces take turns.
+  - It goes on with the window closed; Windows then says how it ended. If the speech engine doesn't answer for two pieces in
+    a row, it stops. Pieces that failed most often come last the next time.
 - Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
   `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
 - **Write notes again**, on a saved meeting in the window, has the notes and the title written anew from the transcript, for
@@ -94,7 +105,8 @@ not protected: add it. A selection of over 20,000 characters is refused.
 ## The window and the pill
 
 - `hub.py` and `hub.html` are the window: a page served only to this PC, with a new secret for every run. Saving changed
-  settings restarts the app, and is refused during a meeting and while notes are being written. It shows the latest 300 entries of the history.
+  settings restarts the app, and is refused during a meeting, while notes are being written and while missing pieces are
+  being tried again. It shows the latest 300 entries of the history.
 - `overlay.py` and `pill_draw.py` are the pill. It never takes the focus from the app you type in.
 
 ## What leaves the PC
@@ -115,8 +127,8 @@ not protected: add it. A selection of over 20,000 characters is refused.
 |---|---|
 | History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
 | Failed recordings | In memory while the app runs. **Quit** saves them in `%LOCALAPPDATA%\LocalWisper\unfinished`; a crash or forced stop loses them |
-| Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail. The name of each file says when the piece began, its side and its meeting |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
+| Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail until their words are saved. Until then those words can be beside the sound for a moment, and after a crash until the next try. The name of each file says when the piece began, its side and its meeting |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 
 All of this is private, and the app does not encrypt it.

@@ -16,7 +16,7 @@ from pretend import me, others, wait
 
 MARK = r"_\[(\d\d:\d\d:\d\d)\] (.+?): not written down \(piece (.+?)\)_"
 FIRST, SECOND = "2026-03-02 1000 meeting.md", "2026-03-02 1000 (2) meeting.md"
-KEPT = "Meeting notes are ready. {} missing. The sound is kept"
+KEPT = "Meeting notes are ready. {} missing. Open the meeting to try them again"
 LOST = "1 piece of what was said is lost: it could not be written down, and there is no sound of it."
 
 
@@ -105,7 +105,7 @@ def test_a_meeting_in_which_every_piece_failed_is_kept(meetings):
     m.start()
     times = m.room.play(others("good morning shall we begin"), me("the launch is on Monday"))
     m.stop()
-    assert m.told == ["Meeting saved, but nothing could be written down. 2 pieces are missing. The sound is kept"]
+    assert m.told == ["Meeting saved, but nothing could be written down. 2 pieces are missing. Open the meeting to try them again"]
     assert [mark[0] for mark in marks(m.saved())] == times and m.mac.asked == []
     shown = m.window("meeting", id=FIRST)
     assert (shown["title"], shown["notes"], shown["entries"], shown["pieces"]) == ("Meeting", "", [], 2)
@@ -116,7 +116,7 @@ def test_it_works_without_the_model_too(meetings):
     m = meetings(claude_enabled=False)
     talk(m)
     m.stop()
-    assert m.told == ["Meeting transcript saved. 2 pieces are missing. The sound is kept"]
+    assert m.told == ["Meeting transcript saved. 2 pieces are missing. Open the meeting to try them again"]
 
 
 # --- a disk that can't be written ---

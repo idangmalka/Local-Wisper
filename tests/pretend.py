@@ -458,6 +458,10 @@ class SpeechEngine:
         self._room = room
         self.noise = ""  # what it makes up from sound without words
         self.fails = lambda words: False  # whether it has a problem with the piece of sound with these words
+        self.hangs = lambda words: False  # whether it does not answer about that piece in time
+        self.asked = threading.Event()  # set at every piece of sound
+        self.gate = threading.Event()  # clear it to keep the app waiting for the words
+        self.gate.set()
         self.pieces = []  # seconds of sound in each piece with sound
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
@@ -481,6 +485,10 @@ class SpeechEngine:
             return httpx.Response(200, json={"text": ""})  # the app loads the model with silence
         self.pieces.append(samples.size / SAMPLE_RATE)
         words = self._words(samples)
+        self.asked.set()
+        assert self.gate.wait(20)
+        if self.hangs(words):
+            raise httpx.ReadTimeout("no answer")
         if self.fails(words):
             return httpx.Response(500, text="the model crashed")
         return httpx.Response(200, json={"text": words or self.noise})
@@ -716,6 +724,13 @@ class Meetings:
     def write_again(self, meeting_id):
         """The button "Write notes again" of a saved meeting. Returns why it can't be done, or ""."""
         reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/notes", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json={"id": meeting_id})
+        assert (reply.status_code == 200) != ("error" in reply.json())
+        return reply.json().get("error", "")
+
+    def try_pieces(self, meeting_id):
+        """The button "Try again" of a meeting with missing pieces. Returns why it can't be done, or ""."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/pieces", trust_env=False,
                            headers={"X-Token": self.app.hub._token}, json={"id": meeting_id})
         assert (reply.status_code == 200) != ("error" in reply.json())
         return reply.json().get("error", "")

@@ -1,9 +1,10 @@
 """Failed pieces of meetings: sound that the speech engine could not write down. Each waits as a sound file on this
-computer.
+computer until it has been written down after all, and is deleted then.
 
 The name of a file says when the piece began, which side it is and which meeting it belongs to, so there is no list
 that could disagree with the files. The transcript has a line with the same code where the piece is missing. Beside a
-sound there can be a .tmp file (not completely saved)."""
+sound there can be a .tmp file (not completely saved), a .txt file (its words, on their way to the transcript) and a
+.gone file (to be deleted, but still in use by another program)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import os
 import re
 import struct
 import time
+import wave
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -87,7 +89,10 @@ def kept() -> list[Piece]:
     """All that can be tried again, oldest first. Damaged files are left out."""
     try:
         with os.scandir(FOLDER) as entries:
-            files = [(entry, match) for entry in entries if (match := _NAME.fullmatch(entry.name))]
+            found = list(entries)
+        gone = {entry.name.removesuffix(".gone") for entry in found if entry.name.endswith(".gone")}
+        files = [(entry, match) for entry in found if (match := _NAME.fullmatch(entry.name))
+                 and entry.name.removesuffix(".wav") not in gone]
         return sorted(Piece(match[1], match[2], Path(entry.path)) for entry, match in files if _is_whole(entry))
     except FileNotFoundError:
         return []
@@ -114,10 +119,49 @@ def _has_all_sound(path: str, size: int, _changed: int) -> bool:
     return sound > 0 and head == _EMPTY[:4] + struct.pack("<I", size - 8) + _EMPTY[8:-4] + struct.pack("<I", sound)
 
 
+def sound(piece: Piece) -> np.ndarray:
+    with wave.open(str(piece.path)) as wav:
+        return np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
+
+
+def words(piece: Piece) -> str | None:
+    """What was noted, or None. If it was, it may be in the transcript already."""
+    try:
+        return piece.path.with_suffix(".txt").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def note(piece: Piece, text: str) -> None:
+    """Before the transcript is changed: then a crash after that change does not bring these words in twice."""
+    partial = piece.path.with_suffix(".tmp")
+    with partial.open("w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    _patiently(lambda: partial.replace(piece.path.with_suffix(".txt")))
+
+
+def forget(path: Path) -> None:
+    """Delete all there is of a piece. If another program has it open, that is done at the next start."""
+    def delete() -> None:
+        for suffix in (".wav", ".txt", ".tmp", ".gone"):
+            path.with_suffix(suffix).unlink(missing_ok=True)
+
+    try:
+        _patiently(delete)
+    except OSError:
+        log.warning("Could not delete a piece of a meeting", exc_info=True)
+        with contextlib.suppress(OSError):
+            path.with_suffix(".gone").touch()
+
+
 def sweep() -> None:
     """When the app starts: what a crash left behind. A sound that was saved but for its name gets that, and half a
     sound is deleted: the transcript says that it is lost."""
     try:
+        for left in [*FOLDER.glob("*.gone"), *(text for text in FOLDER.glob("*.txt") if not text.with_suffix(".wav").exists())]:
+            forget(left)
         for partial in FOLDER.glob("*.tmp"):
             try:
                 stat = partial.stat()

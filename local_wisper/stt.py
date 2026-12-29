@@ -376,7 +376,7 @@ class Transcriber:
         less than half the time. `dictated`: the sound, if the user can try it again. Then a Hebrew model that
         only needs longer is an error (HebrewLate), because what the stock model heard may be wrong, and with
         `hebrew_late`, for a recording where that happened before, so is any other failure of it. A meeting chunk
-        cannot be tried again and keeps those words. `limits`: `deadline` and `connect`, as for _request."""
+        keeps those words. `limits`: `deadline` and `connect`, as for _request."""
         language = language or self._cfg.language
         hebrew = self._cfg.hebrew_model
         if hebrew and language == "he":
@@ -417,36 +417,36 @@ class Transcriber:
         self.ensure_server(min(40.0, deadline - time.monotonic()))
         return self.transcribe(samples, CONNECT_PATIENTLY, deadline, hebrew_late)
 
-    def transcribe_meeting(self, samples: np.ndarray) -> str:
+    def transcribe_meeting(self, samples: np.ndarray, deadline: float | None = None) -> str:
         """Transcribe a meeting chunk. On the NPU engine the language must be fixed (detecting
         it there doubles the time); Hebrew always goes to the Hebrew model on the GPU, which the
         NPU cannot run. Falls back to the GPU if the NPU model fails (another app can take the NPU).
         A chunk that fails is missing in the meeting, so if the engine is gone it is started and asked once more. An engine that does
-        not survive this either is then left alone for a while."""
+        not survive this either is then left alone for a while. Without a `deadline` every request gets MEETING_SECONDS."""
         try:
-            return self._transcribe_meeting(samples)
+            return self._transcribe_meeting(samples, deadline)
         except NotAnswering as exc:
             if not exc.gone or time.monotonic() < self._meeting_again_at:
                 raise
             log.warning("Meeting chunk failed, trying once more: %s", exc.detail)
         try:
             self.ensure_server()
-            return self._transcribe_meeting(samples)
+            return self._transcribe_meeting(samples, deadline)
         except NotAnswering:
             self._meeting_again_at = time.monotonic() + MEETING_START_AGAIN
             raise
 
-    def _transcribe_meeting(self, samples: np.ndarray) -> str:
+    def _transcribe_meeting(self, samples: np.ndarray, deadline: float | None) -> str:
         cfg = self._cfg
         language = cfg.meeting_language or cfg.language
         wav = to_wav(samples)
         if cfg.meeting_engine == "npu" and not (language == "he" and cfg.hebrew_model):
             try:
                 return self._request(wav, cfg.npu_model, "en" if language == "auto" else language,
-                                     connect=CONNECT_PATIENTLY)["text"]
+                                     deadline=deadline, connect=CONNECT_PATIENTLY)["text"]
             except SpeechError as exc:
                 log.warning("NPU transcription failed, using the GPU for this chunk: %s", exc.detail)
-        return self.transcribe_wav(wav, language=language, connect=CONNECT_PATIENTLY)
+        return self.transcribe_wav(wav, language=language, connect=CONNECT_PATIENTLY, deadline=deadline)
 
     def warm_up(self, seconds: float = MEETING_SECONDS) -> None:
         """Load the model now so the first real dictation is not slow."""

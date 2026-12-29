@@ -19,7 +19,7 @@ import numpy as np
 import pystray
 from PIL import Image, ImageDraw
 
-from . import clipboard, context, dictionary, keys, lmstudio, pieces, sounds, unfinished
+from . import clipboard, context, dictionary, keys, lmstudio, sounds, unfinished
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -89,13 +89,14 @@ class App:
         self.hub = Hub(self)
         self.jobs: queue.Queue[Job] = queue.Queue()
         self._busy = 0  # recordings released but not yet pasted
+        self._quitting = False  # sooner than _closing: what was said is still being pasted
         self._offline = ""  # why the last dictation went without the language model, which the pill has said
         self._failed: list[Job] = []  # recordings that could not be transcribed, kept until they are or are forgotten
         self._pending: list[Job] = []  # released recordings that have not ended yet, wherever they are
         self._closing = False
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
-        self.saved_meetings = SavedMeetings(cfg, self._notes_written_again)
+        self.saved_meetings = SavedMeetings(cfg, self._notes_written_again, self.stt, self._before_pieces)
         self.detector = MeetingDetector(self._call_started, self._call_ended, self._meeting_recording) \
             if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
@@ -644,6 +645,12 @@ class App:
         if path is not None and not was_open:
             self.hub.open(path.name)
 
+    def _before_pieces(self) -> str:
+        """What needs the speech engine before failed pieces of a meeting are tried again."""
+        if self.meeting is not None:
+            return "meeting"
+        return "dictation" if self._recording_id or self._busy or self._quitting else ""
+
     def _notes_written_again(self, message: str) -> None:
         """Windows says it, unless a window has got to know it. One that was closed just now still counts as open."""
         ended = time.monotonic()
@@ -747,6 +754,7 @@ class App:
                 self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
+        self._quitting = True
         self.stt.stop_background()
         self.hotkey.stop()
         with self._lock:
@@ -772,8 +780,8 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 raise Busy("A meeting is being recorded. Stop the meeting first")
-            if not self.saved_meetings.pause():
-                raise Busy("Meeting notes are being written. Wait until they are done")
+            if doing := self.saved_meetings.pause():
+                raise Busy(f"{doing}. Wait until that is done")
             restarting = False
             try:
                 if not save():
@@ -792,8 +800,8 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 return "A meeting is being recorded. Stop the meeting first, then save again."
-            if self.saved_meetings.writing:
-                return "Meeting notes are being written. Save again when they are done."
+            if doing := self.saved_meetings.doing:
+                return f"{doing}. Save again when that is done."
             try:
                 spawn_replacement()
             except OSError as exc:
@@ -807,7 +815,7 @@ class App:
     def run(self) -> None:
         self.overlay.working("Getting ready")
         self._load_unfinished()
-        pieces.sweep()
+        self.saved_meetings.clear_up()
         self.tray.run_detached()
         threading.Thread(target=self._tray_loop, name="tray", daemon=True).start()
         self._tray_state("working")

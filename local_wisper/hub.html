@@ -60,6 +60,8 @@
   .pieces { margin: 0 30px 16px; padding: 8px 14px; border-radius: 10px; font-size: 14px; background: var(--accent-soft);
             display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .pieces:has(#piecesMsg:empty) { margin: 0; padding: 0; }  /* not hidden: a screen reader would miss the first message */
+  .pieces #piecesMsg { flex: 1 1 260px; color: inherit; }
+  .pieces:has(.bad) { background: color-mix(in srgb, var(--red) 12%, transparent); }
   .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 18px; padding: 0 30px 26px; }
   @media (max-width: 900px) { header { flex-wrap: wrap; gap: 10px; } header .grow { flex: 1 0 100%; } .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
@@ -152,7 +154,7 @@
   .msg.bad { color: var(--red); }
   .msg.good { color: #1f9d55; }
   .primary.small { padding: 7px 14px; font-size: 14px; }
-  .ghost:disabled, .primary:disabled { opacity: .55; cursor: default; }
+  .ghost:disabled, .ghost[aria-disabled=true], .primary:disabled { opacity: .55; cursor: default; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; border-radius: 999px; padding: 2px 10px; }
   .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .pill.ok { color: #1f9d55; background: rgba(31,157,85,.12); }
@@ -311,7 +313,7 @@ function renderNav() {
   const past = state.meetings.filter((m) => !state.live || m.id !== state.live.id);
   if (past.length) html += `<div class="group">Meetings</div>`;
   for (const m of past) {
-    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${writingAgain(m.id) ? "Writing notes…" : day(m.when) + (m.pieces ? ` · ${countOf(m.pieces)} missing` : "")}</small></button>`;
+    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${writingAgain(m.id) ? "Writing notes…" : tryingPieces(m.id) ? "Trying missing pieces…" : day(m.when) + (m.pieces ? ` · ${countOf(m.pieces)} missing` : "")}</small></button>`;
   }
   $("#nav").innerHTML = html;
   $("#historyBtn").classList.toggle("on", selected === "history");
@@ -326,7 +328,7 @@ function renderNav() {
 function meetingShell(title, sub, actions, id) {
   $("#main").innerHTML = `<header><div class="grow"><h1 id="title" dir="auto">${esc(title)}</h1><p id="sub">${sub}</p></div>${actions}</header>
     <div class="gap" id="gap" role="status"></div>
-    <div class="pieces" id="pieces"><span id="piecesMsg" role="status"></span></div>
+    <div class="pieces" id="pieces"><span class="msg" id="piecesMsg" role="status"></span>${id === (state.live || {}).id ? "" : '<button class="ghost" id="tryPieces" hidden></button>'}</div>
     <div class="cols">
       <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
       <section><h2>Notes <span id="notesState"></span></h2>
@@ -446,7 +448,7 @@ function renderLive(fresh) {
   $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.seconds)}`;
   const gap = live.missing.length ? live.missing.join(" ") + (live.status === "recording" ? " To record it again, stop this meeting and start a new one." : "") : "";
   if ($("#gap").textContent !== gap) $("#gap").textContent = gap;
-  setText($("#piecesMsg"), [notWritten(live.pieces), live.lost].filter(Boolean).join(" "));
+  setText($("#piecesMsg"), [notWritten(live.pieces), live.pieces && "You can try again when the meeting is over.", live.lost].filter(Boolean).join(" "));
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";
   $("#notesState").textContent = live.status === "writing" ? "finalising…" : live.notes ? "updates as you go" : "";
   const notes = live.notes ? markdown(live.notes)
@@ -487,10 +489,41 @@ async function refresh(id) {
   showAgain(id);
 }
 
-// What could not be written down.
+// --- pieces that could not be written down ---
+
+const piecesOf = (id) => (state.piecesAgain && state.piecesAgain.id === id ? state.piecesAgain : null);
+const tryingPieces = (id) => (piecesOf(id) || {}).status === "trying";
+
+// The line and the button, from what the app last said. It goes on in the app, also with the window closed.
 function showPieces(id) {
-  const listed = state.meetings.find((m) => m.id === id);
-  setText($("#piecesMsg"), notWritten(listed ? listed.pieces : again.pieces));
+  const listed = state.meetings.find((m) => m.id === id), left = listed ? listed.pieces : again.pieces;
+  const job = piecesOf(id) || {}, busy = again.askingPieces || job.status === "trying";
+  if (job.status === "trying") again.seenPieces = job.number;
+  const result = job.status === "done" && again.seenPieces === job.number ? job.message : "";
+  const bad = !busy && (again.refusedPieces || (job.left ? result : ""));
+  const line = $("#piecesMsg"), button = $("#tryPieces");
+  line.className = `msg${bad ? " bad" : result && !busy ? " good" : ""}`;
+  setText(line, busy ? "Writing down the missing pieces. A dictation goes first." : bad || result || notWritten(left));
+  button.hidden = !busy && !left;
+  button.setAttribute("aria-disabled", !!busy);   // not "disabled": that takes the keyboard away from it
+  setText(button, !busy ? "Try again" : job.status === "trying" ? `Piece ${job.at} of ${job.total}…` : "Trying…");
+}
+
+async function tryPieces(id) {
+  const page = again;
+  if (page.askingPieces || tryingPieces(id)) return;
+  page.askingPieces = true; page.refusedPieces = "";
+  showPieces(id);
+  const r = await send("/api/meeting/pieces", { id }).catch(() => ({ status: 0, data: { error: "Could not reach Local Wisper." } }));
+  if (r.status !== 200) page.refusedPieces = r.data.error || "The pieces could not be tried again.";
+  else {
+    const next = await api("/api/state?since=1000000000").catch(() => null);   // it may be done already
+    if (next) state = { ...state, meetings: next.meetings, piecesAgain: next.piecesAgain };
+    page.seenPieces = (piecesOf(id) || {}).number;
+  }
+  page.askingPieces = false;
+  if (again === page && shown === id) { showPieces(id); refresh(id); }
+  renderNav();
 }
 
 // The button and the line about it, from what the app last said. It goes on in the app, also with the window closed.
@@ -532,6 +565,7 @@ async function renderMeeting(id) {
   showAgain(id);
   showPieces(id);
   $("#again").onclick = () => writeAgain(id);
+  $("#tryPieces").onclick = () => tryPieces(id);
   $("#copy").onclick = () => { navigator.clipboard.writeText(again.notes); $("#copy").textContent = "Copied"; };
   $("#file").onclick = () => api(`/api/open?id=${encodeURIComponent(id)}`, "POST");
 }

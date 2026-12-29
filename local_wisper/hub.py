@@ -124,7 +124,8 @@ class Hub:
     def _state(self, since: int) -> dict:
         self._last_poll = time.monotonic()
         meeting = self._app.meeting
-        notes_again = self._app.saved_meetings.job  # before the list: if it is done, the list has the new title
+        saved = self._app.saved_meetings  # before the list: if a job is done, the list has what came of it
+        notes_again, pieces_again = saved.job, saved.pieces_job
         live = None
         if meeting is not None:
             entries = meeting.entries[since:]
@@ -141,7 +142,7 @@ class Hub:
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),
-                "claude": self._app.cfg.claude_enabled, "notesAgain": notes_again,
+                "claude": self._app.cfg.claude_enabled, "notesAgain": notes_again, "piecesAgain": pieces_again,
                 "lastFinished": self._app.last_meeting_id}
 
     @staticmethod
@@ -262,6 +263,12 @@ class Hub:
         error = self._app.saved_meetings.write_notes(meeting_id)
         return ({"error": error}, 409) if error else ({"ok": True}, 200)
 
+    def _try_pieces(self, body) -> tuple[dict, int]:
+        """POST /api/meeting/pieces {id}: start writing down the failed pieces of a saved meeting. /api/state says how
+        it goes."""
+        error = self._app.saved_meetings.try_pieces(str(body.get("id", "")) if isinstance(body, dict) else "")
+        return ({"error": error}, 409) if error else ({"ok": True}, 200)
+
     # --- questions about meetings ---
 
     def _ask(self, path: str, body: dict) -> tuple[dict, int]:
@@ -359,6 +366,8 @@ class Hub:
                     return self._json(*hub._rename(body))
                 if url.path == "/api/meeting/notes":
                     return self._json(*hub._write_notes(body))
+                if url.path == "/api/meeting/pieces":
+                    return self._json(*hub._try_pieces(body))
                 if url.path == "/api/meeting/start":
                     return self._json({"ok": hub._app.start_meeting()})
                 if url.path == "/api/meeting/stop":

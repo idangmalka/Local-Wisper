@@ -167,7 +167,9 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "Your microphone isn't being recorded" or "The speakers aren't being recorded" | That device failed or was unplugged during a meeting. The other side goes on. Connect it, stop the meeting, wait for its notes and start a new one |
 | "Recording ..., not the one you chose" | The microphone in Settings wasn't connected or didn't open when the meeting began, so this one, the Windows default, is recorded. To use yours, connect it, stop the meeting, wait for its notes and start a new one |
 | "The recording stopped: no microphone or speakers" | Both failed. What was said is saved. Connect them and start a new meeting |
-| "2 pieces of this meeting are not written down" | The speech engine failed on them. Their sound is kept |
+| "2 pieces of this meeting are not written down" | The speech engine failed on them. Their sound is kept. Press "Try again" beside it. Then have the notes written again |
+| "... still not written down" | It was tried again, and it says why. Nothing is lost. Solve that, then press "Try again" |
+| "... of what was said is lost" | There is no sound of that piece: it could not be saved, or a crash came in between. The transcript says when it was |
 | "A piece of the meeting is lost, its sound can't be saved" | The speech engine failed on a piece and the disk could not be written. The meeting goes on. Free some space |
 | "The meeting could not be saved whole" | The disk filled up. The first part of the transcript is in the file it names. Copy that file, and free some space |
 | "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one. Switch the Mac on, open the meeting in the window and choose "Write notes again" (or "Write notes") |

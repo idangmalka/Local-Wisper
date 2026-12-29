@@ -63,6 +63,11 @@ def notes_folder(cfg: Config) -> Path:
     return Path.home() / "Documents" / "Meeting Notes"
 
 
+def without_phantoms(text: str) -> str:
+    """What was said in a piece, or "" if Whisper made it up from noise."""
+    return "" if text.lower().strip(" .!") in _PHANTOMS else text
+
+
 def _new_file(folder: Path, started: datetime, taken: Container[str] = ()) -> tuple[Path, TextIO]:
     """A new file for a meeting, open for writing. No other file has its name, also if another meeting began in the same minute.
     Nor is it one of those `taken`."""
@@ -313,6 +318,55 @@ def _in_notes(notes: str, old: str, new: str) -> str:
     if old in ("Me", "Others"):  # generic words: only the transcript labels are renamed
         return notes
     return _word(old).sub(lambda _m: new, notes)
+
+
+# --- pieces that are tried again ---
+
+
+def with_piece(text: str, piece: pieces.Piece, words: str, noted: bool) -> str | None:
+    """The meeting file with these words of a piece where its line is. Without words that line goes. If the line is
+    gone, the words go in by their time, unless they are there already: that can only be if they were `noted` before.
+    None if it isn't clear where the transcript is."""
+    line_end = "\r\n" if "\r\n" in text else "\n"
+    for match in _PIECE.finditer(text):
+        if match[3] != piece.code:
+            continue
+        before, after = text[:match.start()], text[match.end():]
+        if not words:
+            return before + after.removeprefix(line_end).removeprefix(line_end)
+        if before.rpartition("\n")[2].strip():  # typed beside it
+            before += line_end * 2
+        if after.partition("\n")[0].strip():
+            after = line_end * 2 + after
+        return f"{before}**[{piece.clock}] {match[2]}:** {words}{after}"
+    said = [(at, *match.groups()) for at, line in _with_places(text) if (match := _LINE.match(line.strip()))]
+    if not words or noted and any(clock == piece.clock and (who == piece.side or same == words)
+                                  for _at, clock, who, same in said):
+        return text
+    if is_unclear(text) or not _HEADING.search(text):
+        return None
+    began = _began(piece.meeting)[0]
+
+    def later(clock: str) -> float:
+        """Seconds after the meeting began. It can go on after midnight."""
+        moment = datetime.strptime(clock, "%H:%M:%S")
+        return ((moment.hour - began.hour) * 3600 + (moment.minute - began.minute) * 60 + moment.second) % 86400
+
+    line = f"**[{piece.clock}] {piece.side}:** {words}"
+    lines = [*((at, clock) for at, clock, *_rest in said),
+             *((at, match[1]) for at, line_ in _with_places(text) if (match := _PIECE.fullmatch(line_.strip())))]
+    at = min((at for at, clock in lines if later(clock) > later(piece.clock)), default=None)
+    if at is None:
+        return text.rstrip() + line_end * 2 + line + line_end
+    return text[:at] + line + line_end * 2 + text[at:]
+
+
+def _with_places(text: str) -> Iterator[tuple[int, str]]:
+    """Each line, after where it begins."""
+    at = 0
+    for line in text.splitlines(keepends=True):
+        yield at, line
+        at += len(line)
 
 
 # --- notes that are written again ---
@@ -772,7 +826,7 @@ class MeetingRecorder:
                 log.exception("Meeting chunk not written down")
                 self._keep(when, label, samples)
                 continue
-            if text and text.lower().strip(" .!") not in _PHANTOMS:
+            if without_phantoms(text):
                 if speakers is not None and label == "Others":
                     try:
                         label = speakers.label(samples) or label
@@ -882,7 +936,8 @@ class MeetingRecorder:
         """For the message at the end."""
         kept, said = self.kept_pieces, []
         if kept:
-            said.append(f"{kept} {'piece is' if kept == 1 else 'pieces are'} missing. The sound is kept")
+            said.append(f"{kept} {'piece is' if kept == 1 else 'pieces are'} missing. Open the meeting to try "
+                        f"{'it' if kept == 1 else 'them'} again")
         if self.lost_pieces:
             said.append(lost_pieces(self.lost_pieces).rstrip("."))
         return said

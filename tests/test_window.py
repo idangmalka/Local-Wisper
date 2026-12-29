@@ -187,7 +187,7 @@ def test_the_window_says_how_many_pieces_are_missing(m, look):
     m.start()
     m.room.play(me("the budget is too high"), rest=6)
     page = look("live")
-    page.until("document.querySelector('#piecesMsg').textContent === '1 piece of this meeting is not written down. The sound is kept.'")
+    page.until("document.querySelector('#piecesMsg').textContent === '1 piece of this meeting is not written down. The sound is kept. You can try again when the meeting is over.'")
     m.room.play(me("the launch is on Monday"), rest=6)
     m.stop()
     page.until("document.querySelector('#again') && document.querySelector('#piecesMsg').textContent.startsWith('2 pieces of this meeting are')")
@@ -196,4 +196,69 @@ def test_the_window_says_how_many_pieces_are_missing(m, look):
     page.until("document.querySelector('#nav').innerText.includes('Old plans')")
     page.click(f".item[data-id='{OLD}']")
     page.until("document.querySelector('#title').textContent === 'Old plans'")
+    assert page.js("document.querySelector('#tryPieces').hidden")
     assert page.text("#piecesMsg") == "" and page.js("document.querySelector('#pieces').offsetHeight") == 0
+
+
+LINE, TRY = "document.querySelector('#piecesMsg').textContent", "document.querySelector('#tryPieces')"
+
+
+def test_one_button_tries_the_missing_pieces_again_with_progress_and_a_result(m, look):
+    name = lose_pieces(m, "budget", "launch")
+    page = look(name)
+    page.until(f"{LINE} === '2 pieces of this meeting are not written down. The sound is kept.' && {TRY}.textContent === 'Try again'")
+    m.engine.gate.clear()
+    page.click("#tryPieces", times=3)
+    page.until(f"{TRY}.ariaDisabled === 'true' && {TRY}.textContent === 'Piece 1 of 2…' && {LINE}.startsWith('Writing down the missing pieces.')")
+    page.until("document.querySelector('#nav').innerText.includes('Trying missing pieces…')")
+    m.engine.gate.set()
+    page.until(f"{LINE}.startsWith('2 pieces are now in the transcript.') && {TRY}.hidden")
+    page.until("document.querySelector('#transcript').innerText.includes('the budget is too high')")
+    assert page.js("document.querySelector('#piecesMsg').className") == "msg good"
+    assert "missing" not in page.text("#nav") and m.app.saved_meetings.pieces_job["number"] == 1
+
+
+def test_with_the_keyboard_a_failure_says_why_and_the_button_works_again(m, look):
+    name = lose_pieces(m, "budget")
+    m.engine.fails = lambda said: True
+    page = look(name)
+    page.until(f"!{TRY}.hidden")
+    page.js("document.querySelector('#file').focus()")
+    for kind in ("keyDown", "keyUp"):
+        page.ask("Input.dispatchKeyEvent", type=kind, key="Tab", code="Tab", windowsVirtualKeyCode=9)
+    assert page.js("document.activeElement.id") == "tryPieces"
+
+    def press():
+        page.ask("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r")
+        page.ask("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+
+    press()
+    page.until(f"{LINE} === '1 piece is still not written down. Speech engine had a problem. The sound is kept.'")
+    assert page.js("document.querySelector('#piecesMsg').className") == "msg bad" and page.text("#tryPieces") == "Try again"
+    m.engine.fails = lambda said: False
+    assert page.js("document.activeElement.id") == "tryPieces"  # still there for the next Enter
+    press()
+    page.until(f"{LINE}.startsWith('1 piece is now in the transcript.')")
+
+
+def test_the_window_says_why_pieces_cannot_be_tried_now(m, look):
+    name = lose_pieces(m, "budget")
+    page = look(name)
+    page.until(f"!{TRY}.hidden")
+    m.start()
+    page.until("document.querySelector('.item[data-id=\"live\"]') && shown === 'live'")
+    page.click(f".item[data-id='{name}']")
+    page.until(f"{TRY} && !{TRY}.hidden")
+    page.click("#tryPieces")
+    page.until(f"{LINE}.startsWith('A meeting is being recorded')")
+    assert page.js(f"{TRY}.ariaDisabled") == "false" and m.app.saved_meetings.pieces_job is None
+
+
+@pytest.mark.parametrize("width", [1180, 640, 560])
+def test_the_line_about_the_pieces_and_its_button_fit(m, look, width):
+    page = look(lose_pieces(m, "budget"), width=width)
+    page.until(f"!{TRY}.hidden")
+    (left, right, height), (from_, to, high) = page.js("""['#piecesMsg', '#tryPieces'].map((css) => {
+        const r = document.querySelector(css).getBoundingClientRect(); return [r.left, r.right, r.height]; })""")
+    assert 0 <= left < right <= width and 0 <= from_ < to <= width and height < 70 and high < 50
+    assert page.js("document.documentElement.scrollWidth") <= width
