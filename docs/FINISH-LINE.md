@@ -34,8 +34,6 @@ meetings are written down correctly or that real voices are told apart. The owne
      are kept.
    - Write the notes again from a saved transcript, for when the Mac was off.
    - Use the microphone chosen in Settings. Today meetings always use the Windows default.
-   - Keep the end of long speech. Speech without a pause is cut after 22 seconds, and a rest shorter than about a second
-     is lost ([#21](https://github.com/idangmalka/Local-Wisper/issues/21)).
    - Keep a quick answer, and the other side's first word, in the right place. Today the start of an answer within a second
      is lost, and that first word can end up in a line of "Me"
      ([#22](https://github.com/idangmalka/Local-Wisper/issues/22)).

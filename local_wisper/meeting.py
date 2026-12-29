@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 _BLOCK = int(0.3 * SAMPLE_RATE)
 _MIN_CHUNK = 5 * SAMPLE_RATE  # after this, cut at the next pause so text shows up quickly
 _MAX_CHUNK = 22 * SAMPLE_RATE  # Whisper works in 30 s windows
+_KEPT_BACK = 10  # blocks (3 s) that stay for the next chunk when speech has no pause, so its end is never a tiny chunk
 _QUIET = 0.012  # block peak below this counts as a pause
 _SUMMARY_EVERY = 45.0  # seconds between rolling summaries
 # Whole-chunk outputs Whisper is known to produce from noise rather than speech.
@@ -218,12 +219,15 @@ class MeetingRecorder:
         count = loud = 0
         chunk_start = time.time()
 
-        def emit() -> None:
+        def emit(keep: int = 0) -> None:
+            """Pass on all but the last `keep` blocks, which must be loud. They start the next chunk."""
             nonlocal blocks, count, loud, chunk_start
+            kept = blocks[len(blocks) - keep:]
             if loud >= 3:  # skip chunks with under a second of sound: Whisper invents text for near-silence
-                samples = (np.clip(np.concatenate(blocks), -1, 1) * 32767).astype(np.int16)
+                samples = (np.clip(np.concatenate(blocks[:len(blocks) - keep]), -1, 1) * 32767).astype(np.int16)
                 self._chunks.put((chunk_start, label, samples))
-            blocks, count, loud, chunk_start = [], 0, 0, time.time()
+            blocks, count, loud = kept, keep * _BLOCK, keep
+            chunk_start = time.time() - count / SAMPLE_RATE
 
         try:
             with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
@@ -243,8 +247,10 @@ class MeetingRecorder:
                     blocks.append(block)
                     count += block.size
                     loud += not quiet
-                    if (count >= _MIN_CHUNK and quiet) or count >= _MAX_CHUNK:
+                    if count >= _MIN_CHUNK and quiet:
                         emit()
+                    elif count >= _MAX_CHUNK:  # no pause for 17 s, so the last blocks are all loud
+                        emit(keep=_KEPT_BACK)
                 if blocks:
                     emit()
         except Exception:

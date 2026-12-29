@@ -58,18 +58,44 @@ def test_a_finished_meeting_is_in_the_window(meetings):
                                 {"clock": times[1], "who": "Me", "text": "hello and thanks for coming"}]
 
 
-def test_long_speech_without_a_pause_loses_no_words(meetings):
+def long_speech(words):
+    return " ".join(f"word{i}" for i in range(words))
+
+
+# 0.3 seconds a word. Speech without a pause is cut when 22 seconds are waiting, so these end just before, at and after
+# the first, second and third cut. 76 words is the case that lost its last two.
+@pytest.mark.parametrize("words", [72, 73, 74, 75, 76, 77, 78, 84, 85, 136, 137, 138, 139, 140, 148, 149, 150])
+@pytest.mark.parametrize("side", [me, others])
+def test_long_speech_without_a_pause_loses_no_words(meetings, words, side):
     m = meetings()
     m.start()
-    # 42 seconds, so cut once, after 22. With 45 seconds the last two words would be lost: known, and not good. What
-    # is left after a cut is dropped if it is shorter than about a second.
-    said = " ".join(f"word{i}" for i in range(140))
-    [began] = m.room.play(me(said))
+    [began] = m.room.play(side(long_speech(words)))
     m.stop()
     lines = m.lines()
-    assert " ".join(text for _time, _who, text in lines) == said
-    assert len(lines) == 2 and lines[0][0] == began and all(who == "Me" for _time, who, _text in lines)
-    assert max(m.engine.pieces) < 30  # Whisper hears no more than that at once
+    assert " ".join(text for _time, _who, text in lines) == long_speech(words)
+    assert lines[0][0] == began and {who for _time, who, _text in lines} == {"Me" if side is me else "Speaker 1"}
+    # Whisper hears no more than 30 seconds at once, makes things up from very short pieces, and must not get many.
+    assert max(m.engine.pieces) < 22.5 and min(m.engine.pieces) >= 3
+    assert len(m.engine.pieces) <= 1 + words * 0.3 / 19
+
+
+@pytest.mark.parametrize("words", [5, 73, 74, 75, 76, 77, 137, 140])
+@pytest.mark.parametrize("how", ["stop", "quit"])
+def test_ending_a_meeting_in_the_middle_of_speech_loses_no_words(meetings, words, how):
+    m = meetings()
+    m.start()
+    m.end_during_last_word(getattr(m, how), me(long_speech(words)))
+    assert " ".join(text for _time, _who, text in m.lines()) == long_speech(words)
+
+
+@pytest.mark.parametrize("seconds", [0.3, 0.6])
+def test_a_knock_after_long_speech_adds_no_line(meetings, seconds):
+    m = meetings()
+    m.engine.noise = "Something made up."
+    m.start()
+    m.room.play(me(long_speech(76)), noise(seconds, at=30), noise(seconds, at=40))
+    m.stop()
+    assert " ".join(text for _time, _who, text in m.lines()) == long_speech(76)
 
 
 def test_the_transcript_is_in_time_order_when_a_later_remark_is_written_down_first(meetings):

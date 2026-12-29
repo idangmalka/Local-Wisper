@@ -249,6 +249,7 @@ class Room:
         self.headphones = False  # else the microphone hears the speakers too
         self.speakers_first = True
         self.words = []  # position -> word; the position decides the tone
+        self.before_last = None  # called once, just before the devices give the last piece of what is played
         self._changed = threading.Condition()
         self._tape = np.zeros((2, 0), dtype=np.float32)  # still to be played: speakers, microphone
         self._rounds = {}  # number -> the piece of sound both sides get
@@ -347,6 +348,9 @@ class Room:
             self._changed.wait_for(lambda: self._tape.size, 0.1)  # quiet: three times as fast as real
         if self._next in self._rounds:
             return  # the other side made it meanwhile
+        if self.before_last and 0 < self._tape.shape[1] <= frames:
+            call, self.before_last = self.before_last, None
+            call()
         piece = np.zeros((2, frames), dtype=np.float32)
         now = self._tape[:, :frames]
         piece[:, :now.shape[1]] = now
@@ -600,6 +604,20 @@ class Meetings:
 
     def quit(self):
         self.app._quit()
+
+    def end_during_last_word(self, how, *sounds):
+        """Play these, and end the meeting (`how` is stop or quit) while the last word is still being said."""
+        ending = threading.Thread(target=how, daemon=True)
+
+        def end():
+            ending.start()
+            wait(lambda: self.app.meeting.status == "writing")
+            time.sleep(0.02)  # and the devices are told right after that
+
+        self.room.before_last = end
+        self.room.play(*sounds)
+        ending.join(20)
+        assert not ending.is_alive()
 
     def window(self, page, **query):
         """What the window gets from the app."""
