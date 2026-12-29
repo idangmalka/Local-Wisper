@@ -22,7 +22,8 @@ from .config import DATA_DIR
 log = logging.getLogger(__name__)
 
 LOOK_EVERY = 3600.0  # seconds
-CLOCK_FILE = DATA_DIR / "clock.json"  # {"last": the date of the last look, "wait": seconds in which nothing may be deleted yet}
+# {"last": the date of the last look, "wait": seconds in which nothing may be deleted yet, "behind": the clock went back}
+CLOCK_FILE = DATA_DIR / "clock.json"
 history_lock = threading.Lock()  # held while an entry is added, and for the moment in which the new history replaces the old
 _DAY = 86400.0
 KEEP = 90 * _DAY + 26 * 3600  # what the app wrote has no time zone, and two of those differ by at most 26 hours
@@ -34,14 +35,16 @@ _NAME_DATE = re.compile(r"\d{8}-\d{6}-\d{6}(?=-)")
 class Clock:
     """Says what is too old, unless the PC's clock may be wrong. Every jump of the clock starts a wait in which nothing is
     deleted, and which goes on after a restart. If the clock was behind, what was made then looks older than it is: so the
-    wait is as long as things are kept, and by then it is really that old. Only if the app starts days later than it was
-    last used, as after a holiday, the wait is a day."""
+    wait is as long as things are kept, and by then it is really that old. Time in which the app was closed counts too. But
+    after days of that, as after a holiday, the app has to run for a day first: its clock may be ahead. And if the clock
+    went back before, those days can be the moment that it was put right, which is a jump as well."""
 
     def __init__(self, history: Path) -> None:
         self._history = history
-        self._lock = threading.Lock()  # for everything below
+        self._lock = threading.Lock()  # for everything below. Sound that comes in waits for it, so it is never held for long
         self._last = 0.0  # what the PC's clock said last (seconds since 1970)
         self._gap: float | None = None  # the same less time.monotonic(): it changes when the clock jumps. None: not read yet
+        self._behind = False  # the clock went back, and was not put forward again since then
         self._wait = 0.0  # seconds that the app still has to run before something may be deleted...
         self._counted = 0.0  # ...at this moment of time.monotonic()
 
@@ -52,49 +55,55 @@ class Clock:
         return now
 
     def check(self, date: float, running: float) -> None:
-        """Something gets this date, of when time.monotonic() was `running`. A jump of the clock is saved first."""
+        """Something gets this date, of when time.monotonic() was `running`. A jump of the clock is saved first. Whatever
+        goes wrong here, the words or the sound that get the date are not lost."""
         with self._lock:
             try:
-                if self._jumped(date, running):
+                if self._jumped(date, running, None):
                     self._save()
-            except OSError:  # it may be behind, and nobody can say so later
-                self._wait = KEEP
-                log.warning("Could not read what the last date was", exc_info=True)
+            except Exception:  # the clock may be behind, and nobody can say so later
+                self._wait, self._counted = KEEP, running
+                log.warning("Could not find out whether the PC's clock is right", exc_info=True)
+
+    def in_doubt(self) -> bool:
+        """Whether the clock jumped since limit() said what is too old."""
+        self.now()
+        return self._wait > 0
 
     def limit(self) -> float | None:
         """What was made before this moment (seconds since 1970) is too old. None if nothing may be deleted now. OSError if
         that can't be found out."""
+        read = _read_clock(self._history) if self._gap is None else None  # not under the lock: a long history takes a while
         with self._lock:
             now, running = time.time(), time.monotonic()
-            self._jumped(now, running)
+            self._jumped(now, running, read)
             self._wait = max(0.0, self._wait - (running - self._counted))
             self._counted = running
             # If it can't be saved, the next start would know nothing of this.
             return now - KEEP if self._save() and not self._wait else None
 
-    def _jumped(self, date: float, running: float) -> bool:
+    def _jumped(self, date: float, running: float, read: tuple[float, float, bool] | None) -> bool:
         gap = date - running
         if self._gap is None:
-            last, wait = _read_clock(self._history, date)
-            closed = date - last
-            jumped, later = closed < -_SLACK, closed > _AHEAD
-            if not jumped and not later:  # that time counts too, but it never proves a new date
-                wait = max(wait - max(closed, 0.0), min(wait, _DAY))
-            self._wait, self._counted = max(self._wait, wait), running
+            last, wait, self._behind = read or _read_clock(None) or (date, KEEP, False)
+            moved = date - last
+            jumped = moved < -_SLACK or moved > _AHEAD and self._behind
+            self._wait = max(self._wait, wait - moved, _DAY if moved > _AHEAD else min(wait, _DAY))
+            self._counted = running
         else:
-            jumped, later = abs(gap - self._gap) > _SLACK, False
+            moved = gap - self._gap
+            jumped = abs(moved) > _SLACK
         self._last, self._gap = date, gap
-        if not jumped and not later:
-            return False
-        # A later date during a long wait can be the end of the time that the clock was behind.
-        self._wait, self._counted = KEEP if jumped or self._wait > _DAY else _DAY, running
-        log.info("The PC's clock jumped: nothing old is deleted for the next %d days", round(self._wait / _DAY))
-        return True
+        if jumped:
+            self._behind = moved < 0 or self._behind and moved <= _AHEAD
+            self._wait, self._counted = KEEP, running
+            log.info("The PC's clock jumped: nothing old is deleted for the next %d days", round(KEEP / _DAY))
+        return jumped
 
     def _save(self) -> bool:
         partial = CLOCK_FILE.with_name(CLOCK_FILE.name + ".tmp")
         try:
-            partial.write_text(json.dumps({"last": self._last, "wait": self._wait}), encoding="utf-8")
+            partial.write_text(json.dumps({"last": self._last, "wait": self._wait, "behind": self._behind}), encoding="utf-8")
             os.replace(partial, CLOCK_FILE)
             return True
         except OSError:
@@ -102,21 +111,21 @@ class Clock:
             return False
 
 
-def _read_clock(history: Path, now: float) -> tuple[float, float]:
-    """The last date and the wait. If nothing says what the last date was, the clock may be behind just now."""
+def _read_clock(history: Path | None) -> tuple[float, float, bool] | None:
+    """The last date, the wait, and whether the clock went back. None if nothing says so: then it may be behind just now."""
     try:
         content = CLOCK_FILE.read_bytes()
     except FileNotFoundError:  # the very first look: the app was last used when the newest entry was made
-        dates = [made for line in _lines(history) if (made := _entry_date(line)) is not None]
-        return (max(dates), 0.0) if dates else (now, KEEP)
+        dates = [made for line in _lines(history) if (made := _entry_date(line)) is not None] if history else []
+        return (max(dates), 0.0, False) if dates else None
     try:
         read = json.loads(content)
-        if _is_time(read["last"]) and _is_time(read["wait"]):
-            return read["last"], read["wait"]
-    except (ValueError, TypeError, KeyError, OverflowError):
+        if _is_time(read["last"]) and _is_time(read["wait"]) and type(read["behind"]) is bool:
+            return read["last"], read["wait"], read["behind"]
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         pass
     log.warning("The file about the clock is damaged")
-    return now, KEEP
+    return None
 
 
 def _is_time(value: object) -> bool:
@@ -129,7 +138,7 @@ def _is_time(value: object) -> bool:
 def name_date(name: str) -> float | None:
     """When the sound with this name, or code, was made (seconds since 1970). None if the name does not say."""
     found = _NAME_DATE.match(name)
-    return _date(found[0], "%Y%m%d-%H%M%S-%f") if found else None
+    return date_in(found[0], "%Y%m%d-%H%M%S-%f") if found else None
 
 
 def sound_is_gone(code: str, now: float) -> bool:
@@ -147,7 +156,7 @@ def files(folder: Path, names: re.Pattern, before: float) -> list[Path]:
         return []
 
 
-def _date(text: str, form: str) -> float | None:
+def date_in(text: str, form: str) -> float | None:
     try:
         return datetime.strptime(text, form).timestamp()
     except (ValueError, OverflowError, OSError):  # Windows can't convert dates before 1970
@@ -175,7 +184,7 @@ def read_entry(line: bytes) -> dict | None:
 
 def _entry_date(line: bytes) -> float | None:
     made = (read_entry(line) or {}).get("time")
-    return _date(made, "%Y-%m-%dT%H:%M:%S") if isinstance(made, str) else None
+    return date_in(made, "%Y-%m-%dT%H:%M:%S") if isinstance(made, str) else None
 
 
 def add_entry(history: Path, entry: dict) -> None:
@@ -203,8 +212,6 @@ def delete_entries(history: Path, before: float, stop: Callable[[], bool]) -> in
         _write(partial, "wb", b"".join(kept))
         for _attempt in range(20):
             with history_lock:
-                if stop():
-                    return 0
                 now = history.read_bytes()
                 if not now.startswith(known):
                     log.info("The history was changed by another program just now, so its old entries are deleted later")
@@ -212,6 +219,8 @@ def delete_entries(history: Path, before: float, stop: Callable[[], bool]) -> in
                 if added := now[len(known):]:
                     _write(partial, "ab", added)
                     known = now
+                if stop():
+                    return 0
                 with contextlib.suppress(PermissionError):  # another program is just reading it
                     os.replace(partial, history)
                     return len(old) - len(kept)

@@ -318,7 +318,7 @@ class SavedMeetings:
             for path in old_data.files(pieces.FOLDER, pieces.NAME, before):
                 if stop():
                     break
-                if saved_path(self._cfg, path.stem.partition(" ")[2]) is None:  # no meeting can have this name
+                if not pieces.is_ours(path.name):
                     continue
                 try:
                     path.unlink(missing_ok=True)

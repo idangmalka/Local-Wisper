@@ -17,7 +17,7 @@ from local_wisper import old_data, pieces, unfinished
 from local_wisper.audio import to_wav
 from pretend import TONE, hold, me, settled, wait
 from test_failed_pieces import FIRST, LOST, failing, listed, marks
-from test_pieces_again import begin, ended, job
+from test_pieces_again import begin, dictate, ended, job
 
 NOW = datetime(2026, 3, 2, 10, 0)  # when the pretend clock starts
 LIMIT = 90 + 26 / 24  # days: 90, and the most that two time zones can differ
@@ -214,7 +214,7 @@ def test_history_that_cannot_be_read_stays_as_it_is_and_where_it_is(data):
                entry(-1).encode(), entry(-4000).encode(), b"[" * 200_000 + b"\n", b"\0" * 50 + b"\n",
                '{"time": "2026-03-01T10:00:00", "heard": "a\u2028b", "pasted": "é"}\r\n'.encode()]
     data.write(*(part for line in strange for part in (entry(100), line)), b'{"time": "2025-01-01T10:00:00", "he')
-    old_data.CLOCK_FILE.write_text(json.dumps({"last": NOW.timestamp(), "wait": 0}))
+    old_data.CLOCK_FILE.write_text(json.dumps({"last": NOW.timestamp(), "wait": 0, "behind": False}))
     data.start()
     assert data.history.read_bytes() == b"".join(strange) + b'{"time": "2025-01-01T10:00:00", "he'
 
@@ -261,6 +261,17 @@ def test_the_start_leaves_marks_and_halves_of_others_alone(data, tmp_path, name)
         path.write_bytes(to_wav(TONE) + b"x")
     data.start()
     assert all(path.read_bytes() == to_wav(TONE) + b"x" for path in ours)
+
+
+@pytest.mark.parametrize("name", [f"20250230-100000-000000-me {FIRST}", "20250101-100000-000000-me 2025-02-30 1000 meeting.md",
+                                  "20250101-100000-000000-me 2025-01-01 2460 meeting.md"])
+def test_the_start_leaves_a_half_piece_with_an_impossible_date_alone(data, name):
+    data.write(entry(0))
+    pieces.FOLDER.mkdir(parents=True)
+    path = pieces.FOLDER / f"{name}.tmp"
+    path.write_bytes(b"half")
+    data.start()
+    assert path.read_bytes() == b"half"
 
 
 def test_only_pieces_with_the_name_of_a_real_meeting_go(data):
@@ -525,15 +536,131 @@ def test_without_any_date_to_go_by_nothing_goes_until_it_must_be_old(data):
     assert names(unfinished.FOLDER) == []
 
 
-@pytest.mark.parametrize("content", ["", "{", "[]", '{"last": "x"}', '{"last": NaN, "wait": 0}', '{"last": 5}',
-                                     '{"last": 5, "wait": NaN}', '{"last": Infinity, "wait": 0}',
-                                     '{"last": 1e999, "wait": 0}', '{"last": 5, "wait": -1}',
-                                     '{"last": 1' + "0" * 400 + ', "wait": 0}', '{"last": true, "wait": 0}'])
+@pytest.mark.parametrize("content", ["", "{", "[]", '{"last": "x"}', '{"last": NaN, "wait": 0, "behind": false}', '{"last": 5}',
+                                     '{"last": 5, "wait": NaN, "behind": false}', '{"last": Infinity, "wait": 0, "behind": false}',
+                                     '{"last": 1e999, "wait": 0, "behind": false}', '{"last": 5, "wait": -1, "behind": false}',
+                                     '{"last": 1' + "0" * 400 + ', "wait": 0, "behind": false}', '{"last": 5, "wait": 0, "behind": 0}', "[" * 200_000, '{"last": true, "wait": 0, "behind": false}'])
 def test_a_damaged_file_about_the_clock_is_as_good_as_a_wrong_clock(data, content):
     data.write(entry(100), entry(0))
     old_data.CLOCK_FILE.write_text(content)
     data.start()
     waits_for_the_whole_time(data)
+
+
+def pretend_days(starts_with):
+    """A year of an ordinary PC: on for eight hours each weekday. Every sixth week the Monday is off too, and there are two
+    weeks of holiday. Gives (day, whether the app starts now) for every hour that the PC is on."""
+    for day in range(starts_with, 364):
+        week, weekday = divmod(day, 7)
+        if weekday < 5 and not (week % 6 == 5 and weekday == 0) and week not in (30, 31):
+            for hour in range(9):
+                yield day, hour, hour == 0
+
+
+@pytest.mark.parametrize("history", ["empty", "a year of it"])
+def test_a_year_with_long_weekends_and_a_holiday_costs_little(data, history):
+    clock = old_data.time.time.__self__
+    data.write(*([entry(days) for days in range(365, 2, -1)] if history != "empty" else []))
+    began, now, longest = clock.time(), None, 0
+    for day, hour, starts in pretend_days(0):
+        clock.move(began + day * 86400 + hour * 3600 - clock.time())
+        if starts:
+            now = old_data.Clock(data.history)
+            old_data.add_entry(data.history, {"time": f"{datetime.fromtimestamp(now.now()):%Y-%m-%dT%H:%M:%S}"})
+        if before := now.limit():
+            old_data.delete_entries(data.history, before, lambda: False)
+        ages = [(clock.time() - old_data._entry_date(line)) / 86400 for line in data.history.read_bytes().splitlines()]
+        made = [d for d, h, first in pretend_days(0) if first and d <= day]
+        young = [d for d in made if day - d <= 90]
+        assert len([age for age in ages if age <= 90.5]) >= len(young)  # nothing goes too early
+        if day > 100:
+            longest = max(longest, max(ages))
+    assert longest < 91.1 + 14 + 7  # the holiday itself, and a few days on which the app runs for a day in all
+
+
+def test_an_absence_keeps_the_progress_of_a_long_wait_and_counts_as_time(data):
+    recording(100)
+    m = data.start()  # nothing says what day it was
+    m.clock.move(40 * 86400)
+    data.look()
+    m = data.later_start(14)
+    m.clock.move((LIMIT - 54 - 0.1) * 86400)
+    data.look()
+    assert len(names(unfinished.FOLDER)) == 1
+    m.clock.move(0.2 * 86400)
+    data.look()
+    assert names(unfinished.FOLDER) == []
+
+
+def test_an_absence_at_the_end_of_a_long_wait_costs_a_day(data):
+    recording(100)
+    m = data.start()
+    m.clock.move((LIMIT - 5) * 86400)
+    data.look()
+    m = data.later_start(20)
+    m.clock.move(0.9 * 86400)
+    data.look()
+    assert len(names(unfinished.FOLDER)) == 1
+    m.clock.move(0.2 * 86400)
+    data.look()
+    assert names(unfinished.FOLDER) == []
+
+
+@pytest.mark.parametrize("ran", [80, 200])
+def test_a_clock_put_right_while_the_app_is_closed_begins_the_whole_wait_again(data, ran):
+    data.write(entry(0))
+    m = data.start()
+    m.clock.change(-365 * 86400, after=0)
+    data.look()
+    m.clock.move(ran * 86400)
+    data.look()
+    data.remember("made just now")
+    m.app._quit()
+    m.clock.change(365 * 86400, after=0)
+    m = data.start()
+    m.clock.move(20 * 86400)
+    data.look()
+    assert "made just now" in data.history.read_text()
+    m = data.later_start(5)  # and after that an absence is an absence
+    m.clock.move((LIMIT - 25.1) * 86400)
+    data.look()
+    assert "made just now" in data.history.read_text()
+    m.clock.move(0.2 * 86400)
+    data.look()
+    assert data.history.read_text() == ""
+
+
+def test_a_clock_that_is_a_day_behind_at_a_start_begins_the_whole_wait(data):
+    data.write(entry(0))
+    m = data.start()
+    m.app._quit()
+    m.clock.change(-86400, after=0)
+    m = data.start()
+    recording(100)
+    m.clock.move((LIMIT - 0.1) * 86400)
+    data.look()
+    assert len(names(unfinished.FOLDER)) == 1
+    m.clock.move(0.2 * 86400)
+    data.look()
+    assert names(unfinished.FOLDER) == []
+
+
+def test_a_small_step_forward_does_not_put_a_clock_right(data):
+    data.write(entry(0))
+    m = data.start()
+    m.clock.change(-365 * 86400, after=0)
+    data.look()
+    m.clock.change(1200, after=0)
+    data.look()
+    m.clock.move(200 * 86400)
+    data.look()
+    data.remember("made just now")
+    m.app._quit()
+    m.clock.change(365 * 86400, after=0)
+    m = data.start()
+    m.clock.move(20 * 86400)
+    data.look()
+    assert "made just now" in data.history.read_text()
 
 
 def test_a_file_about_the_clock_that_cannot_be_read_deletes_nothing(data, monkeypatch):
@@ -1138,6 +1265,97 @@ def test_quitting_stops_right_before_the_history_is_replaced(data, monkeypatch):
     m()
     wait(lambda: data.looks)
     assert data.history.read_text() == entry(100) + entry(1) and not data.history.with_name("history.jsonl.tmp").exists()
+
+
+@pytest.mark.parametrize("kind", ["recording", "loose", "piece", "history"])
+def test_a_jump_during_a_look_stops_it(data, monkeypatch, kind):
+    """Its limit comes from the clock before the jump."""
+    data.write(entry(0))
+    m = data.start()
+    m.app._over.set()
+    time.sleep(0.1)
+    m.app._over = threading.Event()
+    make = {"recording": recording, "loose": recording, "piece": piece}.get(kind)
+    for days in (100, 101, 102) if make else ():
+        make(days)
+    if kind == "recording":
+        m.app._load_unfinished()
+    if kind == "history":
+        data.write(entry(100), entry(0))
+    real, sync, jumped = Path.unlink, os.fsync, []
+
+    def jump():
+        if not jumped:
+            jumped.append(m.clock.change(-365 * 86400, after=0))
+
+    def unlink(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if path.suffix == ".wav":
+            jump()
+
+    def fsync(number):
+        sync(number)
+        if kind == "history":
+            jump()
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(old_data.os, "fsync", fsync)
+    m.app._delete_old()
+    assert jumped
+    if kind == "history":
+        assert data.history.read_text() == entry(100) + entry(0)
+    else:
+        assert len(names(pieces.FOLDER if kind == "piece" else unfinished.FOLDER)) == 2
+
+
+def test_quitting_while_a_new_entry_is_copied_leaves_the_old_history(data, monkeypatch):
+    data.write(entry(100), entry(1))
+    over, real, count = [], os.fsync, []
+
+    def fsync(number):
+        real(number)
+        count.append(number)
+        if len(count) == 1:
+            old_data.add_entry(data.history, {"heard": "new words"})
+        else:
+            over.append(True)
+
+    monkeypatch.setattr(old_data.os, "fsync", fsync)
+    assert old_data.delete_entries(data.history, ago(91).timestamp(), lambda: bool(over)) == 0
+    assert len(count) == 2 and data.history.read_text().startswith(entry(100)) and "new words" in data.history.read_text()
+
+
+@pytest.mark.parametrize("problem", ["nested", "unexpected"])
+def test_no_problem_with_the_clock_file_costs_a_dictation(data, monkeypatch, problem):
+    data.write(entry(0))
+    old_data.CLOCK_FILE.write_text("[" * 200_000 if problem == "nested" else "{}")
+    if problem == "unexpected":
+        monkeypatch.setattr(old_data, "_read_clock", lambda *_args: 1 / 0)
+    m = data._meetings()
+    dictate(m, "hello there")
+    assert m.errors() == [] and "hello there" in data.history.read_text()
+    fail_one(m)
+    assert len(names(unfinished.FOLDER)) == 1
+
+
+def test_a_dictation_does_not_wait_while_the_history_is_searched_for_the_last_date(data, monkeypatch):
+    data.write(entry(100), entry(0))
+    busy, go_on, real = threading.Event(), threading.Event(), old_data._lines
+
+    def slow(history):
+        busy.set()
+        assert go_on.wait(10)
+        return real(history)
+
+    monkeypatch.setattr(old_data, "_lines", slow)
+    m = data._meetings()
+    assert busy.wait(5)
+    started = time.monotonic()
+    m.app._clock.now()
+    assert time.monotonic() - started < 0.5
+    go_on.set()
+    wait(lambda: data.looks)
+    assert entry(100) in data.history.read_text()  # it had to go on without that date, so everything is kept
 
 
 def test_the_window_shows_the_history_around_damaged_lines(data):

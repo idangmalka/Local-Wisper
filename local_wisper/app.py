@@ -628,13 +628,17 @@ class App:
             return
         if before is None:
             return
+
+        def stop() -> bool:
+            return self._over.is_set() or self._clock.in_doubt()
+
         for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
                              ("failed recordings", self._delete_old_recordings),
                              ("failed pieces of meetings", self.saved_meetings.delete_old_pieces)):
-            if self._over.is_set():
+            if stop():
                 return
             try:
-                if count := delete(before, self._over.is_set):
+                if count := delete(before, stop):
                     log.info("Deleted after 90 days: %d of the %s", count, what)
             except Exception:
                 log.exception("Could not delete what is too old of the %s", what)

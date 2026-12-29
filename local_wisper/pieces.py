@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import old_data
 from .audio import SAMPLE_RATE, to_wav
 from .config import DATA_DIR
 
@@ -30,7 +31,7 @@ FOLDER = DATA_DIR / "unfinished-meetings"  # not in "unfinished": those are past
 CODE = r"\d{8}-\d{6}-\d{6}-(?:me|others)"
 _NAME = re.compile(rf"({CODE}) (.+)\.wav")
 # Of all files that the app makes there: the second meeting of a minute has the number 2.
-NAME = re.compile(rf"{CODE} \d{{4}}-\d\d-\d\d \d{{4}}(?: \((?:[2-9]|[1-9]\d+)\))? meeting\.md\.(?:wav|tmp)")
+NAME = re.compile(rf"{CODE} (\d{{4}}-\d\d-\d\d \d{{4}})(?: \((?:[2-9]|[1-9]\d+)\))? meeting\.md\.(?:wav|tmp)")
 _EMPTY = to_wav(np.zeros(0, dtype=np.int16))  # what every sound file begins with, but for the two sizes in it
 
 
@@ -43,6 +44,12 @@ class Piece(NamedTuple):
     def clock(self) -> str:
         """When it began, as the transcript writes it."""
         return ":".join(re.findall("..", self.code[9:15]))
+
+
+def is_ours(name: str) -> bool:
+    """Whether the app can have given a file this name: both dates in it exist."""
+    match = NAME.fullmatch(name)
+    return bool(match) and old_data.name_date(name) is not None and old_data.date_in(match[1], "%Y-%m-%d %H%M") is not None
 
 
 def code_for(began: float, side: str) -> str:
@@ -129,7 +136,7 @@ def sweep() -> None:
     sound is deleted: the transcript says that it is lost."""
     try:
         for partial in FOLDER.glob("*.tmp"):
-            if not NAME.fullmatch(partial.name):
+            if not is_ours(partial.name):
                 continue
             try:
                 stat = partial.stat()
