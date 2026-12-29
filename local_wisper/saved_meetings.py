@@ -308,14 +308,17 @@ class SavedMeetings:
         for piece in failed_pieces(self._cfg, fresh=True).written:
             pieces.forget(piece)
 
-    def delete_old_pieces(self, before: float) -> int:
+    def delete_old_pieces(self, before: float, going_on: str = "") -> int:
         """Delete the sound of pieces that began before this moment, also if no transcript says anything of them. None
-        while pieces are being tried again: the next look does it. Returns how many."""
+        while pieces are being tried again: the next look does it. Nor of the meeting that is `going_on` (its id): the clock
+        can have been wrong when they were made. Returns how many."""
         count = 0
         with self._deciding:  # so no job can start meanwhile
             if self.trying:
                 return 0
             for path in old_data.files(pieces.FOLDER, pieces.NAME, before):
+                if going_on and path.stem.endswith(f" {going_on}"):
+                    continue
                 try:
                     path.unlink(missing_ok=True)
                     count += 1

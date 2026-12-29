@@ -265,7 +265,7 @@ def test_the_button_goes_when_the_sound_is_deleted_after_90_days(m, look):
     name = lose_pieces(m, "budget")
     page = look(name)
     page.until(f"!{TRY}.hidden")
-    m.clock.move(91 * 86400)
+    m.clock.move(92 * 86400)
     m.app.saved_meetings.delete_old_pieces(m.clock.time() - 90 * 86400)
     page.until(f"{TRY}.hidden && document.querySelector('#gap').textContent.includes('its sound is gone')")
     assert page.text("#piecesMsg") == "" and "missing" not in page.text("#nav")

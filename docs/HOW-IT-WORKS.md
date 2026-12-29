@@ -148,14 +148,24 @@ another name stay.
 | Failed pieces of meetings, with their `.tmp` files, also if no transcript has a line about them | The date in the file's name, which is when the piece began |
 
 - The date Windows gives a file is never used. Without a date that can be read, or with one in the future, a thing is kept.
+- **One extra day:** a thing goes once it is 91 days old. The dates have no time zone, so after a journey, or in the hour that
+  comes twice in autumn, they can be some hours off.
+- Only files with exactly a name that the app gives are deleted. A copy with another name stays, also if the app offers it.
 - The app looks when it starts and then every hour that the PC is on, in the background. So after sleep it looks within
   an hour.
 - **A wrong clock:** `clock.json`, in the data folder, holds the date of the last look. If the PC's clock is more than 3 days
-  further by now, nothing is deleted until a look between 1 and 30 days later finds that it still goes on from there. So a
-  clock that is wrong for less than a day deletes nothing. After a holiday, too, the deleting starts a day late. The first
-  look ever goes by the newest entry of the history. If the file is damaged, the app waits a day as well.
-  - Not covered: a clock that stays wrong for longer than a day, or is up to 3 days ahead. And what is made while the clock
-    is years behind gets that old date, so it is deleted a day after the clock is right again.
+  further at a start, nothing is deleted until a look between 1 and 30 days later finds that it still goes on from there.
+  While the app runs, the clock is held against the time that really went by: a jump of more than 10 minutes ahead starts the
+  same wait, and another jump starts it again. So a clock that is wrong for less than a day deletes nothing. After a holiday
+  with the PC off, too, the deleting starts a day late. The first look ever goes by the newest entry of the history. If the
+  file is damaged, the app waits a day as well, and while it can't be written, nothing is deleted.
+- **Made while the clock was behind:** a recording that failed since the app started stays until it is really that old, and so
+  do the pieces of a meeting until its notes are written.
+- **Known limits:**
+  - A clock that stays wrong for longer than a day is believed. So is one that is up to 3 days ahead at a start.
+  - Other things made while the clock is years behind get that old date, and go a day after the clock is right again.
+  - If the app is opened only about once a month, a new date may never be believed, and then nothing is deleted.
+  - Two copies of the app at the same time, and folders that were replaced by links, are not taken into account.
 - The new history is written beside the old one and replaces it in one step, so after a crash or on a full disk it is whole.
   An entry added meanwhile is in it.
 - A recording or piece that is being tried again stays until that is over.

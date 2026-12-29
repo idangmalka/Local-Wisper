@@ -76,6 +76,7 @@ class Job:
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
     uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
+    made_in_this_run: float | None = None  # monotonic, when that was. None: before the app started
     settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping, or forgotten: the sound can go
 
 
@@ -98,6 +99,7 @@ class App:
         self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
         self._over = threading.Event()  # set by Quit: nothing old is deleted after it
+        self._clock = old_data.Clock()
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
         self.saved_meetings = SavedMeetings(cfg, self._notes_written_again, self.stt, self._before_pieces)
@@ -274,6 +276,7 @@ class App:
         def recorded(samples: np.ndarray) -> None:
             job = Job(recording, samples, ask, live, pressed_in, target, held, released_at, time.monotonic(),
                       time.time() - held)
+            job.made_in_this_run = time.monotonic()
             with self._lock:
                 closing = self._closing
                 self._pending.append(job)
@@ -606,10 +609,9 @@ class App:
     @staticmethod
     def _remember(ask: bool, provider: str, transcript: str, result: str) -> None:
         try:
-            with old_data.history_lock, HISTORY_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
-                                     "mode": "ask" if ask else "dictate", "model": provider,
-                                     "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
+            old_data.add_entry(HISTORY_FILE, {"time": datetime.now().isoformat(timespec="seconds"),
+                                              "mode": "ask" if ask else "dictate", "model": provider,
+                                              "heard": transcript, "pasted": result})
         except OSError:
             log.warning("Could not write the history", exc_info=True)
 
@@ -624,7 +626,7 @@ class App:
 
     def _delete_old(self) -> None:
         try:
-            before = old_data.limit(HISTORY_FILE)
+            before = self._clock.limit(HISTORY_FILE)
         except Exception:
             log.exception("Could not find out what is too old, so nothing is deleted")
             return
@@ -632,18 +634,29 @@ class App:
             return
         for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
                              ("failed recordings", self._delete_old_recordings),
-                             ("failed pieces of meetings", self.saved_meetings.delete_old_pieces)):
+                             ("failed pieces of meetings", self._delete_old_pieces)):
+            if self._over.is_set():
+                return
             try:
                 if count := delete(before):
                     log.info("Deleted after 90 days: %d of the %s", count, what)
             except Exception:
                 log.exception("Could not delete what is too old of the %s", what)
 
+    def _delete_old_pieces(self, before: float) -> int:
+        meeting = self.meeting
+        return self.saved_meetings.delete_old_pieces(before, going_on=meeting.id if meeting else "")
+
     def _delete_old_recordings(self, before: float) -> int:
         """All but those that are waiting to be tried again just now, or being tried."""
+        def is_old(job: Job) -> bool:
+            """One made since the start may have a wrong date, so for that the time that went by counts too."""
+            really = job.made_in_this_run is None or time.monotonic() - job.made_in_this_run > old_data.KEEP
+            return job.made_at < before and really and (not job.file or bool(unfinished.NAME.fullmatch(job.file.name)))
+
         files = old_data.files(unfinished.FOLDER, unfinished.NAME, before)  # first: one that fails after this isn't in it
         with self._lock:
-            old = [job for job in self._failed if job.made_at < before]
+            old = [job for job in self._failed if is_old(job)]
             self._failed = [job for job in self._failed if job not in old]
             for job in old:
                 job.settled = True

@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -23,28 +24,49 @@ LOOK_EVERY = 3600.0  # seconds
 CLOCK_FILE = DATA_DIR / "clock.json"  # {"seen": the last date that was believed, "new": a later one that is not yet, or null}
 history_lock = threading.Lock()  # held while an entry is added, and for the moment in which the new history replaces the old
 _DAY = 86400.0
-_KEEP = 90 * _DAY
-_AHEAD = 3 * _DAY  # a clock that is further ahead than this since the last look is not believed at once
+KEEP = 91 * _DAY  # 90 days, and one more: what the app wrote has no time zone, and an hour comes twice in autumn
+_AHEAD = 3 * _DAY  # a clock that is further ahead than this since the app last ran is not believed at once
 _PROOF = 30 * _DAY  # it is, if at least a day later, and within this time, it still goes on from there
+_SLACK = 600.0  # seconds that the PC's clock may gain on the time that really went by while the app runs
 _NAME_DATE = re.compile(r"\d{8}-\d{6}-\d{6}(?=-)")
 
 
-def limit(history: Path) -> float | None:
-    """What was made before this moment (seconds since 1970) is too old. None if the PC's clock may be wrong: then
-    nothing may be deleted now. OSError if that can't be found out."""
-    now = time.time()
-    seen, new = _clock(history, now)
-    if now > seen + _AHEAD and not (new is not None and _DAY <= now - new <= _PROOF):
-        if new is None or not 0 <= now - new <= _PROOF:
-            new = now
-            log.info("The date is much later than at the last look: nothing old is deleted until it has been so for a day")
-        _write_clock(seen, new)
-        return None
-    _write_clock(now, None)
-    return now - _KEEP
+class Clock:
+    """Says what is too old, but only if the PC's clock can be believed. While the app runs that is held against the
+    time that really went by, sleep included."""
+
+    def __init__(self) -> None:
+        self._seen: float | None = None  # the last date that was believed (seconds since 1970)...
+        self._seen_at: float | None = None  # ...and when that was, by time.monotonic(). None: before this run
+        self._new: float | None = None  # a later date that is not believed yet...
+        self._new_at = 0.0  # ...and since when
+
+    def limit(self, history: Path) -> float | None:
+        """What was made before this moment (seconds since 1970) is too old. None if the clock may be wrong: then nothing
+        may be deleted now. OSError if that can't be found out."""
+        now, running = time.time(), time.monotonic()
+        if self._seen is None:
+            self._seen, self._new = _read_clock(history, now)
+            if self._new is not None:
+                self._new_at = running - (now - self._new)
+        ahead = now - self._seen
+        jumped = ahead > _AHEAD if self._seen_at is None else ahead - (running - self._seen_at) > _SLACK
+        if jumped and not self._goes_on(now, running):
+            _write_clock(self._seen, self._new)
+            return None
+        self._seen, self._seen_at, self._new = now, running, None
+        return now - KEEP if _write_clock(now, None) else None  # else the next start would go by an old date
+
+    def _goes_on(self, now: float, running: float) -> bool:
+        """Whether the new date went on for a day like the time did. If not like the time, the day begins again."""
+        waited = running - self._new_at
+        if self._new is None or not 0 <= waited <= _PROOF or abs(now - self._new - waited) > _SLACK:
+            self._new, self._new_at, waited = now, running, 0.0
+            log.info("The date is much later than it was: nothing old is deleted until it has been so for a day")
+        return waited >= _DAY
 
 
-def _clock(history: Path, now: float) -> tuple[float, float | None]:
+def _read_clock(history: Path, now: float) -> tuple[float, float | None]:
     try:
         content = CLOCK_FILE.read_bytes()
     except FileNotFoundError:  # the very first look: the app was last used when the newest entry was made
@@ -53,21 +75,27 @@ def _clock(history: Path, now: float) -> tuple[float, float | None]:
     try:
         read = json.loads(content)
         seen, new = read["seen"], read["new"]
-        if type(seen) in (int, float) and seen >= 0 and (new is None or type(new) in (int, float) and new >= 0):
+        if _is_date(seen) and (new is None or _is_date(new)):
             return seen, new
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         pass
     log.warning("The file about the clock is damaged")
     return 0.0, None
 
 
-def _write_clock(seen: float, new: float | None) -> None:
+def _is_date(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _write_clock(seen: float, new: float | None) -> bool:
     partial = CLOCK_FILE.with_name(CLOCK_FILE.name + ".tmp")
     try:
         partial.write_text(json.dumps({"seen": seen, "new": new}), encoding="utf-8")
         os.replace(partial, CLOCK_FILE)
-    except OSError:  # an older date stays in it, so at worst the next look believes the clock later
+        return True
+    except OSError:
         log.warning("Could not save the date of this look", exc_info=True)
+        return False
 
 
 # --- failed recordings and pieces ---
@@ -82,7 +110,7 @@ def name_date(name: str) -> float | None:
 def sound_is_gone(code: str, now: float) -> bool:
     """Whether the sound of the piece with this code would have been deleted by now."""
     made = name_date(code)
-    return made is not None and made < now - _KEEP
+    return made is not None and made < now - KEEP
 
 
 def files(folder: Path, names: re.Pattern, before: float) -> list[Path]:
@@ -117,6 +145,16 @@ def _entry_date(line: bytes) -> float | None:
         return _date(entry["time"], "%Y-%m-%dT%H:%M:%S")
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
+
+
+def add_entry(history: Path, entry: dict) -> None:
+    with history_lock, history.open("a+b") as file:
+        end = b""
+        if file.seek(0, os.SEEK_END):
+            file.seek(-1, os.SEEK_END)
+            if file.read(1) != b"\n":  # a crash cut the last line off: this one must not end up in it
+                end = os.linesep.encode()
+        file.write(end + (json.dumps(entry, ensure_ascii=False) + os.linesep).encode("utf-8"))
 
 
 def delete_entries(history: Path, before: float) -> int:
