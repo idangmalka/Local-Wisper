@@ -18,9 +18,15 @@ def test_a_normal_meeting_from_start_to_saved_file(meetings):
     m.start()
     first, second, third = m.room.play(others("good morning shall we begin"), me("yes the launch is on Monday"),
                                        others("then I will tell the team"))
-    wait(lambda: m.window("state")["live"]["total"] >= 2)
-    assert "yes the launch is on Monday" in m.saved()  # already on disk, in case of a crash
+    wait(lambda: "yes the launch is on Monday" in m.saved())  # already on disk, in case of a crash
     m.stop()
+    transcript = f"""\
+**[{first}] Speaker 1:** good morning shall we begin
+
+**[{second}] Me:** yes the launch is on Monday
+
+**[{third}] Speaker 1:** then I will tell the team
+"""
     assert m.saved() == f"""\
 # Launch planning
 
@@ -32,15 +38,9 @@ The launch is on Monday.
 
 ## Transcript
 
-**[{first}] Speaker 1:** good morning shall we begin
-
-**[{second}] Me:** yes the launch is on Monday
-
-**[{third}] Speaker 1:** then I will tell the team
-"""
+{transcript}"""
     assert m.told == ["Meeting notes are ready"] and m.pill() == ["recording", "writing", "over"]
-    [asked] = m.mac.asked  # the notes are made from the whole transcript
-    assert all(text in asked for text in ("good morning shall we begin", "yes the launch", "tell the team"))
+    assert m.mac.asked == [f"<transcript>\n{transcript}</transcript>"]  # the notes are made from all of it
 
 
 def test_a_finished_meeting_is_in_the_window(meetings):
@@ -82,6 +82,8 @@ def test_the_transcript_is_in_time_order_when_a_later_remark_is_written_down_fir
     assert [entry["who"] for entry in m.window("state")["live"]["entries"]] == ["Me", "Speaker 1"]
     m.stop()
     assert m.lines() == [(long, "Speaker 1", story), (short, "Me", "sorry one question please")]
+    assert m.mac.asked == [f"<transcript>\n**[{long}] Speaker 1:** {story}\n\n"
+                           f"**[{short}] Me:** sorry one question please\n</transcript>"]
 
 
 def test_the_microphone_is_ignored_while_the_speakers_play(meetings):
@@ -161,7 +163,8 @@ def test_everything_is_kept_in_the_pretend_home(meetings, tmp_path):
 
 
 @pytest.mark.parametrize("folder, name", [(OWNER_DATA, "made up.txt"), (OWNER_NOTES, "made up.txt"),
-                                          (config.PROJECT_DIR, ".env")], ids=["data", "notes", "keys"])
+                                          (config.PROJECT_DIR, ".env"), (HOME.parent, ".env")],
+                         ids=["data", "notes", "keys", "keys in a copy under Temp"])
 def test_the_owners_own_folders_are_out_of_reach(folder, name):
     """The guard in conftest.py watches every test. It refuses before Windows is asked."""
     made_up = folder / "no such folder" / name
