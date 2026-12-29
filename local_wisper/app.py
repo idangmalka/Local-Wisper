@@ -93,7 +93,8 @@ class App:
         self._closing = False
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
-        self.detector = MeetingDetector(self._call_started, self._call_ended) if cfg.meeting_auto_detect else None
+        self.detector = MeetingDetector(self._call_started, self._call_ended, self._meeting_recording) \
+            if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
         self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
@@ -677,12 +678,15 @@ class App:
 
     # --- call detection (detector thread or pill clicks) ---
 
-    def _call_started(self, call: Call) -> None:
-        if self.meeting is not None:
-            return
+    def _call_started(self, call: Call) -> bool:
+        """Offer to take notes. False if the last meeting's notes are being written: no other can start until then."""
+        meeting = self.meeting
+        if meeting is not None:
+            return meeting.status == "recording"  # then this call is in it
         self._offered_call = call
         self.overlay.offer(call.app)
         self._sound("offer")
+        return True
 
     def _take_notes(self) -> None:
         call, self._offered_call = self._offered_call, None

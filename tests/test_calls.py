@@ -2,6 +2,7 @@
 The time between two looks at that list is pretended, so nothing waits for the 30-second limit."""
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -131,3 +132,172 @@ def test_an_offer_that_was_not_accepted_goes_away_when_the_call_ends(m):
     assert m.offered() == "" and m.files() == [] and m.told == []
     call(m)  # the next call is offered again
     assert m.offered() == "Zoom"
+
+
+# --- a call that starts while the notes of the last meeting are written ---
+
+
+@pytest.fixture
+def writing(m, monkeypatch):
+    """`writing()` stops the meeting and holds its notes back on the Mac; `writing.done()` lets them come."""
+    gate, notes = threading.Event(), m.app.meeting_brain.meeting_notes
+
+    def slow(*args, **more):
+        assert gate.wait(20)
+        return notes(*args, **more)
+
+    monkeypatch.setattr(m.app.meeting_brain, "meeting_notes", slow)
+
+    def stop():
+        m.room.play(me("the launch is on Monday"))
+        m.app._on_action("stop_meeting")
+        assert m.window("state")["live"]["status"] == "writing"
+
+    def done():
+        gate.set()
+        wait(lambda: m.app.meeting is None, 10)
+        assert m.told[-1] == "Meeting notes are ready" and m.saved().startswith("# Launch planning\n")
+        assert [text for _time, _who, text in m.lines()] == ["the launch is on Monday"]
+
+    stop.done = done
+    yield stop
+    gate.set()
+
+
+def test_a_call_that_starts_while_notes_are_written_is_offered_when_they_are_done(m, writing):
+    call(m)
+    m.app._on_action("take_notes")
+    m.room.play(me("the launch is on Monday"))
+    m.microphone_use.stop(ZOOM)
+    m.microphone_use.wait(LIMIT)  # the end of the call stops the recording
+    assert m.window("state")["live"]["status"] == "writing"
+    call(m, TEAMS)
+    m.microphone_use.wait(10 * LOOK)
+    assert m.offered() == ""  # it could not be accepted yet
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "Teams" and m.app.played.count("offer") == 2
+    m.app._on_action("take_notes")
+    assert recording(m)
+    m.microphone_use.stop(TEAMS)  # and that recording belongs to that call
+    m.microphone_use.wait(LIMIT)
+    wait(lambda: m.app.meeting is None, 10)
+    assert "The Teams call ended, so the recording stopped. Writing the notes now." in m.told
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["over", "only a short break"])
+def test_a_call_that_is_over_when_the_notes_are_done_is_not_offered(m, writing, again):
+    m.start()
+    writing()
+    call(m, TEAMS)
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LOOK)  # less than the 30 seconds after which a call has surely ended
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "" and "offer" not in m.app.played
+    if again:
+        call(m, TEAMS)
+        assert m.offered() == "Teams"
+    else:
+        m.microphone_use.wait(2 * LIMIT)
+        assert m.offered() == "" and "offer" not in m.app.played
+
+
+@pytest.mark.parametrize("looks", [1, 20])
+def test_an_offer_that_was_turned_down_does_not_come_back_for_that_call(m, writing, looks):
+    m.start()
+    writing()
+    call(m, TEAMS)
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.wait(looks * LOOK)
+    m.microphone_use.stop(TEAMS)  # a short break
+    m.microphone_use.wait(LOOK)
+    call(m, TEAMS)
+    assert m.offered() == "" and m.app.played.count("offer") == 1
+
+
+def test_a_call_turned_down_before_a_meeting_is_not_offered_after_it(m, writing):
+    call(m)
+    m.app._on_action("dismiss_offer")
+    m.start()
+    writing()
+    m.microphone_use.wait(LOOK)
+    writing.done()
+    m.microphone_use.wait(10 * LOOK)
+    assert m.offered() == "" and m.app.played.count("offer") == 1
+
+
+@pytest.mark.parametrize("began", ["from the offer", "by hand, before the call", "by hand, during the call"])
+def test_the_recorded_call_itself_is_not_offered_after_its_notes(m, writing, began):
+    if began == "by hand, before the call":
+        m.start()
+    call(m)
+    if began == "from the offer":
+        m.app._on_action("take_notes")
+    elif began == "by hand, during the call":
+        m.start()
+    offers = m.app.played.count("offer")
+    writing()  # the owner stops the recording, but the call goes on
+    m.microphone_use.wait(LOOK)
+    writing.done()
+    m.microphone_use.wait(10 * LOOK)
+    assert m.offered() == "" and m.app.played.count("offer") == offers
+
+
+@pytest.mark.parametrize("looked", [True, False], ids=["while writing", "only after the notes"])
+def test_a_call_in_another_app_within_30_seconds_is_a_new_call(m, writing, looked):
+    """The owner hangs up, stops the recording by hand and goes straight to the next call."""
+    call(m)
+    m.app._on_action("take_notes")
+    m.microphone_use.stop(ZOOM)
+    writing()
+    m.microphone_use.start(TEAMS)
+    if looked:
+        m.microphone_use.wait(LOOK)
+        assert m.offered() == ""
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "Teams"
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "" and not any("call ended" in message for message in m.told)
+
+
+def test_a_call_that_was_turned_down_is_not_offered_again_after_another_app(m):
+    call(m)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.stop(ZOOM)  # a short break, in which a browser uses the microphone
+    call(m, CHROME)
+    assert m.offered() == "Chrome"
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.stop(CHROME)
+    call(m)
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 2
+    m.microphone_use.stop(ZOOM)
+    m.microphone_use.wait(LIMIT)
+    call(m)  # the next one is a new call
+    assert m.offered() == "Zoom"
+
+
+def test_a_call_in_the_first_app_after_a_long_one_in_another_is_a_new_call(m):
+    call(m)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.stop(ZOOM)
+    call(m, TEAMS)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.wait(LIMIT)
+    m.microphone_use.stop(TEAMS)
+    call(m)
+    assert m.offered() == "Zoom" and m.app.played.count("offer") == 3
+
+
+def test_another_app_during_a_recording_does_not_end_it(m):
+    call(m)
+    m.app._on_action("take_notes")
+    m.microphone_use.stop(ZOOM)
+    call(m, CHROME)
+    m.microphone_use.wait(2 * LIMIT)
+    assert recording(m) and m.told == [] and m.app.played.count("offer") == 1

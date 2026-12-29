@@ -48,7 +48,7 @@ Finished steps stay in this list. A step is finished when all its tickets are cl
    - Keep a quick answer, and the other side's first word, in the right place. Today the start of an answer within a second
      is lost, and that first word can end up in a line of "Me"
      ([#22](https://github.com/idangmalka/Local-Wisper/issues/22)).
-   - Offer notes for a call that starts while the last meeting's notes are being written. Today it is never offered
+   - A call that starts while the last meeting's notes are being written is offered when they are done
      ([#27](https://github.com/idangmalka/Local-Wisper/issues/27)).
 5. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
    notes stay. Today nothing is deleted by itself ([#18](https://github.com/idangmalka/Local-Wisper/issues/18)).

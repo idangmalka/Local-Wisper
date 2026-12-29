@@ -28,7 +28,10 @@ not protected: add it. A selection of over 20,000 characters is refused.
 ## Meetings
 
 - `detect.py` sees which program is using the microphone, and the pill offers to take notes. The list of call apps is in
-  that file.
+  that file. Every call is offered once. If it starts while the last meeting's notes are being written, the offer comes when
+  they are done, if the call still goes on. A call is over 30 seconds after its app let go of the microphone, or at once
+  when another call app takes over and no meeting is being recorded. So a next call in the same app within 30 seconds counts
+  as the same call, and is not offered.
 - `meeting.py` records the microphone ("Me") and the speakers (everyone else) separately, and writes them down in pieces of
   about 5 to 22 seconds. Each line is saved as it comes. Pieces with less than about a second of sound, or with only
   a stock phrase such as "okay" or "thank you", are left out: Whisper invents those from noise. The notes are renewed while the meeting goes on and written once
