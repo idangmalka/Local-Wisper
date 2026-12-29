@@ -53,8 +53,10 @@ not protected: add it. A selection of over 20,000 characters is refused.
   example when the Mac was off (`saved_meetings.py`). The button says "Write notes" if there are none. The transcript, times,
   speaker names and what the file says about the recording stay. Only finished notes go into the file, all at once, so after a
   failure or a crash it is as it was. This is done for one meeting at a time, and goes on with the window closed; Windows then
-  says how it ended. **Quit** does not wait for it: the old notes stay. A speaker renamed or a title typed in the file meanwhile
-  stays. If anything else in the file was changed, or the file is gone, the new notes are not saved.
+  says how it ended. **Quit** does not wait for it: the old notes stay. If a speaker is renamed meanwhile, the notes are written once more with
+  the new name. A title typed in the file meanwhile stays. If anything else in the file was changed, or the file is gone, the
+  new notes are not saved. Nor are they written if the file was edited so that it isn't clear where the transcript starts. It
+  is given up if the Mac and Claude leave one request unanswered for 11 minutes.
 - `diarize.py` tells the other voices apart on the PC. It is a best guess. Its 40 MB model is downloaded once.
 - `meeting_qa.py` answers questions about one meeting or all of them, newest first, as many as fit.
 

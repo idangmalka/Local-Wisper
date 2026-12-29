@@ -27,6 +27,7 @@ from .config import HISTORY_FILE
 from .keys import KEY_NAMES
 from .meeting import check_speaker_name, list_meetings, load_meeting
 from .meeting_qa import ask_all, ask_one
+from .saved_meetings import Busy
 
 if TYPE_CHECKING:
     from .app import App
@@ -106,6 +107,10 @@ class Hub:
         """True if a page has polled within the last few seconds."""
         return time.monotonic() - self._last_poll < 4.0
 
+    def asked_since(self, moment: float) -> bool:
+        """Whether a page asked how things are after this moment (of time.monotonic())."""
+        return self._last_poll > moment
+
     def open(self, meeting_id: str = "") -> None:
         url = f"http://127.0.0.1:{self.port}/" + (f"#{meeting_id}" if meeting_id else "")
         for edge in _EDGE:
@@ -119,6 +124,7 @@ class Hub:
     def _state(self, since: int) -> dict:
         self._last_poll = time.monotonic()
         meeting = self._app.meeting
+        notes_again = self._app.saved_meetings.job  # before the list: if it is done, the list has the new title
         live = None
         if meeting is not None:
             entries = meeting.entries[since:]
@@ -133,7 +139,7 @@ class Hub:
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),
-                "claude": self._app.cfg.claude_enabled, "notesAgain": self._app.saved_meetings.job,
+                "claude": self._app.cfg.claude_enabled, "notesAgain": notes_again,
                 "lastFinished": self._app.last_meeting_id}
 
     @staticmethod
@@ -161,18 +167,15 @@ class Hub:
             values, errors = settings.validate(body.get("values") if isinstance(body, dict) else None)
             if errors:
                 return 400, {"error": "Some settings need fixing.", "errors": errors}
-            if self._app.meeting is not None:
-                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save."}
-            if self._app.saved_meetings.writing:  # a restart would throw them away
-                return 409, {"error": "Meeting notes are being written. Wait until they are done, then save."}
             try:
-                changed = settings.write_values(values)
+                changed, error = self._app.save_and_restart(lambda: settings.write_values(values))
+            except Busy as busy:
+                return 409, {"error": f"{busy}, then save."}
             except (OSError, ValueError) as exc:
                 log.exception("Could not save config.toml")
                 return 500, {"error": f"Could not save config.toml: {exc}"}
             if not changed:
                 return 200, {"ok": True, "restarting": False}
-            error = self._app.restart()
             if error:
                 return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
             return 200, {"ok": True, "restarting": True}
@@ -184,15 +187,12 @@ class Hub:
             problem = settings.validate_api_key(key, which)
             if problem:
                 return 400, {"error": problem}
-            if self._app.meeting is not None:
-                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save the key."}
-            if self._app.saved_meetings.writing:  # a restart would throw them away
-                return 409, {"error": "Meeting notes are being written. Wait until they are done, then save the key."}
             try:
-                settings.write_api_key(key, which)
+                _changed, error = self._app.save_and_restart(lambda: settings.write_api_key(key, which) or True)
+            except Busy as busy:
+                return 409, {"error": f"{busy}, then save the key."}
             except OSError as exc:
                 return 500, {"error": f"Could not write .env: {exc}"}
-            error = self._app.restart()
             if error:
                 return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
             return 200, {"ok": True, "restarting": True}

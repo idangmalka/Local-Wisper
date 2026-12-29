@@ -2,15 +2,19 @@
 window says. The file must never be worse off."""
 
 import os
+import re
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import anthropic
 import httpx
 import pytest
 
 from local_wisper import app as app_module
 from local_wisper import brain as brain_module
-from local_wisper import settings
+from local_wisper import saved_meetings, settings
 from pretend import me, others, wait
 
 OLD, OTHER = "2025-11-05 0930 meeting.md", "2025-11-06 1400 (2) meeting.md"
@@ -49,6 +53,12 @@ def m(meetings):
     made.mac.notes = NEW
     yield made
     made.mac.gate.set()
+
+
+def who_said_what(asked):
+    """Notes with the names in the transcript, as the real model writes them."""
+    first, second, third = re.findall(r"^\*\*\[.+?\] (.+?):\*\*", asked, re.M)
+    return f"# {first} needs a room\n\n## Summary\n\n{second} agrees. {third} books it."
 
 
 def job(m):
@@ -156,7 +166,7 @@ def test_a_very_long_meeting_is_written_in_parts(m, monkeypatch):
 @pytest.mark.parametrize("answer, title, notes", [
     ("## Summary\n\nNo title came.", "Old plans", "## Summary\n\nNo title came."),
     ("# T\n\n## Transcript\n\n**[09:30:10] Me:** made up\n\n## Summary\n\nx", "T",
-     "## Transcript\n\n**[09:30:10] Me:** made up\n\n## Summary\n\nx"),
+     "### Transcript\n\n[09:30:10] Me: made up\n\n## Summary\n\nx"),
     ("# T\n\n_2020-01-01 10:00_\n\n" + GAPS + "\n## Summary\n\nx", "T", "## Summary\n\nx"),
 ], ids=["no title", "a transcript of its own", "a date and gaps of its own"])
 def test_odd_answers_do_not_harm_the_rest(m, answer, title, notes):
@@ -240,7 +250,205 @@ def test_what_cannot_be_done_is_said_at_once(m, name, text, because):
     assert job(m) is None and m.mac.asked == [] and path.read_bytes() == before
 
 
+def meddle(monkeypatch, path, change):
+    """Another program has the file open at the first try to save, and changes it before the second."""
+    real, tries = Path.replace, []
+
+    def replace(self, target):
+        if target == path and not tries:
+            tries.append(1)
+            change()
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+
+
+def test_a_correction_made_between_two_tries_to_save_is_not_lost(m, monkeypatch):
+    path = save(m)
+    corrected = meeting().replace("yes we do", "yes we did")
+    meddle(monkeypatch, path, lambda: save(m, corrected))
+    m.write_again(OLD)
+    failed(m, "The meeting's file was changed in the meantime. Try again.")
+    assert path.read_text(encoding="utf-8") == corrected and m.files() == [path]
+
+
+def test_a_meeting_deleted_between_two_tries_to_save_does_not_come_back(m, monkeypatch):
+    path = save(m)
+    meddle(monkeypatch, path, path.unlink)
+    m.write_again(OLD)
+    failed(m, "The meeting's file was deleted or moved.")
+    assert m.files() == []
+
+
+def test_a_title_typed_between_two_tries_to_save_stays(m, monkeypatch):
+    path = save(m)
+    meddle(monkeypatch, path, lambda: save(m, meeting(title="My own title")))
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done"
+    assert path.read_text(encoding="utf-8") == meeting(title="My own title", notes=NEW_NOTES)
+
+
+def test_a_rename_between_two_tries_to_save_waits_its_turn(m, monkeypatch):
+    path = save(m)
+    renaming = threading.Thread(target=m.name, args=(OLD, "Dana", "Eve"))
+
+    def start():
+        renaming.start()
+        time.sleep(0.2)  # long enough to get in between, if it could
+
+    meddle(monkeypatch, path, start)
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done"
+    renaming.join(10)
+    assert path.read_text(encoding="utf-8") == meeting(
+        title="Room for the launch", notes=NEW_NOTES.replace("Dana", "Eve"), transcript=TRANSCRIPT.replace("Dana:", "Eve:"))
+
+
+@pytest.mark.parametrize("change", ["corrected", "deleted"])
+def test_renaming_does_not_undo_a_change_either(m, monkeypatch, change):
+    path = save(m)
+    corrected = meeting().replace("yes we do", "yes we did")
+    meddle(monkeypatch, path, path.unlink if change == "deleted" else lambda: save(m, corrected))
+    error = m.app.saved_meetings.rename(OLD, "Dana", "Eve")
+    if change == "deleted":
+        assert error == "Meeting not found." and m.files() == []
+    else:
+        assert "changed just now" in error and path.read_text(encoding="utf-8") == corrected
+
+
+# --- where the transcript starts ---
+
+FIRST_LINE, REST = TRANSCRIPT.split("\n\n", 2)[1:]
+
+
+@pytest.mark.parametrize("text", [
+    meeting(transcript=f"## Transcript\n\n{FIRST_LINE}\n\n## Transcript\n\n{REST}"),
+    meeting(transcript=f"{FIRST_LINE}\n\n## Transcript\n\n{REST}"),
+], ids=["a second heading", "the heading too low"])
+def test_speech_is_never_dropped_when_the_start_is_unclear(m, text):
+    path = save(m, text)
+    before = path.read_bytes()
+    assert m.write_again(OLD) == saved_meetings.UNCLEAR
+    assert path.read_bytes() == before and m.mac.asked == [] and job(m) is None
+
+
+def test_the_window_and_the_mac_get_what_was_said_above_a_second_heading(m):
+    save(m, meeting(transcript=f"## Transcript\n\n{FIRST_LINE}\n\n## Transcript\n\n{REST}"))
+    assert len(m.window("meeting", id=OLD)["entries"]) == 3
+    assert "we need a room for Speaker 2" in m.ask("meeting", id=OLD, question="What was said?")
+
+
+def test_a_heading_in_the_notes_of_a_file_from_before_does_no_harm(m):
+    path = save(m, meeting(notes="## Summary\n\nx\n\n## Transcript\n\nSee below."))
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done"
+    assert path.read_text(encoding="utf-8") == meeting(title="Room for the launch", notes=NEW_NOTES)
+
+
+def test_notes_with_a_transcript_of_their_own_at_the_end_of_a_meeting(m):
+    m.mac.notes = "# T\n\n## Transcript\n\n**[10:00:00] Me:** made up\n\n## Summary\n\nx"
+    m.start()
+    m.room.play(me("the launch is on Monday"))
+    m.stop()
+    [path] = m.files()
+    assert [entry["text"] for entry in m.window("meeting", id=path.name)["entries"]] == ["the launch is on Monday"]
+    assert m.write_again(path.name) == "" and ended(m)["status"] == "done"
+    assert "made up" not in m.mac.asked[-1]
+
+
+@pytest.mark.parametrize("above", [
+    "_2025-11-05 09:30 · 12 min_\n\n" + GAPS, GAPS + "\n_2025-11-05 09:30 · 12 min_\n",
+    "My remark\n\n_2025-11-05 09:30 · 12 min_\n\n" + GAPS, "\ufeff_2025-11-05 09:30 · 12 min_\n\n" + GAPS,
+    "# Old plans\n\nMy remark\n\n_2025-11-05 09:30 · 12 min_\n\n" + GAPS,
+], ids=["no title", "gaps first", "a title without #", "a byte order mark", "a remark below the title"])
+def test_the_date_and_gaps_stay_wherever_they_are(m, above):
+    path = save(m, f"{above}\n{NOTES}\n\n{TRANSCRIPT}")
+    shown = m.window("meeting", id=OLD)
+    assert len(shown["missing"]) == 2 and "12 min" not in shown["notes"] + shown["title"]
+    [listed] = m.window("state")["meetings"]
+    assert listed["title"] == shown["title"] and "2025" not in listed["title"]
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done"
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Room for the launch\n\n_") and text.endswith(NEW_NOTES + "\n\n" + TRANSCRIPT)
+    for line in ("_2025-11-05 09:30 · 12 min_", *filter(None, GAPS.splitlines())):
+        assert text.count(line) == 1
+
+
 # --- one click, one job ---
+
+
+def test_a_click_while_the_new_notes_are_being_saved_starts_nothing(m, monkeypatch):
+    save(m)
+    saving, go = threading.Event(), threading.Event()
+    real = Path.replace
+
+    def slow(self, target):
+        saving.set()
+        assert go.wait(10)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", slow)
+    m.write_again(OLD)
+    assert saving.wait(10)
+    answers = []
+    click = threading.Thread(target=lambda: answers.append(m.write_again(OLD)))
+    click.start()
+    click.join(3)
+    in_time = not click.is_alive()
+    go.set()
+    click.join(10)
+    assert in_time and answers == [""]
+    assert ended(m)["number"] == 1 and len(m.mac.asked) == 1
+
+
+def test_a_thread_that_cannot_start_does_not_leave_it_busy(m, monkeypatch):
+    save(m)
+    real = threading.Thread.start
+
+    def start(self):
+        if self.name == "notes again":
+            raise RuntimeError("can't start new thread")
+        real(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start)
+        assert m.write_again(OLD) == "Something went wrong. Try again."
+    assert job(m) is None
+    assert m.write_again(OLD) == "" and ended(m)["status"] == "done"
+
+
+def test_a_job_that_hangs_is_given_up(m, monkeypatch):
+    path = save(m)
+    never = threading.Event()
+    monkeypatch.setattr(saved_meetings, "STALLED_SECONDS", 0.3)
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_module.Brain, "room", lambda self: never.wait(20))
+        m.write_again(OLD)
+        failed(m, "The model took too long.")
+    never.set()
+    assert path.read_text(encoding="utf-8") == meeting()
+
+
+def test_a_long_meeting_is_not_cut_off_while_notes_are_coming_in(m, monkeypatch):
+    monkeypatch.setattr(saved_meetings, "STALLED_SECONDS", 0.6)
+    monkeypatch.setattr(brain_module.Brain, "room", lambda self: 2000)
+    m.mac.notes = lambda _asked: time.sleep(0.15) or NEW
+    save(m, meeting(transcript="## Transcript\n\n" + "\n\n".join(
+        f"**[10:00:{i:02d}] Me:** {'word ' * 100}{i}" for i in range(20)) + "\n"))
+    began = time.monotonic()
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done" and time.monotonic() - began > 0.8
+
+
+def test_the_size_of_the_model_is_asked_for_a_limited_time(m, monkeypatch):
+    never = threading.Event()
+    monkeypatch.setattr(brain_module, "CONTEXT_SECONDS", 0.1)
+    monkeypatch.setattr(brain_module.lmstudio.LmStudio, "context", lambda self: never.wait(20))
+    began = time.monotonic()
+    assert brain_module.Brain(m.app.cfg).room() == 3 * (8192 - 8192 // 2) and time.monotonic() - began < 5
+    never.set()
 
 
 def test_a_second_click_does_not_start_it_twice(m):
@@ -270,16 +478,53 @@ def test_many_clicks_at_the_same_moment_are_one_job(m):
 
 def test_a_speaker_renamed_meanwhile_keeps_the_new_name(m):
     path = save(m)
-    m.mac.notes = "# Speaker 1 needs a room\n\n## Summary\n\nSpeaker 1 asks Dana. Me agrees. Not Speaker 10."
+    m.mac.notes = who_said_what
     begin(m)
     m.name(OLD, "Speaker 1", "Ann")
     m.name(OLD, "Ann", "Anna")  # a second thought
     m.name(OLD, "Dana", "Speaker 1")
-    m.name(OLD, "Me", "Idan")
-    assert finish(m)["status"] == "done"
-    names = TRANSCRIPT.replace("Speaker 1:", "Anna:").replace("Dana:", "Speaker 1:").replace("Me:", "Idan:")
+    m.name(OLD, "Me", "Tom")
+    assert finish(m) == {"number": 1, "id": OLD, "status": "done", "message": ""}  # still one job
+    names = TRANSCRIPT.replace("Speaker 1:", "Anna:").replace("Dana:", "Speaker 1:").replace("Me:", "Tom:")
     assert path.read_text(encoding="utf-8") == meeting(
-        title="Anna needs a room", notes="## Summary\n\nAnna asks Speaker 1. Me agrees. Not Speaker 10.", transcript=names)
+        title="Anna needs a room", notes="## Summary\n\nTom agrees. Speaker 1 books it.", transcript=names)
+
+
+def test_names_that_look_alike_are_not_mixed_up(m):
+    path = save(m, meeting(transcript=TRANSCRIPT.replace("Speaker 1:", "Ann:")))
+    m.mac.notes = who_said_what
+    begin(m)
+    m.name(OLD, "Dana", "Ann Lee")
+    m.name(OLD, "Ann", "Susan")
+    finish(m)
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Susan needs a room\n") and "Me agrees. Ann Lee books it." in text
+
+
+def test_a_name_given_while_the_notes_are_written_once_more_counts_too(m):
+    path = save(m)
+    names = iter([("Speaker 1", "Ann"), ("Ann", "Eve")])
+
+    def rename_first(asked):
+        if name := next(names, None):
+            m.name(OLD, *name)
+        return who_said_what(asked)
+
+    m.mac.notes = rename_first
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done" and len(m.mac.asked) == 3
+    assert path.read_text(encoding="utf-8").startswith("# Eve needs a room\n")
+
+
+def test_a_typed_title_stays_when_a_speaker_is_renamed_too(m):
+    path = save(m)
+    m.mac.notes = who_said_what
+    begin(m)
+    save(m, meeting(title="My own title"))
+    m.name(OLD, "Speaker 1", "Ann")
+    finish(m)
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# My own title\n") and len(m.mac.asked) == 2
 
 
 def test_a_speaker_renamed_in_another_meeting_changes_nothing_here(m):
@@ -370,6 +615,17 @@ def test_with_the_window_closed_it_goes_on_and_windows_says_how_it_ended(m):
     assert len(m.told) == 1
 
 
+@pytest.mark.parametrize("mac", [True, False], ids=["done", "failed"])
+def test_a_window_closed_just_before_the_end_does_not_count(m, mac):
+    save(m)
+    m.mac.on = mac
+    began = time.monotonic()
+    m.write_again(OLD)
+    m.app.hub._last_poll = began - 3.5  # seems open for another half second
+    wait(lambda: m.told)
+    assert len(m.told) == 1 and ("ready" if mac else "Your Mac isn't answering") in m.told[0]
+
+
 def test_quitting_meanwhile_leaves_the_old_notes(m):
     path = save(m)
     begin(m)
@@ -400,6 +656,30 @@ def test_saving_settings_waits_until_the_notes_are_there(m, monkeypatch):
     assert "Meeting notes are being written" in m.app.restart() and saved == []
     finish(m)
     assert post("settings", {"values": {}}).json() == {"ok": True, "restarting": True} and saved == [{}, "restart"]
+
+
+@pytest.mark.parametrize("outcome", ["changed", "unchanged", "error"])
+def test_notes_cannot_be_started_while_settings_are_being_saved(m, monkeypatch, outcome):
+    said = []
+
+    def write(_values):
+        said.append(m.write_again(OLD))
+        if outcome == "error":
+            raise OSError("disk full")
+        return outcome == "changed"
+
+    monkeypatch.setattr(settings, "validate", lambda values: (values, {}))
+    monkeypatch.setattr(settings, "write_values", write)
+    monkeypatch.setattr(settings, "spawn_replacement", lambda: None)
+    monkeypatch.setattr(app_module.threading, "Timer", lambda *_args: threading.Thread())
+    save(m)
+    reply = httpx.post(f"http://127.0.0.1:{m.app.hub.port}/api/settings", json={"values": {}}, trust_env=False,
+                       headers={"X-Token": m.app.hub._token})
+    assert said == ["Local Wisper is about to restart. Try again in a moment."]
+    if outcome == "changed":
+        assert reply.json() == {"ok": True, "restarting": True}
+    else:
+        assert m.write_again(OLD) == "" and ended(m)["status"] == "done"
 
 
 # --- where the text goes ---
@@ -434,3 +714,16 @@ def test_nothing_said_or_written_reaches_the_log(m, caplog):
     m.quit()
     for private in ("room", "Dana", "Old plans", "launch"):
         assert private not in caplog.text
+
+
+@pytest.mark.parametrize("error", [
+    anthropic.BadRequestError("SECRET", response=SimpleNamespace(status_code=400, headers={}, request=None), body="SECRET"),
+    ValueError("SECRET"),
+], ids=["refused", "unexpected"])
+def test_an_error_from_claude_does_not_bring_its_text_into_the_log(caplog, error):
+    caplog.set_level("DEBUG")
+    try:
+        raise error
+    except Exception as exc:  # as in the app, so that a trace would be logged too
+        assert brain_module._api_error(exc) == "Claude had a problem"
+    assert "SECRET" not in caplog.text and type(error).__name__ in caplog.text

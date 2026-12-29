@@ -485,7 +485,7 @@ class Mac:
         self.on = True
         self.gate = threading.Event()  # clear it to keep the app waiting for notes
         self.gate.set()
-        self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
+        self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."  # or how to make them from what is asked
         self.asked = []  # the text of every request for notes
         self.questions = []  # the text of every question about meetings
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
@@ -508,7 +508,9 @@ class Mac:
             assert self.gate.wait(20)
         elif "<question>" in user:
             self.questions.append(user)
-        text = self.notes if system == NOTES_SYSTEM else "ok"
+        text = "ok"
+        if system == NOTES_SYSTEM:
+            text = self.notes(user) if callable(self.notes) else self.notes
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
 

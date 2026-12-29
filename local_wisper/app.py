@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pystray
@@ -28,7 +29,7 @@ from .hub import Hub
 from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
-from .saved_meetings import SavedMeetings
+from .saved_meetings import Busy, SavedMeetings
 from .stt import Closing, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -637,8 +638,13 @@ class App:
             self.hub.open(path.name)
 
     def _notes_written_again(self, message: str) -> None:
-        if not self.hub.is_open:  # else the window says it
-            self._notify(message)
+        """Windows says it, unless a window has got to know it. One that was closed just now still counts as open."""
+        ended = time.monotonic()
+        while self.hub.is_open:
+            if self.hub.asked_since(ended):
+                return
+            time.sleep(0.1)
+        self._notify(message)
 
     def _meeting_side_lost(self, label: str) -> None:
         """The microphone ("Me") or the speakers are not recorded any more (the thread that recorded them)."""
@@ -743,6 +749,25 @@ class App:
         self.recorder.close()
         self.tray.stop()
         self.overlay.quit()
+
+    def save_and_restart(self, save: Callable[[], bool]) -> tuple[bool, str | None]:
+        """Call save() and restart if it says that something changed. (changed, why the restart failed).
+        Raises Busy, before saving, if a restart would lose something; until it is over nothing like that can start."""
+        with self._meeting_lock:
+            if self.meeting is not None:
+                raise Busy("A meeting is being recorded. Stop the meeting first")
+            if not self.saved_meetings.pause():
+                raise Busy("Meeting notes are being written. Wait until they are done")
+            restarting = False
+            try:
+                if not save():
+                    return False, None
+                error = self.restart()
+                restarting = error is None
+                return True, error
+            finally:
+                if not restarting:
+                    self.saved_meetings.resume()
 
     def restart(self) -> str | None:
         """Start a fresh copy (which waits for this one to exit) and quit. Returns an error, or None."""
