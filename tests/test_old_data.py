@@ -429,7 +429,7 @@ def test_an_entry_added_at_that_moment_is_not_lost_and_does_not_wait(data, monke
             assert go_on.wait(10)
 
     monkeypatch.setattr(old_data.os, "fsync", slow)
-    threading.Thread(target=data.start, daemon=True).start()
+    threading.Thread(target=data._meetings, daemon=True).start()
     assert busy.wait(10)
     started = time.monotonic()
     app_module.App._remember(False, "Mac", "new words", "New words.")
