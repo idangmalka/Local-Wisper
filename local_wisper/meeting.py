@@ -514,13 +514,15 @@ class MeetingRecorder:
                  on_done: Callable[[Path | None, str], None],
                  on_lost: Callable[[str], None] = lambda label: None,
                  on_instead: Callable[[str], None] = lambda name: None,
-                 on_piece_lost: Callable[[], None] = lambda: None) -> None:
+                 on_piece_lost: Callable[[], None] = lambda: None,
+                 on_date: Callable[[float, float], None] = lambda date, running: None) -> None:
         """on_done(path, message) is called once the notes file is written (path None on failure).
         on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on.
         on_instead(name) is called when this microphone is recorded because the one chosen in Settings can't be.
-        on_piece_lost() is called the first time that a piece could not be written down, nor its sound be kept."""
+        on_piece_lost() is called the first time that a piece could not be written down, nor its sound be kept.
+        on_date(date, running) is called before a piece is kept under this date: when it began, by both clocks."""
         self._cfg, self._stt, self._brain, self._on_done, self._on_lost = cfg, stt, brain, on_done, on_lost
-        self._on_instead, self._on_piece_lost = on_instead, on_piece_lost
+        self._on_instead, self._on_piece_lost, self._on_date = on_instead, on_piece_lost, on_date
         self.instead = ""  # name of the microphone that is recorded instead of the chosen one
         self.lost: dict[str, float] = {}  # "Me" or "Others" -> since when it is not recorded (epoch seconds)
         self._file_lock = threading.Lock()  # for adding to the file while the meeting goes on
@@ -865,6 +867,7 @@ class MeetingRecorder:
     def _keep(self, when: Moment, side: str, samples: np.ndarray) -> None:
         """The speech engine failed on this piece. The line about it is saved first: after a crash in between, the
         file says that something is missing."""
+        self._on_date(when.shown, when.at)
         code = pieces.code_for(when.shown, side)
         self.failed.append((when, side, code))
         try:

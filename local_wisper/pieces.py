@@ -129,6 +129,8 @@ def sweep() -> None:
     sound is deleted: the transcript says that it is lost."""
     try:
         for partial in FOLDER.glob("*.tmp"):
+            if not NAME.fullmatch(partial.name):
+                continue
             try:
                 stat = partial.stat()
                 if _NAME.fullmatch(f"{partial.stem}.wav") and _has_all_sound(str(partial), stat.st_size, stat.st_mtime_ns):

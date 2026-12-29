@@ -95,6 +95,7 @@ def app(monkeypatch, tmp_path):
         notify=lambda *x: None, run_detached=lambda: None, update_menu=lambda: None, stop=lambda: None))
     monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
     monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
+    monkeypatch.setattr(old_data, "CLOCK_FILE", tmp_path / "clock.json")
     monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
     queues = []
 
@@ -146,7 +147,6 @@ def meetings(app, monkeypatch, tmp_path):
 
     clock.install(monkeypatch, meeting_module)
     clock.install(monkeypatch, old_data)
-    monkeypatch.setattr(old_data, "CLOCK_FILE", tmp_path / "clock.json")
     microphone_use, voices = MicrophoneUse(), Voices()
     microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))

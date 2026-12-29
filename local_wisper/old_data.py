@@ -15,87 +15,112 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from .config import DATA_DIR
 
 log = logging.getLogger(__name__)
 
 LOOK_EVERY = 3600.0  # seconds
-CLOCK_FILE = DATA_DIR / "clock.json"  # {"seen": the last date that was believed, "new": a later one that is not yet, or null}
+CLOCK_FILE = DATA_DIR / "clock.json"  # {"last": the date of the last look, "wait": seconds in which nothing may be deleted yet}
 history_lock = threading.Lock()  # held while an entry is added, and for the moment in which the new history replaces the old
 _DAY = 86400.0
-KEEP = 91 * _DAY  # 90 days, and one more: what the app wrote has no time zone, and an hour comes twice in autumn
-_AHEAD = 3 * _DAY  # a clock that is further ahead than this since the app last ran is not believed at once
-_PROOF = 30 * _DAY  # it is, if at least a day later, and within this time, it still goes on from there
-_SLACK = 600.0  # seconds that the PC's clock may gain on the time that really went by while the app runs
+KEEP = 90 * _DAY + 26 * 3600  # what the app wrote has no time zone, and two of those differ by at most 26 hours
+_AHEAD = 3 * _DAY  # how long the app can have been closed without any doubt about the date
+_SLACK = 600.0  # seconds that the PC's clock may differ from the time that really went by
 _NAME_DATE = re.compile(r"\d{8}-\d{6}-\d{6}(?=-)")
 
 
 class Clock:
-    """Says what is too old, but only if the PC's clock can be believed. While the app runs that is held against the
-    time that really went by, sleep included."""
+    """Says what is too old, unless the PC's clock may be wrong. Every jump of the clock starts a wait in which nothing is
+    deleted, and which goes on after a restart. If the clock was behind, what was made then looks older than it is: so the
+    wait is as long as things are kept, and by then it is really that old. Only if the app starts days later than it was
+    last used, as after a holiday, the wait is a day."""
 
-    def __init__(self) -> None:
-        self._seen: float | None = None  # the last date that was believed (seconds since 1970)...
-        self._seen_at: float | None = None  # ...and when that was, by time.monotonic(). None: before this run
-        self._new: float | None = None  # a later date that is not believed yet...
-        self._new_at = 0.0  # ...and since when
+    def __init__(self, history: Path) -> None:
+        self._history = history
+        self._lock = threading.Lock()  # for everything below
+        self._last = 0.0  # what the PC's clock said last (seconds since 1970)
+        self._gap: float | None = None  # the same less time.monotonic(): it changes when the clock jumps. None: not read yet
+        self._wait = 0.0  # seconds that the app still has to run before something may be deleted...
+        self._counted = 0.0  # ...at this moment of time.monotonic()
 
-    def limit(self, history: Path) -> float | None:
-        """What was made before this moment (seconds since 1970) is too old. None if the clock may be wrong: then nothing
-        may be deleted now. OSError if that can't be found out."""
-        now, running = time.time(), time.monotonic()
-        if self._seen is None:
-            self._seen, self._new = _read_clock(history, now)
-            if self._new is not None:
-                self._new_at = running - (now - self._new)
-        ahead = now - self._seen
-        jumped = ahead > _AHEAD if self._seen_at is None else ahead - (running - self._seen_at) > _SLACK
-        if jumped and not self._goes_on(now, running):
-            _write_clock(self._seen, self._new)
-            return None
-        self._seen, self._seen_at, self._new = now, running, None
-        return now - KEEP if _write_clock(now, None) else None  # else the next start would go by an old date
+    def now(self) -> float:
+        """The time (seconds since 1970) for something that gets a date now."""
+        now = time.time()
+        self.check(now, time.monotonic())
+        return now
 
-    def _goes_on(self, now: float, running: float) -> bool:
-        """Whether the new date went on for a day like the time did. If not like the time, the day begins again."""
-        waited = running - self._new_at
-        if self._new is None or not 0 <= waited <= _PROOF or abs(now - self._new - waited) > _SLACK:
-            self._new, self._new_at, waited = now, running, 0.0
-            log.info("The date is much later than it was: nothing old is deleted until it has been so for a day")
-        return waited >= _DAY
+    def check(self, date: float, running: float) -> None:
+        """Something gets this date, of when time.monotonic() was `running`. A jump of the clock is saved first."""
+        with self._lock:
+            try:
+                if self._jumped(date, running):
+                    self._save()
+            except OSError:  # it may be behind, and nobody can say so later
+                self._wait = KEEP
+                log.warning("Could not read what the last date was", exc_info=True)
+
+    def limit(self) -> float | None:
+        """What was made before this moment (seconds since 1970) is too old. None if nothing may be deleted now. OSError if
+        that can't be found out."""
+        with self._lock:
+            now, running = time.time(), time.monotonic()
+            self._jumped(now, running)
+            self._wait = max(0.0, self._wait - (running - self._counted))
+            self._counted = running
+            # If it can't be saved, the next start would know nothing of this.
+            return now - KEEP if self._save() and not self._wait else None
+
+    def _jumped(self, date: float, running: float) -> bool:
+        gap = date - running
+        if self._gap is None:
+            last, wait = _read_clock(self._history, date)
+            closed = date - last
+            jumped, later = closed < -_SLACK, closed > _AHEAD
+            if not jumped and not later:  # that time counts too, but it never proves a new date
+                wait = max(wait - max(closed, 0.0), min(wait, _DAY))
+            self._wait, self._counted = max(self._wait, wait), running
+        else:
+            jumped, later = abs(gap - self._gap) > _SLACK, False
+        self._last, self._gap = date, gap
+        if not jumped and not later:
+            return False
+        # A later date during a long wait can be the end of the time that the clock was behind.
+        self._wait, self._counted = KEEP if jumped or self._wait > _DAY else _DAY, running
+        log.info("The PC's clock jumped: nothing old is deleted for the next %d days", round(self._wait / _DAY))
+        return True
+
+    def _save(self) -> bool:
+        partial = CLOCK_FILE.with_name(CLOCK_FILE.name + ".tmp")
+        try:
+            partial.write_text(json.dumps({"last": self._last, "wait": self._wait}), encoding="utf-8")
+            os.replace(partial, CLOCK_FILE)
+            return True
+        except OSError:
+            log.warning("Could not save the date of this look", exc_info=True)
+            return False
 
 
-def _read_clock(history: Path, now: float) -> tuple[float, float | None]:
+def _read_clock(history: Path, now: float) -> tuple[float, float]:
+    """The last date and the wait. If nothing says what the last date was, the clock may be behind just now."""
     try:
         content = CLOCK_FILE.read_bytes()
     except FileNotFoundError:  # the very first look: the app was last used when the newest entry was made
-        dates = [made for line in _lines(history) if (made := _entry_date(line)) is not None and made <= now]
-        return max(dates, default=0.0), None
+        dates = [made for line in _lines(history) if (made := _entry_date(line)) is not None]
+        return (max(dates), 0.0) if dates else (now, KEEP)
     try:
         read = json.loads(content)
-        seen, new = read["seen"], read["new"]
-        if _is_date(seen) and (new is None or _is_date(new)):
-            return seen, new
+        if _is_time(read["last"]) and _is_time(read["wait"]):
+            return read["last"], read["wait"]
     except (ValueError, TypeError, KeyError, OverflowError):
         pass
     log.warning("The file about the clock is damaged")
-    return 0.0, None
+    return now, KEEP
 
 
-def _is_date(value: object) -> bool:
+def _is_time(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
-
-
-def _write_clock(seen: float, new: float | None) -> bool:
-    partial = CLOCK_FILE.with_name(CLOCK_FILE.name + ".tmp")
-    try:
-        partial.write_text(json.dumps({"seen": seen, "new": new}), encoding="utf-8")
-        os.replace(partial, CLOCK_FILE)
-        return True
-    except OSError:
-        log.warning("Could not save the date of this look", exc_info=True)
-        return False
 
 
 # --- failed recordings and pieces ---
@@ -139,12 +164,18 @@ def _lines(history: Path) -> list[bytes]:
         return []
 
 
-def _entry_date(line: bytes) -> float | None:
+def read_entry(line: bytes) -> dict | None:
+    """The entry in this line, or None if it is damaged."""
     try:
         entry = json.loads(line.decode("utf-8"))
-        return _date(entry["time"], "%Y-%m-%dT%H:%M:%S")
-    except (ValueError, TypeError, KeyError, RecursionError):
+    except (ValueError, RecursionError):
         return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _entry_date(line: bytes) -> float | None:
+    made = (read_entry(line) or {}).get("time")
+    return _date(made, "%Y-%m-%dT%H:%M:%S") if isinstance(made, str) else None
 
 
 def add_entry(history: Path, entry: dict) -> None:
@@ -157,10 +188,10 @@ def add_entry(history: Path, entry: dict) -> None:
         file.write(end + (json.dumps(entry, ensure_ascii=False) + os.linesep).encode("utf-8"))
 
 
-def delete_entries(history: Path, before: float) -> int:
+def delete_entries(history: Path, before: float, stop: Callable[[], bool]) -> int:
     """Delete the entries made before this moment. Returns how many. The other lines stay, letter for letter. The new
     history is written beside the old one, which it replaces at once when it is on the disk: so a crash leaves one of the
-    two, whole. Entries can be added meanwhile."""
+    two, whole. Entries can be added meanwhile. Nothing is replaced once stop() says so."""
     partial = history.with_name(history.name + ".tmp")
     partial.unlink(missing_ok=True)  # left by a crash
     old = _lines(history)
@@ -172,6 +203,8 @@ def delete_entries(history: Path, before: float) -> int:
         _write(partial, "wb", b"".join(kept))
         for _attempt in range(20):
             with history_lock:
+                if stop():
+                    return 0
                 now = history.read_bytes()
                 if not now.startswith(known):
                     log.info("The history was changed by another program just now, so its old entries are deleted later")

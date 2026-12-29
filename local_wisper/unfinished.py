@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import old_data
 from .audio import SAMPLE_RATE, is_silent, to_wav
 from .config import DATA_DIR
 
@@ -56,7 +57,8 @@ def save(samples: np.ndarray, ask: bool, made_at: float) -> Path:
 def load() -> list[tuple[Path, np.ndarray, bool, float]]:
     """(file, samples, whether it was a request, when it was made), oldest first."""
     for marker in FOLDER.glob("*.gone"):
-        forget_when_free(marker.with_suffix(".wav"))
+        if _is_ours(marker):
+            forget_when_free(marker.with_suffix(".wav"))
     _recover()
     found = []
     for path in sorted(FOLDER.glob("*.wav")):
@@ -74,12 +76,11 @@ def load() -> list[tuple[Path, np.ndarray, bool, float]]:
 def _recover() -> None:
     """A crash while saving leaves a .tmp file: use the sound that is in it."""
     for partial in FOLDER.glob("*.tmp"):
-        if partial.with_suffix(".gone").exists():
+        if not _is_ours(partial) or partial.with_suffix(".gone").exists():
             continue
         try:
-            _made_at(partial)
             path = partial.rename(partial.with_suffix(".wav"))  # Windows refuses this while it is still being written
-        except (OSError, ValueError):
+        except OSError:
             continue
         try:
             empty = is_silent(_read(path))
@@ -93,6 +94,10 @@ def _recover() -> None:
             continue
         if empty:
             forget_when_free(path)
+
+
+def _is_ours(path: Path) -> bool:
+    return bool(NAME.fullmatch(path.name)) and old_data.name_date(path.name) is not None
 
 
 def _made_at(path: Path) -> float:

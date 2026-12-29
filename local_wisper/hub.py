@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
-from . import dictionary, lmstudio, settings
+from . import dictionary, lmstudio, old_data, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
@@ -149,13 +149,8 @@ class Hub:
     def _history() -> list[dict]:
         if not HISTORY_FILE.exists():
             return []
-        items = []
-        for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-300:]:
-            try:
-                items.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-        return items[::-1]
+        items = [old_data.read_entry(line) for line in HISTORY_FILE.read_bytes().splitlines()[-300:]]
+        return [item for item in reversed(items) if item is not None]
 
     # --- settings and dictionary pages ---
 

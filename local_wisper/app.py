@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import functools
-import json
 import logging
 import os
 import queue
@@ -76,7 +75,6 @@ class Job:
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
     uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
-    made_in_this_run: float | None = None  # monotonic, when that was. None: before the app started
     settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping, or forgotten: the sound can go
 
 
@@ -99,7 +97,7 @@ class App:
         self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
         self._over = threading.Event()  # set by Quit: nothing old is deleted after it
-        self._clock = old_data.Clock()
+        self._clock = old_data.Clock(HISTORY_FILE)
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
         self.saved_meetings = SavedMeetings(cfg, self._notes_written_again, self.stt, self._before_pieces)
@@ -275,8 +273,7 @@ class App:
 
         def recorded(samples: np.ndarray) -> None:
             job = Job(recording, samples, ask, live, pressed_in, target, held, released_at, time.monotonic(),
-                      time.time() - held)
-            job.made_in_this_run = time.monotonic()
+                      self._clock.now() - held)
             with self._lock:
                 closing = self._closing
                 self._pending.append(job)
@@ -606,10 +603,9 @@ class App:
             return ""
         return text
 
-    @staticmethod
-    def _remember(ask: bool, provider: str, transcript: str, result: str) -> None:
+    def _remember(self, ask: bool, provider: str, transcript: str, result: str) -> None:
         try:
-            old_data.add_entry(HISTORY_FILE, {"time": datetime.now().isoformat(timespec="seconds"),
+            old_data.add_entry(HISTORY_FILE, {"time": datetime.fromtimestamp(self._clock.now()).isoformat(timespec="seconds"),
                                               "mode": "ask" if ask else "dictate", "model": provider,
                                               "heard": transcript, "pasted": result})
         except OSError:
@@ -626,7 +622,7 @@ class App:
 
     def _delete_old(self) -> None:
         try:
-            before = self._clock.limit(HISTORY_FILE)
+            before = self._clock.limit()
         except Exception:
             log.exception("Could not find out what is too old, so nothing is deleted")
             return
@@ -634,45 +630,47 @@ class App:
             return
         for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
                              ("failed recordings", self._delete_old_recordings),
-                             ("failed pieces of meetings", self._delete_old_pieces)):
+                             ("failed pieces of meetings", self.saved_meetings.delete_old_pieces)):
             if self._over.is_set():
                 return
             try:
-                if count := delete(before):
+                if count := delete(before, self._over.is_set):
                     log.info("Deleted after 90 days: %d of the %s", count, what)
             except Exception:
                 log.exception("Could not delete what is too old of the %s", what)
 
-    def _delete_old_pieces(self, before: float) -> int:
-        meeting = self.meeting
-        return self.saved_meetings.delete_old_pieces(before, going_on=meeting.id if meeting else "")
-
-    def _delete_old_recordings(self, before: float) -> int:
+    def _delete_old_recordings(self, before: float, stop: Callable[[], bool]) -> int:
         """All but those that are waiting to be tried again just now, or being tried."""
-        def is_old(job: Job) -> bool:
-            """One made since the start may have a wrong date, so for that the time that went by counts too."""
-            really = job.made_in_this_run is None or time.monotonic() - job.made_in_this_run > old_data.KEEP
-            return job.made_at < before and really and (not job.file or bool(unfinished.NAME.fullmatch(job.file.name)))
-
         files = old_data.files(unfinished.FOLDER, unfinished.NAME, before)  # first: one that fails after this isn't in it
-        with self._lock:
-            old = [job for job in self._failed if is_old(job)]
-            self._failed = [job for job in self._failed if job not in old]
-            for job in old:
+        count = 0
+        for job in list(self._failed):
+            if job.made_at >= before or job.file and not unfinished.NAME.fullmatch(job.file.name):
+                continue
+            with self._lock:
+                if stop():
+                    return count
+                if job not in self._failed:  # it is being tried again since just now
+                    continue
+                self._failed = [other for other in self._failed if other is not job]
                 job.settled = True
-            if old and not self._failed:
-                self.overlay.forget_retry()
-            in_use = {(job.file or unfinished.file_for(job.ask, job.made_at)).stem
-                      for job in [*self._pending, *self._failed]}
-        for job in old:
+                if not self._failed:
+                    self.overlay.forget_retry()
             with self._disk:  # the pipeline may be saving this very one
                 if job.file:
                     unfinished.forget_when_free(job.file)
-        if old:
+            count += 1
+            files = [path for path in files if not job.file or path.stem != job.file.stem]
+        if count:
             self._tray_state("menu")
+        with self._lock:
+            in_use = {(job.file or unfinished.file_for(job.ask, job.made_at)).stem
+                      for job in [*self._pending, *self._failed]}
         # What the app does not offer: leftovers, damaged files, and what another program had open at the last look.
-        loose = {path.with_suffix(".wav") for path in files if path.stem not in in_use} - {job.file for job in old}
-        return len(old) + sum(map(unfinished.forget, sorted(loose)))
+        for path in sorted({path.with_suffix(".wav") for path in files if path.stem not in in_use}):
+            if stop():
+                break
+            count += unfinished.forget(path)
+        return count
 
     # --- meeting notes ---
 
@@ -688,7 +686,8 @@ class App:
                 return False
             try:
                 meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
-                                          self._meeting_side_lost, self._meeting_other_microphone, self._meeting_piece_lost)
+                                          self._meeting_side_lost, self._meeting_other_microphone, self._meeting_piece_lost,
+                                          self._clock.check)
                 meeting.start()
             except Exception:
                 log.exception("Could not start meeting recording")
