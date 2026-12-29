@@ -47,5 +47,7 @@ Merging, updating the daily copy and removing the old one each need the owner's 
   carried out.
 - **Later:**
   - "Tidy the text" should turn off only the clean-up. Today it also turns off requests, notes and questions about meetings.
-  - Settings says the NPU handles only English meetings. It handles any fixed language except Hebrew.
-  - Check meeting accuracy with real speech. The owner sets the limit after the first measurement.
+  - Settings says the NPU handles only English meetings. It handles any fixed language, but Hebrew goes to the
+    graphics chip while a Hebrew model is set.
+  - Check meeting accuracy with real speech. The owner sets the limit after the first measurement. For
+    clear English, an earlier test on public recordings (FLEURS) found 8 wrong words in 100.

@@ -15,7 +15,7 @@ installer. What the first finished version must do is in [docs/FINISH-LINE.md](d
 | Hold `Ctrl+Alt+Win` and say what you want | **Request**: the answer is pasted |
 | Select text, hold `Ctrl+Alt+Win`, say what to change | The result replaces the selection |
 | Hover over the pill and click **Meeting** | A meeting is recorded, and its notes are written when you stop |
-| Double-click the tray icon | The window: meetings, questions about them, history, dictionary and settings |
+| Click the tray icon | The window: meetings, questions about them, history, dictionary and settings |
 
 - Another key pressed in the first second of holding the hotkey cancels the recording, so shortcuts such as `Ctrl+Alt+S`
   still work. After that second, other keys are ignored.
@@ -41,13 +41,14 @@ In the project folder:
 
 ```powershell
 uv sync                          # install
-uv run local-wisper check        # test the speech engine, the microphone and the Mac
+uv run local-wisper check        # test the speech engine and the Mac, and name the default microphone
 uv run local-wisper              # run in this console
-.\scripts\startup.ps1            # or: run now and at every sign-in
-.\scripts\startup.ps1 -Remove    # stop it and remove it from sign-in
+powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1            # or: run now and at every sign-in
+powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1 -Remove    # stop it and remove it from sign-in
 ```
 
-`startup.ps1` ends a running copy by force. Quit it from the tray icon first, or a recording can be lost.
+`startup.ps1` ends a running copy by force, so quit it from the tray icon first, or a recording can be lost. It also makes
+its own folder the one that starts at sign-in: run it only from the copy you use every day.
 
 Settings are in `config.toml`, which explains each one, and in the window. Keys are in `.env`, which is never in git:
 `LM_STUDIO_API_KEY` if LM Studio asks for one, and `ANTHROPIC_API_KEY` only if Claude is the back-up.

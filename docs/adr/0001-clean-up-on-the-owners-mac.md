@@ -6,11 +6,12 @@ words went to other companies. Claude stays in the app as a back-up that is off,
 
 ## Considered Options
 
-Scores are for 18 made-up dictations, measured on 24 December 2026. The 4B was scored with a stricter check than the others.
+Scores are for 18 made-up dictations, measured on 24 December 2026. Times were taken with recordings
+instead of a real microphone, counting 0.05 s for pasting. The 4B was scored with a stricter check than the others.
 
 | Model | Right | Why not |
 |---|---|---|
-| **Qwen3.5 4B on the Mac** | 16 | chosen: 0.8 to 1.2 s for 10 s of speech, everything included |
+| **Qwen3.5 4B on the Mac** | 16 | chosen: 0.8 to 1.2 s for 10 s of speech, from letting go to text |
 | Qwen3.5 35B-A3B on the Mac | 17 | slower: 1.0 to 1.8 s for the same |
 | Claude Haiku 5.5 | 18 | cloud |
 | Superwhisper S1-mini | 16 | cannot do requests, edits or notes |
@@ -18,4 +19,5 @@ Scores are for 18 made-up dictations, measured on 24 December 2026. The 4B was s
 
 ## Consequences
 
-When the Mac is off or slow, dictation gets simple tidying, and there are no notes or answers to requests.
+When the Mac is off or slow, dictation gets simple tidying, requests get no answer, and a
+meeting keeps only its last running summary, if there was one.

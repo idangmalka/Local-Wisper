@@ -15,8 +15,11 @@ To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV)
 uv run local-wisper file speech.wav
 ```
 
+This adds lines to the daily copy's log. It needs an `.env` in the same folder if LM Studio asks for a key.
+
 The scripts in `scripts/` measure real speech: `stt_bench.py` counts wrong words, `diarize_eval.py` checks speaker names,
-and `npu_gpu_bench.py` compares the two chips. Each explains itself at the top. The recordings they need are not in the project.
+and `npu_gpu_bench.py` compares the two chips. Each explains itself at the top. The recordings are not in the project; `tts_clips.ps1` makes
+some with Windows' own voices.
 
 ## Release: update the daily copy
 
@@ -39,7 +42,7 @@ recording that is still being worked on or waiting to be tried again.
 4. Check that nothing is left. This must print nothing (closing can take a while):
 
    ```powershell
-   Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -like '*local_wisper*' | Select-Object ProcessId, CommandLine
+   Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -match 'local_wisper|local-wisper\.exe' | Select-Object ProcessId, CommandLine
    ```
 
    A copy started as administrator may not show here. If a tray icon is still there, do not go on.
@@ -67,7 +70,8 @@ that arrives.
    git -C C:\Users\idang\Apps\Local-Wisper rev-parse HEAD
    ```
 
-3. Get the newest `main`. If a line fails, the rest does not run; do not go on, but go back as below.
+3. Get the newest `main`. If a line fails, the rest does not run; do not go on, but go back as below. Only
+   "Files were changed here" is different: nothing was updated yet.
 
    ```powershell
    & {
@@ -86,7 +90,8 @@ that arrives.
    ```
 
    "Files were changed here" is mostly `config.toml`, because the Settings page writes to it. Those are your own
-   settings: commit them on a branch or note them down, and put them back after the update.
+   settings. Note them down, undo them in that file, and run this step again. Put them back **before step 4**, above all
+   `enabled = false` under `[claude]`: without it, your words go to the Mac.
 
 4. Start it, now and at every sign-in:
 
@@ -105,7 +110,8 @@ that arrives.
 
    Run the check from step 4 of closing again: every line must be of one copy (Windows shows two lines for it, one of
    them with `Apps\Local-Wisper\.venv`). Also look for new errors in `%LOCALAPPDATA%\LocalWisper\local-wisper.log`.
-   `uv run local-wisper check` tests the speech engine and the Mac, and names the microphone.
+   `uv run local-wisper check` tests the speech engine and the Mac, and names the Windows default
+   microphone.
 6. Try one short dictation, one long one, one into the app used most, and one through Jump Desktop.
 
 If something is wrong, go back with the steps below.
@@ -136,16 +142,19 @@ The copies hold private dictations and keys. Delete them once the new version is
 | You see | What it means, and what to do |
 |---|---|
 | "Didn't hear anything" | The microphone named on the pill picked up no sound. Check that it is the right one |
-| "Didn't catch that" | There was sound, but no words were found |
+| "Didn't catch that" | There was sound, but no words were found. The recording is not kept |
 | "Pasted without clean-up" | The Mac did not answer. This is said once. If it names a key, fix it under Settings > Mac key |
 | "Copied, press Ctrl+V to paste" | You had moved to another window. Click where you want the text and press Ctrl+V |
-| "Windows blocks pasting here" | That window runs as administrator. Press Ctrl+V yourself |
+| "Windows blocks pasting here" | That window runs as administrator. Press Ctrl+V yourself, or start Local Wisper as administrator too |
 | "The rest is copied" | You switched windows while text was being typed. Go back and press Ctrl+V |
-| "Speech engine isn't answering", with Retry | The recording is kept. Press Retry, or use the tray menu later |
+| "Couldn't paste" or "Only part was typed" | The whole text is under "Copy last result" in the tray menu |
+| "That selection is too long to edit" | Select less than 20,000 characters |
+| "Speech engine isn't answering", with Retry | The recording is kept while the app runs, and saved when you quit. Press Retry, or use the tray menu later |
 | "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
-| "Transcript saved, but the notes failed" | The Mac was off or slow. The notes cannot be written again from the app yet |
+| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
 
 - **Lemonade keeps coming back** after you close it: quit Local Wisper first.
-- **Both sides of a call are missing words** with headphones on: turn off "Mute the mic while others speak".
+- **Your own words are missing from a meeting** where you talked over someone: with headphones, turn off "Mute the mic while
+  others speak".
 - **The pill is lost:** choose "Reset pill position" in the tray menu.
 - **Anything else:** choose "Open log" in the tray menu. Each dictation has one line that says where the time went.
