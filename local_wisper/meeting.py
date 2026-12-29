@@ -444,7 +444,12 @@ class MeetingRecorder:
         if not wanted:
             return sc.default_microphone()
         # Not the library's own search: it minds capitals, guesses, and takes the last of two with the same name.
-        for device in sc.all_microphones():
+        try:
+            devices = sc.all_microphones()
+        except Exception:  # Windows is just changing its devices
+            log.exception("Could not list the microphones")
+            devices = []
+        for device in devices:
             with contextlib.suppress(Exception):  # it was disconnected just now, so its name can't be read
                 if wanted in plain_name(device.name):
                     chosen = device

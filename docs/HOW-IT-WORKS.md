@@ -29,15 +29,19 @@ not protected: add it. A selection of over 20,000 characters is refused.
 
 - `detect.py` sees which program is using the microphone, and the pill offers to take notes. The list of call apps is in
   that file. Every call is offered once. If it starts while the last meeting's notes are being written, the offer comes when
-  they are done, if the call still goes on. A call is over 30 seconds after its app let go of the microphone, or at once
-  when another call app takes over and no meeting is being recorded. So a next call in the same app within 30 seconds counts
-  as the same call, and is not offered.
+  they are done, if the call still goes on. The offer stays for 20 seconds on
+  the screen, so not behind a dictation, or until the call ends. Every call app has its own call, which is over 30 seconds
+  after it let go of the microphone. So a next call in the same app within 30 seconds counts as the same call, and is not
+  offered. If two apps use the microphone at once, the second is only offered when the first lets go. A recording started
+  from an offer stops when no call app has used the microphone for 30 seconds: it goes on while, for example, a browser
+  still holds it.
 - `meeting.py` records the microphone ("Me") and the speakers (everyone else) separately, and writes them down in pieces of
   about 5 to 22 seconds. Each line is saved as it comes. Pieces with less than about a second of sound, or with only
   a stock phrase such as "okay" or "thank you", are left out: Whisper invents those from noise. The notes are renewed while the meeting goes on and written once
   more at the end.
 - The microphone is the one chosen in Settings, found as in dictation: the first in Windows' list with that text in its
-  name. So of two with the same name, both take the first. If it isn't connected or doesn't open, the Windows default is
+  name. Of two with the same name both take the first, but the two sound libraries may list
+  them in another order, so that can be a different one. If it isn't connected or doesn't open, the Windows default is
   recorded. The pill says which one that is, with a sound, and keeps showing "Other microphone" beside the clock. The window
   and the saved file say it too. If the chosen one comes back, it is used from the next meeting on.
 - While sound plays through the speakers, the microphone is ignored, so nobody is written down twice. With headphones,

@@ -13,6 +13,7 @@ from pretend import me, others, wait
 ZOOM = r"C:\Program Files\Zoom\bin\Zoom.exe"
 TEAMS = "MSTeams_8wekyb3d8bbwe"  # from the Microsoft Store
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+SLACK = r"C:\Program Files\Slack\slack.exe"
 RECORDER = r"C:\Program Files\Audacity\Audacity.exe"
 LOOK = 3  # seconds between two looks
 LIMIT = 30  # seconds without the microphone after which a call is over
@@ -263,6 +264,113 @@ def test_a_call_in_another_app_within_30_seconds_is_a_new_call(m, writing, looke
     m.microphone_use.stop(TEAMS)
     m.microphone_use.wait(LIMIT)
     assert m.offered() == "" and not any("call ended" in message for message in m.told)
+
+
+def both(m, first, second):
+    """The second app starts to use the microphone before the first lets go of it."""
+    m.microphone_use.start(second)
+    m.microphone_use.wait(LOOK)
+    m.microphone_use.stop(first)
+    m.microphone_use.wait(LOOK)
+
+
+@pytest.mark.parametrize("browser_before", [False, True], ids=["", "that was used in the recorded call"])
+@pytest.mark.parametrize("began", ["from the offer", "by hand"])
+def test_a_call_that_overlaps_the_last_one_is_offered(m, writing, began, browser_before):
+    second = CHROME if browser_before else TEAMS
+    call(m)
+    m.app._on_action("take_notes" if began == "from the offer" else "meeting")
+    if browser_before:
+        call(m, CHROME)
+        m.microphone_use.stop(CHROME)
+        m.microphone_use.wait(600)
+    offers = m.app.played.count("offer")
+    writing()
+    both(m, ZOOM, second)
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == ("Chrome" if browser_before else "Teams") and m.app.played.count("offer") == offers + 1
+
+
+def test_of_two_calls_the_one_that_still_goes_on_is_offered(m, writing):
+    m.start()
+    writing()
+    call(m, TEAMS)
+    both(m, TEAMS, CHROME)
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "Chrome" and m.app.played.count("offer") == 1
+
+
+def test_an_offer_changes_to_the_call_that_still_goes_on(m):
+    call(m)
+    both(m, ZOOM, TEAMS)
+    assert m.offered() == "Teams" and m.app.played.count("offer") == 2
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.start(ZOOM)  # back after a moment, while the other goes on, and then alone
+    m.microphone_use.wait(LOOK)
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 2
+
+
+def test_a_call_that_was_turned_down_does_not_hide_another_one(m):
+    call(m, SLACK)
+    m.app._on_action("dismiss_offer")
+    both(m, SLACK, TEAMS)
+    call(m, SLACK)  # back after a moment
+    call(m)
+    assert m.offered() == "Teams"
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "Zoom"
+
+
+@pytest.mark.parametrize("began", ["from the offer", "by hand"])
+def test_an_app_that_was_in_the_recorded_call_is_not_offered_when_it_stays(m, writing, began):
+    call(m)
+    m.app._on_action("take_notes" if began == "from the offer" else "meeting")
+    call(m, CHROME)
+    writing()
+    m.microphone_use.stop(ZOOM)
+    m.microphone_use.wait(LOOK)
+    writing.done()
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 1
+
+
+def test_a_recording_goes_on_through_an_overlap_and_ends_with_the_last_app(m):
+    call(m)
+    m.app._on_action("take_notes")
+    m.room.play(me("the launch is on Monday"))
+    both(m, ZOOM, TEAMS)
+    m.microphone_use.wait(10 * LIMIT)
+    assert recording(m) and m.told == []
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LIMIT - LOOK)
+    assert recording(m)
+    m.microphone_use.wait(LOOK)
+    wait(lambda: len(m.told) == 2, 10)
+    assert m.app.played.count("offer") == 1
+
+
+def test_a_recording_accepted_just_as_another_app_takes_over_goes_on(m, monkeypatch):
+    """The detector looked just before the recording began, and tells that the first app let go just after it."""
+    call(m)
+    ended = m.app.detector._on_end
+
+    def late(*args):
+        m.app._on_action("take_notes")
+        ended(*args)
+
+    monkeypatch.setattr(m.app.detector, "_on_end", late)
+    both(m, ZOOM, TEAMS)
+    monkeypatch.setattr(m.app.detector, "_on_end", ended)
+    m.microphone_use.wait(LIMIT)
+    assert recording(m) and m.told == []
+    m.microphone_use.stop(TEAMS)
+    m.microphone_use.wait(LIMIT)
+    wait(lambda: not recording(m))
 
 
 def test_a_call_that_was_turned_down_is_not_offered_again_after_another_app(m):
