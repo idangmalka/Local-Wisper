@@ -335,7 +335,9 @@ class App:
         if slow:  # opens sound devices or a window, so without the lock
             slow()
         elif action == "dismiss_offer":
-            self._offered_call = None
+            call, self._offered_call = self._offered_call, None
+            if call:
+                call.passed = True
             self.overlay.clear_offer()
 
     def _retry(self, everything: bool = False) -> None:
@@ -701,7 +703,11 @@ class App:
         if meeting is not None:
             return meeting.status == "recording"  # then this call is in it
         self._offered_call = call
-        self.overlay.offer(call.app)
+
+        def ignored() -> None:
+            call.passed = True
+
+        self.overlay.offer(call.app, on_expired=ignored)
         self._sound("offer")
         return True
 

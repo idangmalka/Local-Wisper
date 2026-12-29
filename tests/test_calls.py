@@ -314,6 +314,65 @@ def test_an_offer_changes_to_the_call_that_still_goes_on(m):
     assert m.offered() == "" and m.app.played.count("offer") == 2
 
 
+@pytest.mark.parametrize("before", ["turned down", "took over from the recorded call"])
+def test_a_browser_that_keeps_the_microphone_does_not_hide_the_next_call(m, writing, before):
+    call(m, CHROME if before == "turned down" else ZOOM)
+    if before == "turned down":
+        m.app._on_action("dismiss_offer")
+        m.start()
+    else:
+        m.app._on_action("take_notes")
+        both(m, ZOOM, CHROME)
+    m.microphone_use.wait(LOOK)
+    writing()
+    call(m, TEAMS)
+    writing.done()
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == "Teams" and m.app.played.count("offer") == 2
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.wait(2 * LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 2  # nor the browser again
+
+
+@pytest.mark.parametrize("answer", ["ignored", "turned down"])
+def test_a_browser_whose_offer_was_not_accepted_does_not_hide_the_next_call(m, answer):
+    call(m, CHROME)
+    assert m.offered() == "Chrome"
+    if answer == "ignored":
+        m.ignore_offer()
+    else:
+        m.app._on_action("dismiss_offer")
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == ""
+    call(m, TEAMS)
+    assert m.offered() == "Teams"
+    m.ignore_offer()
+    m.microphone_use.wait(2 * LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 2
+
+
+def test_an_open_offer_is_not_replaced_while_its_call_goes_on(m):
+    call(m)
+    call(m, CHROME)
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "Zoom" and m.app.played.count("offer") == 1
+
+
+@pytest.mark.parametrize("browser", [False, True], ids=["alone", "with a browser in between"])
+@pytest.mark.parametrize("away, offered_again", [(LIMIT - LOOK, False), (LIMIT, True)])
+def test_a_call_that_was_turned_down_may_be_away_for_less_than_30_seconds(m, browser, away, offered_again):
+    call(m)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.stop(ZOOM)
+    m.microphone_use.wait(away - LOOK if browser else away)
+    if browser:
+        call(m, CHROME)
+        m.app._on_action("dismiss_offer")
+        m.microphone_use.stop(CHROME)
+    call(m)  # so it is seen again after 30 seconds, or 33
+    assert m.offered() == ("Zoom" if offered_again else "")
+
+
 def test_a_call_that_was_turned_down_does_not_hide_another_one(m):
     call(m, SLACK)
     m.app._on_action("dismiss_offer")

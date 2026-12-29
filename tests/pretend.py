@@ -702,6 +702,12 @@ class Meetings:
         """The error messages on the pill."""
         return [args[0] for name, args, _kwargs in self.app.overlay.calls if name == "error"]
 
+    def ignore_offer(self):
+        """The offer on the pill runs out without a click."""
+        [*_, run_out] = [kwargs["on_expired"] for name, _args, kwargs in self.app.overlay.calls if name == "offer"]
+        run_out()
+        self.app.overlay.clear_offer()
+
     def offered(self):
         """The app whose call the pill was told to offer notes of, or "" once the app took that back or a meeting
         started. The owner can see it for less long: the real pill also hides an offer by itself after 20 seconds,

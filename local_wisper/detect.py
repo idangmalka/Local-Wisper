@@ -127,6 +127,7 @@ class Call:
     app: str
     last_seen: float  # when its app was last seen using the microphone
     settled: bool = False  # it was offered, or an app in a recorded meeting: never offer it (again)
+    passed: bool = False  # turned down, ignored or recorded: one that was never offered goes before it
 
 
 class CallTracker:
@@ -134,8 +135,8 @@ class CallTracker:
 
     Every call app that uses the mic has a call of its own, remembered until end_after seconds after it was last seen, so
     a brief release (rejoining, switching devices) stays the same call. One of them is `call`, the one the owner is told
-    about. While its app uses the mic the others wait; once it lets go, one that still uses the mic takes its place. Pure
-    logic; the clock is passed in.
+    about. While its app uses the mic the others wait; once it lets go, one that still uses the mic takes its place. If
+    it was turned down, ignored or recorded, one that was never offered takes its place at once. Pure logic; the clock is passed in.
     """
 
     def __init__(self, end_after: float = 30.0) -> None:
@@ -147,18 +148,20 @@ class CallTracker:
         """Feed one snapshot. Returns (call that took the place of `call`, call that ended or lost that place)."""
         apps = {name for user in users if (name := meeting_app(user))}
         before = self.call
-        if not apps:
-            if before is None or now - before.last_seen < self.end_after:
-                return None, None
-            self.call = None
-            return None, before
-        self._calls = {name: call for name, call in self._calls.items()
-                       if call is before or now - call.last_seen < self.end_after}
         for name in apps:
             call = self._calls.setdefault(name, Call(name, now))
             call.last_seen = now
-            call.settled = call.settled or recording
-        if before is not None and before.app in apps:
+            if recording:
+                call.settled = call.passed = True
+        # After that: like the current one, a call that is back at this very look goes on.
+        self._calls = {name: call for name, call in self._calls.items() if now - call.last_seen < self.end_after}
+        if not apps:
+            if before is None or before.app in self._calls:
+                return None, None
+            self.call = None
+            return None, before
+        if before is not None and before.app in apps and not (
+                before.passed and any(not self._calls[name].settled for name in apps)):
             return None, None
         # Prefer one not dealt with yet, then a dedicated meeting app over a browser that also happens to use the mic.
         self.call = min((self._calls[name] for name in apps), key=lambda call: (
