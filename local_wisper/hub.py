@@ -129,6 +129,7 @@ class Hub:
                 "total": since + len(entries),
                 "entries": [{"when": when, "who": who, "text": text} for when, who, text in entries],
                 "notes": meeting.notes,
+                "missing": meeting.missing,
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),

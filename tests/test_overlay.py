@@ -370,6 +370,21 @@ def test_meeting_menu_opens_on_hover(pill):
     assert pill.clicked == ["stop_meeting"]
 
 
+def test_the_meeting_clock_keeps_saying_which_side_is_missing(pill):
+    pill.o.set_meeting(pill.now - 65)
+    pill.o.meeting_lost("No microphone")
+    pill.o.error("Your microphone isn't being recorded")
+    assert pill.run(1).texts() == ["error", "Your microphone isn't being recorded"]
+    assert pill.run(4).texts() == ["01:10", "No microphone"] and pill.has(pill_draw.AMBER)
+    pill.point(*pill.centre())
+    assert pill.run(0.5).texts() == ["01:10", "No microphone", "open_meeting", "", "Open", "stop_meeting", "stop", "Stop"]
+    pill.click("stop_meeting")
+    assert pill.clicked == ["stop_meeting"]
+    pill.o.set_meeting(None)
+    pill.o.set_meeting(pill.now)  # the next meeting has both again
+    assert "No microphone" not in pill.run(0.5).texts()
+
+
 def test_clicks_never_take_focus(pill):
     assert pill.win.send(0x0021, 0, 0) == 3
 

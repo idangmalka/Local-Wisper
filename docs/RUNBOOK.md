@@ -162,6 +162,8 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "That selection is too long to edit" | Select less than 20,000 characters |
 | "Speech engine isn't answering", with Retry | The recording is kept while the app runs, and saved when you quit. Press Retry, or use the tray menu later |
 | "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
+| "Your microphone isn't being recorded" or "The speakers aren't being recorded" | That device failed or was unplugged during a meeting. The other side goes on. Connect it, stop the meeting, wait for its notes and start a new one |
+| "The recording stopped: no microphone or speakers" | Both failed. What was said is saved. Connect them and start a new meeting |
 | "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
 
 - **Lemonade keeps coming back** after you close it: quit Local Wisper first.
