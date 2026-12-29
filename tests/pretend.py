@@ -197,9 +197,15 @@ class Clock:
 
     def __init__(self, start=datetime(2026, 3, 2, 10, 0)):
         self._start, self._samples = start.timestamp(), 0
+        self._changes = []  # (from which sample, seconds the PC's clock is then put forward, or back if below 0)
 
     def time(self):
-        return self._start + self._samples / SAMPLE_RATE
+        changed = sum(seconds for since, seconds in self._changes if self._samples >= since)
+        return self._start + changed + self._samples / SAMPLE_RATE
+
+    def change(self, seconds, after):
+        """Put the PC's clock forward by this, or back if below 0, `after` so many seconds."""
+        self._changes.append((self._samples + round(after * SAMPLE_RATE), seconds))
 
     def monotonic(self):
         return 1000.0 + self._samples / SAMPLE_RATE
@@ -227,10 +233,11 @@ class Sound:
     noise: float = 0.0  # seconds of a noise without words
     at: float | None = None  # seconds after the start of play(); None: after the sound before it
     voice: tuple = ()  # who is speaking, for sound from the speakers
+    volume: float = 1.0
 
 
-def me(words, at=None):
-    return Sound("microphone", words, at=at)
+def me(words, at=None, volume=1.0):
+    return Sound("microphone", words, at=at, volume=volume)
 
 
 VOICE_TONES = (100, 200, 300)  # Hz, below those of the words
@@ -243,8 +250,8 @@ def voice(degrees=0):
     return float(np.cos(angle)), float(np.sin(angle)), 0.0
 
 
-def others(words, at=None, voice=voice()):  # noqa: B008 - never changed
-    return Sound("speakers", words, at=at, voice=voice)
+def others(words, at=None, voice=voice(), volume=1.0):  # noqa: B008 - never changed
+    return Sound("speakers", words, at=at, voice=voice, volume=volume)
 
 
 def noise(seconds, at=None):
@@ -267,6 +274,7 @@ class Room:
         self.echo_late = 0.0  # seconds from the speakers' recording to the microphone hearing it; can be below 0
         self.speakers_first = True
         self.unplugged = set()  # sides that can't be recorded: opening or recording one fails, as in the library
+        self.fails_to_close = False  # an error once the recording is over
         self.words = []  # position -> word; the position decides the tone
         self.before_last = None  # called once, just before the devices give the last piece of what is played
         self._changed = threading.Condition()
@@ -297,7 +305,7 @@ class Room:
         for sound in sounds:
             start = end if sound.at is None else round(sound.at * SAMPLE_RATE)
             wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words, sound.voice)
-            placed.append((start, sound.side, wave_))
+            placed.append((start, sound.side, wave_ * sound.volume))
             end = start + wave_.size + round(self.PAUSE * SAMPLE_RATE)
         length = max(start + w.size for start, _side, w in placed) + round(rest * SAMPLE_RATE)
         tape = np.zeros((2, length), dtype=np.float32)
@@ -410,6 +418,8 @@ class _Device:
 
     def __exit__(self, *_error):
         self._room._close(self._side)
+        if self._room.fails_to_close:
+            raise RuntimeError("Error 0x88890004")
 
     def record(self, numframes):
         return self._room._record(self._side, numframes)
@@ -648,8 +658,7 @@ class Meetings:
 
         def end():
             ending.start()
-            wait(lambda: self.app.meeting.status == "writing")
-            time.sleep(0.02)  # and the devices are told right after that
+            assert self.app.meeting._stop.wait(5)  # the recording has been told; nothing the owner sees shows that
 
         self.room.before_last = end
         self.room.play(*sounds)

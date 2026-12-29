@@ -2,110 +2,202 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections import deque
+from typing import NamedTuple
 
 import numpy as np
 
 from .audio import SAMPLE_RATE
 
-_FRAME = SAMPLE_RATE // 50  # 20 ms: what is decided at once
-# The microphone may hear the speakers up to this many frames (0.24 s) later or earlier than they are recorded: sound
-# takes time to get out of the speakers, above all over Bluetooth, and the two recordings don't run exactly in step.
-_NEAR = 12
-_DIP = 2  # frames; a shorter quiet moment doesn't end a sound
-_RING = 18  # frames (0.36 s) after the speakers in which the walls of a room may still ring
-_AFTER = _NEAR + _DIP  # frames after a block that are needed to decide about it
-_ALIKE = 0.6  # correlation, 0 to 1, from which a sound in the microphone is that of the speakers
-_IN_STEP = SAMPLE_RATE // 20  # a block this close to the end of the one before it follows it directly
-_PATIENCE = 2 * SAMPLE_RATE  # after this long without news from the speakers, they are taken to be quiet
+log = logging.getLogger(__name__)
+
+_FRAME = SAMPLE_RATE // 50  # 20 ms: what is decided at once. The numbers below are in frames.
+_EARLY, _LATE = 12, 30  # the microphone may hear the speakers up to 0.24 s before or 0.6 s after they are recorded
+_BREATH = 12  # a pause of the other side up to this long belongs to their speech
+_DOUBT = 50  # for this long after the speakers, a sound may still be theirs: as long as they were always ignored before
+_AFTER = _EARLY + 2  # what must be known after a block to decide about it
+_BEFORE = _DOUBT + _BREATH  # and before it
+_SAMPLE = 50  # length of the other side's speech that is looked for in the microphone
+_ALIKE = 0.5  # correlation, 0 to 1, from which that is found
+_ALIKE_SHORT = 0.75  # the same for less than 0.3 s of speech, which is more easily like something else
+_SAME = 0.6  # correlation from which a moment in the microphone is the speakers' sound
+_CLICK = 4  # a sound shorter than this is no speech
+_ANSWER = 25  # what isn't the speakers' sound, nor walls that ring, once it lasts this long
+_DRIFT = SAMPLE_RATE // 2000  # samples; two devices don't run at quite the same speed
+_CLEAR = 2.5  # times the steady noise of the room: from there a sound stands out
+_IN_STEP = SAMPLE_RATE // 20  # samples; a block this close to the end of the one before it follows it directly
+_MOST_WAITING = 8  # blocks from the microphone: then the oldest is decided, whatever is known of the speakers
+
+
+class Heard(NamedTuple):
+    start: float  # as given with the block
+    sound: np.ndarray  # what is left of it
+    own: bool = True  # whether some of it is surely not from the speakers
+    clear: bool = True  # whether that is more than the steady noise of the room
 
 
 class EchoFilter:
     """Goes by when a sound was made, not by which side's sound the app gets first.
 
-    While the speakers play, the microphone is silenced. Just before and after that, what it hears can be the speakers or
-    the owner: only what sounds like the speakers is silenced. In doubt it is kept, so that nothing the owner said is lost."""
+    While the speakers play, the microphone is silenced. For a while after that, and just before, it can hear the
+    speakers or the owner: only what is the speakers' sound is silenced. In doubt it is kept, but marked as not sure.
+
+    `now` is the time of a block's end, in seconds, from a clock that never jumps."""
 
     def __init__(self, quiet: float) -> None:
         self._quiet = quiet  # peak below this is no sound
         self._lock = threading.Lock()
-        self._speakers = _Recording()
-        self._microphone = _Recording()
-        self._waiting: list[tuple[int, np.ndarray]] = []  # blocks from the microphone not decided yet
+        self._speakers, self._microphone = _Recording(), _Recording()
+        self._waiting: deque[tuple[int, float, np.ndarray]] = deque()  # not decided yet: (time, start, sound)
+        self._late: int | None = None  # samples from the speakers to the microphone, once known
         self._gone = threading.Event()
+        self._failed = False
 
     def speakers(self, now: float, block: np.ndarray) -> None:
-        """`block` was just recorded from the speakers; `now` is the time (epoch seconds) of its end."""
         with self._lock:
-            self._gone.clear()
-            self._speakers.add(now, block)
+            if self._failed:
+                return
+            try:
+                self._gone.clear()
+                self._speakers.add(now, block)
+            except Exception:
+                self._give_up()
 
     def speakers_gone(self) -> None:
         """No more sound will come from the speakers, so do not wait for it."""
         self._gone.set()
 
-    def microphone(self, now: float, block: np.ndarray) -> list[tuple[float, np.ndarray, bool]]:
-        """The same for the microphone. Returns the blocks that are decided, mostly one that came a little earlier:
-        (time of its start, sound that is left, whether some of that is surely not from the speakers)."""
+    def microphone(self, now: float, start: float, block: np.ndarray) -> list[Heard]:
+        """Returns the blocks that are decided, mostly one that came a little earlier. `start` comes back with it."""
         with self._lock:
-            self._waiting.append((self._microphone.add(now, block), block))
-            done = []
-            while self._waiting:
-                start, block = self._waiting[0]
-                needed = start + block.size + _AFTER * _FRAME
-                heard = self._microphone.end
-                if heard < needed or self._speakers.end < needed and not self._gone.is_set() and heard < needed + _PATIENCE:
-                    break
-                done.append(self._decide(*self._waiting.pop(0)))
-            return done
+            if self._failed:
+                return [Heard(start, block)]
+            self._waiting.append((0, start, block))
+            try:
+                self._waiting[-1] = (self._microphone.add(now, block), start, block)
+            except Exception:
+                self._give_up()
+            return self._decided(rest=False)
 
-    def rest(self) -> list[tuple[float, np.ndarray, bool]]:
-        """The blocks still waiting, once the recording is over. The speakers stop at about the same time."""
-        self._gone.wait(1.0)
+    def rest(self, wait: bool) -> list[Heard]:
+        """The blocks still waiting, once the microphone's recording is over. `wait`: the speakers' is ending too."""
+        if wait:
+            self._gone.wait(1.0)
         with self._lock:
-            done = [self._decide(*block) for block in self._waiting]
-            self._waiting.clear()
-            return done
+            return self._decided(rest=True)
 
-    def _decide(self, start: int, block: np.ndarray) -> tuple[float, np.ndarray, bool]:
-        begin, end = start - _RING * _FRAME, start + block.size + _AFTER * _FRAME
-        microphone = self._microphone.between(begin, end)
-        playing = _without_gaps(self._loud(self._speakers.between(begin, end)), _NEAR)
-        sound = _without_gaps(self._loud(microphone), _DIP)
-        keep = ~playing
-        for edge in np.flatnonzero(np.diff(playing)) + 1:
-            first = last = edge  # the sound that touches the start or the end of what the speakers play
-            if playing[edge]:
-                while first > max(0, edge - _NEAR) and sound[first - 1] and not playing[first - 1]:
-                    first -= 1
-            else:
-                while last < min(len(sound), edge + _NEAR) and sound[last] and not playing[last]:
-                    last += 1
-            if first < last and self._from_speakers(microphone[first * _FRAME:last * _FRAME], begin + first * _FRAME):
-                keep[first:last] = False
-        near = np.convolve(playing, np.ones(_RING + 1 + _NEAR))[_NEAR:_NEAR + len(playing)] > 0
-        inside = slice(_RING, len(keep) - _AFTER)
-        left = block * np.repeat(keep[inside], _FRAME)
-        return start / SAMPLE_RATE, left, bool((sound & keep & ~near)[inside].any())
+    def _is_known(self) -> bool:
+        time, _start, block = self._waiting[0]
+        needed = time + block.size + _AFTER * _FRAME
+        return (len(self._waiting) > _MOST_WAITING
+                or self._microphone.end >= needed and (self._speakers.end >= needed or self._gone.is_set()))
+
+    def _decided(self, rest: bool) -> list[Heard]:
+        done = []
+        while self._waiting:
+            time, start, block = self._waiting[0]
+            heard = Heard(start, block)
+            if not self._failed:
+                try:
+                    if not rest and not self._is_known():
+                        break
+                    heard = Heard(start, *self._decide(time, block))
+                except Exception:
+                    self._give_up()
+            done.append(heard)
+            self._waiting.popleft()
+        return done
+
+    def _give_up(self) -> None:
+        """A recording with the other side in it twice is better than none."""
+        self._failed = True
+        log.exception("Could not take the speakers out of the microphone; going on without that")
+
+    def _decide(self, time: int, block: np.ndarray) -> tuple[np.ndarray, bool, bool]:
+        begin, end = time - _BEFORE * _FRAME, time + block.size + _AFTER * _FRAME
+        microphone, speakers = self._microphone.between(begin, end), self._speakers.between(begin, end)
+        playing = _joined(self._loud(speakers), _BREATH)
+        theirs = np.zeros(len(playing), dtype=bool)
+        late = self._find_late()
+        if late is not None:
+            theirs = self._same(microphone, self._speakers.between(begin - late - _DRIFT, end - late + _DRIFT))
+        sound = self._loud(microphone)
+        if late is not None and late < 0:
+            # What touches the owner's words, just before the speakers play, may still be the owner.
+            theirs &= playing | ~_touching(sound & ~playing & ~theirs, theirs)
+        near = _spread(playing, _EARLY, _DOUBT)
+        # In a noisy room there is always sound. While in doubt, only what stands out from the noise counts.
+        noise = self._microphone.steady()
+        clear = np.ones_like(sound) if noise < self._quiet / 2 else loud_frames(microphone, _CLEAR * noise)
+        gone = playing | theirs | near & ~_spread(clear & ~playing & ~theirs, _BREATH, _BREATH)
+        left = sound & ~gone
+        own = _lasting(left, 2, _CLICK) & ~near
+        distinct = _lasting(left & clear, 2, _CLICK) & ~near
+        if late is not None:
+            distinct |= _lasting(left & clear, 5, _ANSWER)
+        inside = slice(_BEFORE, len(playing) - _AFTER)
+        return block * np.repeat(~gone[inside], _FRAME), bool((own | distinct)[inside].any()), bool(distinct[inside].any())
 
     def _loud(self, samples: np.ndarray) -> np.ndarray:
-        return np.abs(samples).reshape(-1, _FRAME).max(axis=1) >= self._quiet
+        return loud_frames(samples, self._quiet)
 
-    def _from_speakers(self, sound: np.ndarray, start: int) -> bool:
-        """Whether the speakers played this very sound a little earlier or later."""
-        around = _NEAR * _FRAME
-        played = self._speakers.between(start - around, start + sound.size + around)
-        power = np.concatenate(([0.0], np.cumsum(played.astype(np.float64) ** 2)))
-        power = power[sound.size:] - power[:-sound.size] + 1e-6 * sound.size
-        match = np.abs(np.correlate(played, sound, "valid"))
-        return bool((match / np.sqrt(power * np.sum(sound.astype(np.float64) ** 2))).max() >= _ALIKE)
+    def _find_late(self) -> int | None:
+        """How much later than the speakers the microphone hears them, from what they played last."""
+        known = self._microphone.end
+        # Best is speech so long ago that the microphone has heard all of it, however late.
+        # Little speech is not kept to go by: many delays fit one short vowel.
+        late, enough = self._look_for(known - (_LATE + _SAMPLE) * _FRAME, known - _LATE * _FRAME, known)
+        if late is not None and enough:
+            self._late = late
+        if self._late is not None:
+            return self._late
+        return self._look_for(known - (_LATE + _SAMPLE) * _FRAME, known, known)[0]
+
+    def _look_for(self, begin: int, end: int, known: int) -> tuple[int | None, bool]:
+        """The same from what they played then, and whether that was enough to go by for longer."""
+        played = self._speakers.between(begin, end)
+        loud = np.flatnonzero(self._loud(played))
+        if len(loud) < _CLICK:
+            return None, False
+        played = played[loud[0] * _FRAME:(loud[-1] + 1) * _FRAME]
+        first = begin + loud[0] * _FRAME - _EARLY * _FRAME
+        heard = self._microphone.between(first, min(known, first + played.size + (_EARLY + _LATE) * _FRAME))
+        if heard.size < played.size:
+            return None, False
+        size = 2 ** int(np.ceil(np.log2(heard.size)))
+        match = np.fft.irfft(np.fft.rfft(heard, size) * np.conj(np.fft.rfft(played, size)), size)
+        power = np.concatenate(([0.0], np.cumsum(heard.astype(np.float64) ** 2)))
+        power = power[played.size:] - power[:-played.size] + 1e-6 * played.size
+        match = np.abs(match[:len(power)]) / np.sqrt(power * np.sum(played.astype(np.float64) ** 2))
+        best, enough = int(match.argmax()), len(loud) >= 15
+        found = match[best] >= (_ALIKE if enough else _ALIKE_SHORT)
+        return best - _EARLY * _FRAME if found else None, enough
+
+    def _same(self, microphone: np.ndarray, speakers: np.ndarray) -> np.ndarray:
+        """The frames in which the microphone hears the speakers, whose sound is given as late as it hears them, with
+        a little more at both ends."""
+        loud = self._loud(speakers[_DRIFT:-_DRIFT])
+        if not loud.any():
+            return loud
+
+        def together(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+            return np.convolve((a * b).reshape(-1, _FRAME).sum(axis=1) * loud, np.ones(5), "same")
+
+        same = np.zeros_like(loud)
+        for shift in range(2 * _DRIFT + 1):
+            shifted = speakers[shift:shift + microphone.size]
+            limit = _SAME * np.sqrt(together(microphone, microphone) * together(shifted, shifted) + 1e-12)
+            same |= np.abs(together(microphone, shifted)) >= limit
+        return loud & same
 
 
 class _Recording:
-    """The last seconds of one side, by the time they were recorded. Times are in samples since the epoch."""
+    """The last seconds of one side, by the time they were recorded. Times are in samples."""
 
     def __init__(self) -> None:
-        self._blocks: list[tuple[int, np.ndarray]] = []
+        self._blocks: deque[tuple[int, np.ndarray]] = deque(maxlen=24)
         self.end = 0
 
     def add(self, now: float, block: np.ndarray) -> int:
@@ -114,8 +206,12 @@ class _Recording:
         if abs(start - self.end) <= _IN_STEP:
             start = self.end
         self.end = start + block.size
-        self._blocks = [(s, b) for s, b in self._blocks if s > start - 2 * _PATIENCE] + [(start, block)]
+        self._blocks.append((start, block))
         return start
+
+    def steady(self) -> float:
+        """How loud it always is: only a tenth of the time it is quieter."""
+        return float(np.percentile([np.abs(block).reshape(-1, _FRAME).max(axis=1) for _start, block in self._blocks], 10))
 
     def between(self, begin: int, end: int) -> np.ndarray:
         """Silence where nothing is known."""
@@ -127,7 +223,16 @@ class _Recording:
         return sound
 
 
-def _without_gaps(loud: np.ndarray, longest: int) -> np.ndarray:
+def loud_frames(samples: np.ndarray, quiet: float) -> np.ndarray:
+    return np.abs(samples).reshape(-1, _FRAME).max(axis=1) >= quiet
+
+
+def speech_frames(samples: np.ndarray, quiet: float) -> np.ndarray:
+    """The frames that are loud for longer than a click."""
+    return _lasting(loud_frames(samples, quiet), 2, _CLICK)
+
+
+def _joined(loud: np.ndarray, longest: int) -> np.ndarray:
     """The same, with True also in every gap of at most `longest` between two that are."""
     filled = loud.copy()
     at = np.flatnonzero(loud)
@@ -135,3 +240,27 @@ def _without_gaps(loud: np.ndarray, longest: int) -> np.ndarray:
         if after - before - 1 <= longest:
             filled[before:after] = True
     return filled
+
+
+def _spread(mask: np.ndarray, before: int, after: int) -> np.ndarray:
+    """The same, with True also that many frames before and after each that is."""
+    return np.convolve(mask, np.ones(before + 1 + after))[before:before + len(mask)] > 0
+
+
+def _touching(sound: np.ndarray, later: np.ndarray) -> np.ndarray:
+    """The parts of `later` that begin where `sound` ends, or at most 2 frames after that."""
+    touching = np.zeros_like(later)
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], later, [False]))))
+    for first, last in zip(edges[::2], edges[1::2]):
+        touching[first:last] = sound[max(0, first - 3):first].any()
+    return touching
+
+
+def _lasting(loud: np.ndarray, gap: int, shortest: int) -> np.ndarray:
+    """Without the sounds that are shorter than `shortest`. A gap of at most `gap` doesn't end a sound."""
+    joined = _joined(loud, gap)
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], joined, [False]))))
+    for first, last in zip(edges[::2], edges[1::2]):
+        if loud[first:last].sum() < shortest:
+            joined[first:last] = False
+    return joined & loud

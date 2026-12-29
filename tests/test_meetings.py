@@ -6,6 +6,7 @@ import importlib
 import socket
 from datetime import datetime
 
+import numpy as np
 import pytest
 
 from conftest import HOME, OWNER_DATA, OWNER_NOTES, caught
@@ -13,6 +14,7 @@ from local_wisper import config, dictionary
 from local_wisper import meeting as meeting_module
 from local_wisper import overlay, unfinished
 from local_wisper.audio import SAMPLE_RATE
+from local_wisper.echo import EchoFilter
 from local_wisper.stt import Transcriber
 from pretend import full_disk, me, noise, others, wait
 
@@ -63,12 +65,12 @@ def test_a_finished_meeting_is_in_the_window(meetings):
 
 
 def long_speech(words):
-    return " ".join(f"word{i}" for i in range(words))
+    return " ".join(f"word{i % 150}" for i in range(words))  # there are not enough tones for more different ones
 
 
 # 0.3 seconds a word. Speech without a pause is cut when 22 seconds are waiting, so these end just before, at and after
 # the first, second and third cut. 76 words is the case that lost its last two.
-@pytest.mark.parametrize("words", [72, 73, 74, 75, 76, 77, 78, 84, 85, 136, 137, 138, 139, 140, 148, 149, 150])
+@pytest.mark.parametrize("words", [72, 73, 74, 75, 76, 77, 78, 84, 85, 136, 137, 138, 139, 140, 200, 201, 202, 203, 204, 211])
 @pytest.mark.parametrize("side", [me, others])
 def test_long_speech_without_a_pause_loses_no_words(meetings, words, side):
     m = meetings()
@@ -120,7 +122,7 @@ def test_the_transcript_is_in_time_order_when_a_later_remark_is_written_down_fir
 THEIRS, MINE = "we launch the new shop again", "no not on Monday please"
 GAPS = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.45, 0.6, 0.85, 1, 1.3, 2]
 # Seconds after the speakers' recording that the microphone hears the same. Below 0: before.
-LATE = [-0.1, -0.05, 0, 0.05, 0.1, 0.2]
+LATE = [-0.1, -0.05, 0, 0.05, 0.1, 0.2, 0.4, 0.5]
 # If the owner starts before the microphone stops hearing the speakers, or less than this many seconds later, the two can't
 # be told apart. Nothing of the owner may be lost, so the end of the other side's last word can then also be in "Me".
 APART = 0.061
@@ -148,7 +150,10 @@ def test_an_answer_after_any_pause_is_whole_and_in_its_place(talk, late):
     assert lines[::2] == [("Speaker 1", THEIRS)] * len(GAPS) and len(lines) == 2 * len(GAPS)
     for gap, line in zip(GAPS, lines[1::2]):
         can_have_both = late > 0 and gap < late + APART
-        assert line == ("Me", MINE) or can_have_both and line == ("Me", "again " + MINE), gap
+        theirs = {word for word in line[1].split() if word not in MINE.split()}
+        assert line[0] == "Me" and [word for word in line[1].split() if word not in theirs] == MINE.split(), gap
+        assert theirs <= ({"shop", "again"} if late > 0.3 else {"again"} if can_have_both else set()) and (
+            can_have_both or not theirs), gap
 
 
 @pytest.mark.parametrize("late", LATE)
@@ -163,7 +168,9 @@ def test_what_the_owner_says_before_the_other_side_is_whole_and_in_its_place(tal
 @pytest.mark.parametrize("late", LATE)
 def test_a_quick_answer_between_two_remarks(talk, late):
     lines = talk(late, [others(THEIRS, at=0), me(MINE, at=2.1), others("then we wait for next week", at=3.9)])
-    assert [text for who, text in lines if who == "Me"] == [MINE]
+    [mine] = [text for who, text in lines if who == "Me"]
+    # If the microphone still hears the end of the first remark when the answer begins, that end can be in it, as above.
+    assert [word for word in mine.split() if late < 0.3 or word not in ("shop", "again")] == MINE.split()
     assert " ".join(text for who, text in lines if who != "Me") == THEIRS + " then we wait for next week"
 
 
@@ -184,10 +191,9 @@ def test_when_both_talk_at_once_the_owner_is_kept_from_where_the_other_side_stop
     lines = talk(late, *([others(THEIRS, at=0), me(" ".join(words), at=1.8 - 0.3 * n)] for n in over))
     assert lines[::2] == [("Speaker 1", THEIRS)] * len(over)
     for n, (who, text) in zip(over, lines[1::2], strict=True):
-        mine = text.split()
-        if late > 0 and "again" in mine[:2]:  # the end of their last word, as above
-            mine.remove("again")
-        assert (who, mine) == ("Me", words[n:])
+        theirs = {word for word in text.split() if word not in words}
+        assert (who, [word for word in text.split() if word in words]) == ("Me", words[n:])
+        assert theirs <= ({"shop", "again"} if late > 0.3 else {"again"} if late > 0 else set())  # as above
 
 
 @pytest.mark.parametrize("late", LATE)
@@ -195,7 +201,90 @@ def test_when_the_other_side_talks_over_the_owner_the_words_before_that_are_kept
     words = [f"mine{i}" for i in range(12)]
     [mine] = [text for who, text in talk(late, [me(" ".join(words), at=0), others("oh I see", at=1.8)]) if who == "Me"]
     assert [word for word in mine.split() if word in words] == words[:6] + words[9:]
-    assert set(mine.split()) - set(words) == ({"see"} if late > 0 else {"oh"} if late < 0 else set())
+    assert set(mine.split()) - set(words) == ({"I", "see"} if late > 0.3 else {"see"} if late > 0 else {"oh"} if late < 0 else set())
+
+
+@pytest.mark.parametrize("late", LATE)
+@pytest.mark.parametrize("mine, theirs", [(0.2, 1), (1, 0.3), (0.2, 0.5)], ids=["quiet owner", "quiet others", "both"])
+def test_nobody_has_to_be_as_loud_as_the_other(talk, late, mine, theirs):
+    """The microphone hears a tenth of a second of quiet between the two."""
+    lines = talk(late, *([me("I said no", at=0, volume=mine), others(THEIRS, at=1.0 + max(0, -late), volume=theirs),
+                          me(MINE, at=2.9 + abs(late), volume=mine)] for _ in range(2)))
+    assert [text for who, text in lines if who != "Me"] == [THEIRS] * 2
+    assert " ".join(text for who, text in lines if who == "Me") == " ".join(["I said no", MINE] * 2)
+
+
+@pytest.mark.parametrize("change", [-60, 3600, -3600], ids=["a minute back", "an hour on", "an hour back"])
+@pytest.mark.parametrize("after", [1, 2, 3, 6])  # while they talk, just after it, while the owner talks, and in silence
+def test_a_change_of_the_clock_loses_nothing_and_adds_nothing(meetings, change, after):
+    m = meetings()
+    m.start()
+    m.room.play(others(THEIRS, at=0.3), me(MINE, at=2.4), rest=6)
+    m.clock.change(change, after)
+    m.room.play(others(THEIRS, at=0.3), me(MINE, at=2.4), rest=6)
+    times = m.room.play(others(THEIRS, at=0.3), me(MINE, at=2.4))  # shown with the new time, as after a sleep
+    m.stop()
+    lines = m.lines()
+    assert sorted((who, text) for _time, who, text in lines) == [("Me", MINE)] * 3 + [("Speaker 1", THEIRS)] * 3
+    assert (times[0], "Speaker 1", THEIRS) in lines and (times[1], "Me", MINE) in lines
+
+
+def test_an_error_while_closing_the_devices_loses_nothing(meetings):
+    m = meetings()
+    m.room.fails_to_close = True
+    m.start()
+    m.room.play(others(THEIRS, at=0.3), me(MINE, at=2.4))
+    m.stop()
+    assert [(who, text) for _time, who, text in m.lines()] == [("Speaker 1", THEIRS), ("Me", MINE)]
+    assert m.told == ["Meeting notes are ready"]
+
+
+@pytest.mark.parametrize("part", ["_decide", "_is_known", "_find_late"])
+def test_the_microphone_goes_on_when_the_filter_fails(meetings, monkeypatch, part):
+    m = meetings()
+    m.start()
+    m.room.play(me("the first remark is long", at=0.3), rest=6)
+
+    def fail(*_args):
+        raise ValueError("made up")
+
+    monkeypatch.setattr(EchoFilter, part, fail)
+    m.room.play(me("and this is the second", at=0.3), rest=6)
+    m.room.play(me("then comes the third", at=0.3))
+    m.stop()
+    assert [text for _time, who, text in m.lines()] == [
+        "the first remark is long", "and this is the second", "then comes the third"]
+    assert m.app.meeting is None and m.told == ["Meeting notes are ready"]
+
+
+def test_what_stays_for_the_next_piece_is_not_more_sure_than_before(meetings, monkeypatch):
+    """The first 19 seconds are the owner's. The rest may be from the speakers, and is no line of its own."""
+    given = []
+
+    class Unsure(EchoFilter):
+        def _decide(self, time, block):
+            given.append(np.abs(block).max() > 0.012)
+            return block, 0 < sum(given) <= 60, 0 < sum(given) <= 60
+
+    monkeypatch.setattr(meeting_module, "EchoFilter", Unsure)
+    m = meetings()
+    m.engine.noise = "Something made up."
+    m.start()
+    m.room.play(noise(22.8, at=0.3))
+    m.stop()
+    assert len(m.lines()) == 1
+
+
+@pytest.mark.parametrize("before", [[], [others(THEIRS, at=0)]], ids=["alone", "after the other side"])
+@pytest.mark.parametrize("filtered", [True, False], ids=["speakers", "headphones"])
+def test_key_clicks_are_no_line(meetings, before, filtered):
+    m = meetings(meeting_mute_echo=filtered)
+    m.room.headphones = not filtered
+    m.engine.noise = "Something made up."
+    m.start()
+    m.room.play(*before, others("one two three four", at=12), *(noise(0.035, at=1.9 + 0.31 * i) for i in range(21)))
+    m.stop()
+    assert "Me" not in [who for _time, who, _text in m.lines()]
 
 
 def test_walls_that_ring_after_the_other_side_are_no_line_and_not_the_start_of_an_answer(meetings):

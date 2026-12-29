@@ -19,7 +19,7 @@ import numpy as np
 from .audio import SAMPLE_RATE
 from .brain import Brain
 from .config import DATA_DIR, Config
-from .echo import EchoFilter
+from .echo import EchoFilter, Heard, speech_frames
 from .stt import SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -286,37 +286,50 @@ class MeetingRecorder:
 
     def _capture(self, device, label: str) -> None:
         ctypes.windll.ole32.CoInitializeEx(None, 0)
-        blocks: list[np.ndarray] = []
-        count = loud = rest = 0
-        sure = False  # whether it is more than what the microphone may have heard from the speakers
-        chunk_start = 0.0
+        echo = self._echo
+        blocks: list[Heard] = []
+        rest = 0  # quiet blocks at the end
 
         def emit(keep: int = 0) -> None:
-            """Pass on all but the last `keep` blocks, which must be loud. They start the next chunk."""
-            nonlocal blocks, count, loud, sure, chunk_start
-            kept = blocks[len(blocks) - keep:]
-            if loud >= 3 and sure:  # skip chunks with under a second of sound: Whisper invents text for near-silence
-                samples = (np.clip(np.concatenate(blocks[:len(blocks) - keep]), -1, 1) * 32767).astype(np.int16)
-                self._chunks.put((chunk_start, label, samples))
-            chunk_start += (count - keep * _BLOCK) / SAMPLE_RATE
-            blocks, count, loud, sure = kept, keep * _BLOCK, keep, keep > 0
+            """Pass on all but the last `keep` blocks. They start the next chunk."""
+            nonlocal blocks
+            chunk, blocks = blocks[:len(blocks) - keep], blocks[len(blocks) - keep:]
+            samples = np.concatenate([block.sound for block in chunk])
+            loud = speech_frames(samples, _QUIET).reshape(len(chunk), -1).any(axis=1)
+            own = np.array([block.own for block in chunk])
+            # What may be from the speakers counts only at most 3 blocks from what clearly is not.
+            beside = np.convolve([block.clear for block in chunk], np.ones(7))[3:-3] > 0
+            # Skip chunks with under a second of sound, and clicks: Whisper invents text for near-silence.
+            if (loud & (own | beside)).sum() >= 3:
+                samples = (np.clip(samples, -1, 1) * 32767).astype(np.int16)
+                self._chunks.put((chunk[0].start, label, samples))
 
-        def add(start: float, block: np.ndarray, own: bool) -> None:
-            nonlocal count, loud, rest, sure, chunk_start
-            quiet = float(np.abs(block).max()) < _QUIET
-            if not blocks:
-                if quiet:
-                    return  # do not start a chunk with silence
-                chunk_start = start
+        def add(block: Heard) -> None:
+            nonlocal rest
+            quiet = float(np.abs(block.sound).max()) < _QUIET
+            if quiet and not blocks:
+                return  # do not start a chunk with silence
             blocks.append(block)
-            count += block.size
-            loud += not quiet
             rest = rest + 1 if quiet else 0
-            sure = sure or own
-            if quiet and (count >= _MIN_CHUNK or rest >= _DOUBT and not sure):
+            if not any(block.own for block in blocks):
+                if rest >= _DOUBT:
+                    blocks.clear()
+                elif len(blocks) > 2 * _DOUBT:
+                    blocks.pop(0)  # an answer is sure long before that
+            elif len(blocks) * _BLOCK >= _MIN_CHUNK and quiet:
                 emit()
-            elif count >= _MAX_CHUNK:  # no pause for 17 s, so the last blocks are all loud
+            elif len(blocks) * _BLOCK >= _MAX_CHUNK:
                 emit(keep=_KEPT_BACK)
+
+        def finish(wait: bool) -> None:
+            """Whatever ended the recording, pass on what was heard."""
+            if echo and label == "Others":
+                echo.speakers_gone()
+            elif echo:
+                for part in echo.rest(wait):
+                    add(part)
+            if blocks:
+                emit()
 
         try:
             if device is None:
@@ -324,34 +337,24 @@ class MeetingRecorder:
             with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
                 while not self._stop.is_set():
                     block = recorder.record(numframes=_BLOCK)[:, 0]
-                    now = time.time()
-                    if self._echo and label == "Me":
+                    now, start = time.monotonic(), time.time() - _BLOCK / SAMPLE_RATE
+                    if echo and label == "Me":
                         # The microphone hears the speakers too. Without this, everything the other side says would be
                         # transcribed twice.
-                        for part in self._echo.microphone(now, block):
-                            add(*part)
+                        for part in echo.microphone(now, start, block):
+                            add(part)
                         continue
-                    if self._echo:
-                        self._echo.speakers(now, block)
-                    add(now - _BLOCK / SAMPLE_RATE, block, True)
-            if self._echo and label == "Me":
-                for part in self._echo.rest():
-                    add(*part)
-            if blocks:
-                emit()
+                    if echo:
+                        echo.speakers(now, block)
+                    add(Heard(start, block))
+            finish(wait=True)
         except Exception as exc:
-            if self._echo and label == "Others":
-                self._echo.speakers_gone()
             try:
-                if blocks:
-                    emit()  # what was heard before
+                finish(wait=self._stop.is_set())
             finally:
                 if not self._stop.is_set():  # else nothing more was wanted
                     self._side_lost(label)
                 log.error("Meeting capture failed for %s", label, exc_info=exc)  # last: the disk may be slow
-        finally:
-            if self._echo and label == "Others":
-                self._echo.speakers_gone()
 
     def _side_lost(self, label: str) -> None:
         self.lost[label] = when = time.time()

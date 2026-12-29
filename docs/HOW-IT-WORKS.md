@@ -34,12 +34,19 @@ not protected: add it. A selection of over 20,000 characters is refused.
   next piece, so that the end is not a piece too short to write down. Each line is saved as it comes. Pieces with less
   than about a second of sound, or with only a stock phrase such as "okay" or "thank you", are left out: Whisper invents
   those from noise. The notes are renewed while the meeting goes on and written once more at the end.
-- While sound plays through the speakers, the microphone is ignored, so nobody is written down twice (`echo.py`). What it
-  hears up to 0.24 seconds before or after that is left out only if it sounds like the speakers, so a quick answer keeps its
-  start. It goes by when a sound was made, not by which side's sound arrives first. What cannot be told apart is kept: if you
-  start before the microphone stops hearing the speakers, or within 0.06 seconds of that, the end of the other side's
-  last word can also be in your line. What you say while the speakers play is left out. With headphones, turn this off in
-  Settings.
+- While sound plays through the speakers, the microphone is ignored, so nobody is written down twice (`echo.py`). Just
+  after that it can still hear them. From their speech the app learns how much later that is, and leaves out only the
+  moments that sound like them, so a quick answer keeps its start. What it can't tell apart is kept, but in the first
+  second it is no line without something that is clearly not the speakers. If this ever fails, the microphone goes on
+  without it. What you say while the speakers play is left out. With headphones, turn this off in Settings.
+- Not guaranteed, when you use speakers:
+  - If the microphone hears them late, as with Bluetooth, and you answer before that sound has ended, the louder of the two
+    counts: their last word can end up in your line, or a softly spoken first word of yours can be lost. If it hears them early and they begin right after your last
+    word, the start of their first word can end up in your line.
+  - Before the app has heard enough of them to learn the delay, the end of their words can end up in your line.
+  - If the microphone hears them more than 0.6 seconds late, or the times of the two recordings change against each other,
+    the end of what they say can end up as "Me".
+  - In a room with steady loud noise, that noise can still give a made-up line in a pause of a second or more.
 - If the microphone or the speakers can't be recorded, also right at the start, the pill says which with a sound and keeps
   showing it beside the clock. The other side goes on. The window and the saved file say what is missing and from when.
   Without the speakers, the microphone may still hear the other side, whose words are then written down as "Me".
