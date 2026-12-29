@@ -236,18 +236,17 @@ class Room:
     own, which SpeechEngine turns back into that word.
 
     Both sides get their sound in step. The app deals with a moment of the speakers before it gets that moment of the
-    microphone. `speakers_first = False` turns that round, which can happen on a real PC too. The app does not cope
-    with that yet: the first word of the other side then also ends up in a line of "Me". While nothing is played it is
-    quiet."""
+    microphone. `speakers_first = False` turns that round, which can happen on a real PC too. While nothing is played it
+    is quiet."""
 
-    # Seconds between two sounds. The microphone is only back 1 second after the speakers stop, so the first words of
-    # a quicker answer are missing from the transcript.
-    PAUSE = 1.5
+    PAUSE = 1.5  # seconds between two sounds
 
     def __init__(self, clock):
         self.clock = clock
         self.headphones = False  # else the microphone hears the speakers too
+        self.echo_late = 0.0  # seconds from the speakers' recording to the microphone hearing it; can be below 0
         self.speakers_first = True
+        self.broken = ""  # side that can't be recorded
         self.words = []  # position -> word; the position decides the tone
         self.before_last = None  # called once, just before the devices give the last piece of what is played
         self._changed = threading.Condition()
@@ -276,7 +275,7 @@ class Room:
         it. The answer is the time each of them started, as the transcript writes it."""
         placed, end = [], 0
         for sound in sounds:
-            start = end if sound.at is None else round(sound.at / WORD) * round(WORD * SAMPLE_RATE)
+            start = end if sound.at is None else round(sound.at * SAMPLE_RATE)
             wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words, sound.voice)
             placed.append((start, sound.side, wave_))
             end = start + wave_.size + round(self.PAUSE * SAMPLE_RATE)
@@ -285,9 +284,11 @@ class Room:
         for start, side, wave_ in placed:
             tape[0 if side == "speakers" else 1, start:start + wave_.size] += wave_
         if not self.headphones:
-            tape[1] += tape[0] * 0.3
+            late = round(self.echo_late * SAMPLE_RATE)
+            assert not tape[0, :max(0, -late)].any() and not tape[0, length - max(0, late):].any(), "echo cut off"
+            tape[1] += np.roll(tape[0], late) * 0.3
         with self._changed:
-            self._until(lambda: self._heard >= {"microphone", "speakers"} and not self._tape.size)
+            self._until(lambda: self._heard >= {"microphone", "speakers"} - {self.broken} and not self._tape.size)
             began = self.clock.time()
             self._tape = tape
             self._changed.notify_all()
@@ -319,6 +320,8 @@ class Room:
     # The devices
 
     def _open(self, side):
+        if side == self.broken:
+            raise RuntimeError("the device is gone")
         with self._changed:
             self._asking[side] = self._next - 1
             self._changed.notify_all()

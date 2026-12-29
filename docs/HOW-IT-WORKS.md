@@ -34,8 +34,12 @@ not protected: add it. A selection of over 20,000 characters is refused.
   next piece, so that the end is not a piece too short to write down. Each line is saved as it comes. Pieces with less
   than about a second of sound, or with only a stock phrase such as "okay" or "thank you", are left out: Whisper invents
   those from noise. The notes are renewed while the meeting goes on and written once more at the end.
-- While sound plays through the speakers, the microphone is ignored, so nobody is written down twice. With headphones,
-  turn that off in Settings.
+- While sound plays through the speakers, the microphone is ignored, so nobody is written down twice (`echo.py`). What it
+  hears up to 0.24 seconds before or after that is left out only if it sounds like the speakers, so a quick answer keeps its
+  start. It goes by when a sound was made, not by which side's sound arrives first. What cannot be told apart is kept: if you
+  start before the microphone stops hearing the speakers, or within 0.06 seconds of that, the end of the other side's
+  last word can also be in your line. What you say while the speakers play is left out. With headphones, turn this off in
+  Settings.
 - `diarize.py` tells the other voices apart on the PC. It is a best guess. Its 40 MB model is downloaded once.
 - `meeting_qa.py` answers questions about one meeting or all of them, newest first, as many as fit.
 

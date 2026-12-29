@@ -1,6 +1,7 @@
 """A meeting from the click on the pill to the saved file. Only the devices, the speech engine, the Mac, the library
 that tells voices apart and the pill are pretended; the clock runs with the pretend sound."""
 
+import dataclasses
 import importlib
 import socket
 
@@ -10,6 +11,8 @@ from conftest import HOME, OWNER_DATA, OWNER_NOTES, caught
 from local_wisper import config, dictionary
 from local_wisper import meeting as meeting_module
 from local_wisper import overlay, unfinished
+from local_wisper.audio import SAMPLE_RATE
+from local_wisper.stt import Transcriber
 from pretend import me, noise, others, wait
 
 
@@ -93,7 +96,7 @@ def test_a_knock_after_long_speech_adds_no_line(meetings, seconds):
     m = meetings()
     m.engine.noise = "Something made up."
     m.start()
-    m.room.play(me(long_speech(76)), noise(seconds, at=30), noise(seconds, at=40))
+    m.room.play(me(long_speech(76)), noise(seconds, at=30), noise(seconds, at=39.9))
     m.stop()
     assert " ".join(text for _time, _who, text in m.lines()) == long_speech(76)
 
@@ -110,6 +113,117 @@ def test_the_transcript_is_in_time_order_when_a_later_remark_is_written_down_fir
     assert m.lines() == [(long, "Speaker 1", story), (short, "Me", "sorry one question please")]
     assert m.mac.asked == [f"<transcript>\n**[{long}] Speaker 1:** {story}\n\n"
                            f"**[{short}] Me:** sorry one question please\n</transcript>"]
+
+
+# 1.8 and 1.5 seconds. The pretend speech engine writes words that start together in the order of the alphabet.
+THEIRS, MINE = "we launch the new shop again", "no not on Monday please"
+GAPS = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.45, 0.6, 0.85, 1, 1.3, 2]
+# Seconds after the speakers' recording that the microphone hears the same. Below 0: before.
+LATE = [-0.1, -0.05, 0, 0.05, 0.1, 0.2]
+# If the owner starts before the microphone stops hearing the speakers, or less than this many seconds later, the two can't
+# be told apart. Nothing of the owner may be lost, so the end of the other side's last word can then also be in "Me".
+APART = 0.061
+
+
+@pytest.fixture(params=[True, False], ids=["speakers first", "microphone first"])
+def talk(meetings, request):
+    """Plays several short talks in one meeting through speakers, whichever sound the app gets first. Each is a list of
+    sounds, with times from the start of that talk. Gives the lines as (who, words)."""
+    def play(late, *talks):
+        m = meetings()
+        m.room.speakers_first, m.room.echo_late = request.param, late
+        m.start()
+        # Far enough apart to get lines of their own, and not in step with the pieces the app records.
+        m.room.play(*(dataclasses.replace(sound, at=0.35 + 13.13 * i + sound.at)
+                      for i, sounds in enumerate(talks) for sound in sounds), rest=0.5)
+        m.stop()
+        return [(who, text) for _time, who, text in m.lines()]
+    return play
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_an_answer_after_any_pause_is_whole_and_in_its_place(talk, late):
+    lines = talk(late, *([others(THEIRS, at=0), me(MINE, at=1.8 + gap)] for gap in GAPS))
+    assert lines[::2] == [("Speaker 1", THEIRS)] * len(GAPS) and len(lines) == 2 * len(GAPS)
+    for gap, line in zip(GAPS, lines[1::2]):
+        can_have_both = late > 0 and gap < late + APART
+        assert line == ("Me", MINE) or can_have_both and line == ("Me", "again " + MINE), gap
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_what_the_owner_says_before_the_other_side_is_whole_and_in_its_place(talk, late):
+    lines = talk(late, *([me(MINE, at=0), others(THEIRS, at=1.5 + gap)] for gap in GAPS))
+    assert lines[1::2] == [("Speaker 1", THEIRS)] * len(GAPS) and len(lines) == 2 * len(GAPS)
+    for gap, line in zip(GAPS, lines[::2]):
+        can_have_both = late < 0 and gap < -late + APART  # here with the start of their first word
+        assert line == ("Me", MINE) or can_have_both and line == ("Me", MINE + " we"), gap
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_a_quick_answer_between_two_remarks(talk, late):
+    lines = talk(late, [others(THEIRS, at=0), me(MINE, at=2.1), others("then we wait for next week", at=3.9)])
+    assert [text for who, text in lines if who == "Me"] == [MINE]
+    assert " ".join(text for who, text in lines if who != "Me") == THEIRS + " then we wait for next week"
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_the_other_side_alone_is_never_me(talk, late):
+    talks = [[others(f"a{i} b{i} c{i}", at=i * (0.9 + pause)) for i in range(4)]
+             for pause in (0.1, 0.2, 0.3, 0.4, 0.5, 0.8, 1.2, 2)]
+    lines = talk(late, *talks)
+    assert "Me" not in {who for who, _text in lines}
+    assert " ".join(text for _who, text in lines) == " ".join(sound.words for sounds in talks for sound in sounds)
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_when_both_talk_at_once_the_owner_is_kept_from_where_the_other_side_stops(talk, late):
+    """The words over the other side are left out, as Settings explains."""
+    words = [f"mine{i}" for i in range(10)]
+    over = (1, 2, 4, 5)  # words said before the other side stops
+    lines = talk(late, *([others(THEIRS, at=0), me(" ".join(words), at=1.8 - 0.3 * n)] for n in over))
+    assert lines[::2] == [("Speaker 1", THEIRS)] * len(over)
+    for n, (who, text) in zip(over, lines[1::2], strict=True):
+        mine = text.split()
+        if late > 0 and "again" in mine[:2]:  # the end of their last word, as above
+            mine.remove("again")
+        assert (who, mine) == ("Me", words[n:])
+
+
+@pytest.mark.parametrize("late", LATE)
+def test_when_the_other_side_talks_over_the_owner_the_words_before_that_are_kept(talk, late):
+    words = [f"mine{i}" for i in range(12)]
+    [mine] = [text for who, text in talk(late, [me(" ".join(words), at=0), others("oh I see", at=1.8)]) if who == "Me"]
+    assert [word for word in mine.split() if word in words] == words[:6] + words[9:]
+    assert set(mine.split()) - set(words) == ({"see"} if late > 0 else {"oh"} if late < 0 else set())
+
+
+def test_walls_that_ring_after_the_other_side_are_no_line_and_not_the_start_of_an_answer(meetings):
+    """A short noise right after each remark doesn't sound like the speakers, so it is kept, but only for an answer."""
+    m = meetings()
+    m.engine.noise = "Something made up."
+    m.start()
+    remarks = [others(f"a{i}", at=1.2 * i) for i in range(12)]
+    ringing = [noise(0.3, at=1.2 * i + 0.3) for i in range(12)]
+    *_others, began = m.room.play(*remarks, *ringing, me(MINE, at=15.6))  # 1.8 seconds after the last ringing
+    m.stop()
+    assert [(time, text) for time, who, text in m.lines() if who == "Me"] == [(began, MINE)]
+
+
+def test_answers_are_sent_to_the_speech_engine_in_as_few_pieces_as_before(talk, meetings, monkeypatch):
+    sizes = []
+    send = Transcriber.transcribe_meeting
+    monkeypatch.setattr(Transcriber, "transcribe_meeting", lambda self, sound: sizes.append(sound.size) or send(self, sound))
+    talk(0.1, *([others(THEIRS, at=0), me(MINE, at=2.1)] for _ in range(8)))
+    assert len(sizes) == 16 and sorted(sizes)[2] >= 5 * SAMPLE_RATE  # one for each remark; stopping ends the last two
+
+
+def test_the_microphone_goes_on_when_the_speakers_cannot_be_recorded(meetings):
+    m = meetings()
+    m.room.broken = "speakers"
+    m.start()
+    m.room.play(me(MINE))
+    m.stop()
+    assert [(who, text) for _time, who, text in m.lines()] == [("Me", MINE)]
 
 
 def test_the_microphone_is_ignored_while_the_speakers_play(meetings):

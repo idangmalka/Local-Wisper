@@ -19,6 +19,7 @@ import numpy as np
 from .audio import SAMPLE_RATE
 from .brain import Brain
 from .config import DATA_DIR, Config
+from .echo import EchoFilter
 from .stt import SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ _MIN_CHUNK = 5 * SAMPLE_RATE  # after this, cut at the next pause so text shows 
 _MAX_CHUNK = 22 * SAMPLE_RATE  # Whisper works in 30 s windows
 _KEPT_BACK = 10  # blocks (3 s) that stay for the next chunk when speech has no pause, so its end is never a tiny chunk
 _QUIET = 0.012  # block peak below this counts as a pause
+_DOUBT = 4  # quiet blocks (1.2 s) after which sound that may be from the speakers is dropped, if nothing surer came
 _SUMMARY_EVERY = 45.0  # seconds between rolling summaries
 # Whole-chunk outputs Whisper is known to produce from noise rather than speech.
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "okay", "ok", "you", "bye", ""}
@@ -163,7 +165,7 @@ class MeetingRecorder:
         self._chunks: queue.Queue[tuple[float, str, np.ndarray] | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._finisher: threading.Thread | None = None
-        self._others_loud_at = 0.0  # monotonic time system audio was last heard
+        self._echo = EchoFilter(_QUIET) if cfg.meeting_mute_echo else None
         self.entries: list[tuple[float, str, str]] = []  # (epoch seconds, who, text); append-only
         # Names the user gave to labels ("Speaker 1" -> "Dana"). Entries keep the raw label, so
         # later chunks from the same voice get the name too.
@@ -216,45 +218,61 @@ class MeetingRecorder:
     def _capture(self, device, label: str) -> None:
         ctypes.windll.ole32.CoInitializeEx(None, 0)
         blocks: list[np.ndarray] = []
-        count = loud = 0
-        chunk_start = time.time()
+        count = loud = rest = 0
+        sure = False  # whether it is more than what the microphone may have heard from the speakers
+        chunk_start = 0.0
 
         def emit(keep: int = 0) -> None:
             """Pass on all but the last `keep` blocks, which must be loud. They start the next chunk."""
-            nonlocal blocks, count, loud, chunk_start
+            nonlocal blocks, count, loud, sure, chunk_start
             kept = blocks[len(blocks) - keep:]
-            if loud >= 3:  # skip chunks with under a second of sound: Whisper invents text for near-silence
+            if loud >= 3 and sure:  # skip chunks with under a second of sound: Whisper invents text for near-silence
                 samples = (np.clip(np.concatenate(blocks[:len(blocks) - keep]), -1, 1) * 32767).astype(np.int16)
                 self._chunks.put((chunk_start, label, samples))
-            blocks, count, loud = kept, keep * _BLOCK, keep
-            chunk_start = time.time() - count / SAMPLE_RATE
+            chunk_start += (count - keep * _BLOCK) / SAMPLE_RATE
+            blocks, count, loud, sure = kept, keep * _BLOCK, keep, keep > 0
+
+        def add(start: float, block: np.ndarray, own: bool) -> None:
+            nonlocal count, loud, rest, sure, chunk_start
+            quiet = float(np.abs(block).max()) < _QUIET
+            if not blocks:
+                if quiet:
+                    return  # do not start a chunk with silence
+                chunk_start = start
+            blocks.append(block)
+            count += block.size
+            loud += not quiet
+            rest = rest + 1 if quiet else 0
+            sure = sure or own
+            if quiet and (count >= _MIN_CHUNK or rest >= _DOUBT and not sure):
+                emit()
+            elif count >= _MAX_CHUNK:  # no pause for 17 s, so the last blocks are all loud
+                emit(keep=_KEPT_BACK)
 
         try:
             with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
                 while not self._stop.is_set():
                     block = recorder.record(numframes=_BLOCK)[:, 0]
-                    quiet = float(np.abs(block).max()) < _QUIET
-                    if label == "Others":
-                        if not quiet:
-                            self._others_loud_at = time.monotonic()
-                    elif self._cfg.meeting_mute_echo and time.monotonic() - self._others_loud_at < 1.0:
-                        # The speakers are playing: the microphone is hearing them too. Drop it,
-                        # or everything the other side says would be transcribed twice.
-                        block, quiet = np.zeros_like(block), True
-                    if quiet and not blocks:
-                        chunk_start = time.time()  # do not start a chunk with silence
+                    now = time.time()
+                    if self._echo and label == "Me":
+                        # The microphone hears the speakers too. Without this, everything the other side says would be
+                        # transcribed twice.
+                        for part in self._echo.microphone(now, block):
+                            add(*part)
                         continue
-                    blocks.append(block)
-                    count += block.size
-                    loud += not quiet
-                    if count >= _MIN_CHUNK and quiet:
-                        emit()
-                    elif count >= _MAX_CHUNK:  # no pause for 17 s, so the last blocks are all loud
-                        emit(keep=_KEPT_BACK)
-                if blocks:
-                    emit()
+                    if self._echo:
+                        self._echo.speakers(now, block)
+                    add(now - _BLOCK / SAMPLE_RATE, block, True)
+            if self._echo and label == "Me":
+                for part in self._echo.rest():
+                    add(*part)
+            if blocks:
+                emit()
         except Exception:
             log.exception("Meeting capture failed for %s", label)
+        finally:
+            if self._echo and label == "Others":
+                self._echo.speakers_gone()
 
     # --- transcription and notes ---
 
