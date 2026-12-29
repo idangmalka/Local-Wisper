@@ -1,0 +1,55 @@
+# Finish line: the first version
+
+Approved by the owner on 28 December 2026.
+
+## Who it is for
+
+Only the owner, on their PC with their Mac. It needs no installer, accounts or support for other computers.
+
+## What the owner must be able to do
+
+1. **Dictate in English.** Hold the hotkey, speak, and clean text appears at the cursor.
+2. **Get meeting notes in English.** Record a call and get a transcript, a summary and action items, with calls noticed
+   and speakers named.
+
+## It is finished when
+
+- **Dictation:** 10 seconds of speech appears in under 1.5 seconds with no lost words, using the owner's real microphone
+  in the browser, chat apps and Jump Desktop.
+- **Meetings:** automatic tests pass for recording, transcript, notes, noticing calls and speaker names.
+
+Automatic tests use made-up words in place of the speech engine. So the first version can be finished without proof that
+meetings are written down correctly or that real voices are told apart. The owner chose this.
+
+## What is left, in order
+
+1. **Tests.** Run them on GitHub for every pull request, and write the missing meeting tests: normal recording, noticing
+   calls and speaker names.
+2. **Two meeting bugs.**
+   - A second meeting started in the same minute as the first overwrites the first one's file.
+   - If recording the microphone or the speakers fails, only the log says so.
+3. **Keep failed dictations through a crash.** A recording that could not be written down is saved to disk only by **Quit**.
+   Today a crash or a forced stop loses it, and a Windows shutdown probably does too.
+4. **Safer meetings.**
+   - Keep a piece of sound the speech engine could not write down, and try it again. Today it is lost. Only failed pieces
+     are kept.
+   - Write the notes again from a saved transcript, for when the Mac was off.
+   - Use the microphone chosen in Settings. Today meetings always use the Windows default.
+5. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
+   notes stay. Today nothing is deleted by itself.
+6. **Real use.** Update the daily copy, then do the dictation check above.
+7. **Remove the old copy** in `Code\HP-Server\Local-Wisper` and any copy of the data made before the switch.
+
+Merging, updating the daily copy and removing the old one each need the owner's yes.
+
+## Does not hold up the finish
+
+- **In the app already:** requests, questions about meetings, and Hebrew.
+- **Known limit:** many spoken corrections stay as they were said. In a test with made-up sentences, 17 of 40 were
+  carried out.
+- **Later:**
+  - "Tidy the text" should turn off only the clean-up. Today it also turns off requests, notes and questions about meetings.
+  - Settings says the NPU handles only English meetings. It handles any fixed language, but Hebrew goes to the
+    graphics chip while a Hebrew model is set.
+  - Check meeting accuracy with real speech. The owner sets the limit after the first measurement. For
+    clear English, an earlier test on public recordings (FLEURS) found 8 wrong words in 100.

@@ -1,0 +1,160 @@
+# Runbook
+
+## Test
+
+```powershell
+uv run pytest
+```
+
+This takes about a minute and a half. The tests use stand-ins for the microphone, the speech engine and the Mac, and a
+private clipboard. So they do not show how well speech is written down.
+
+To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV), without pasting anything:
+
+```powershell
+uv run local-wisper file speech.wav
+```
+
+This adds lines to the daily copy's log. It needs an `.env` in the same folder if LM Studio asks for a key.
+
+The scripts in `scripts/` measure real speech: `stt_bench.py` counts wrong words, `diarize_eval.py` checks speaker names,
+and `npu_gpu_bench.py` compares the two chips. Each explains itself at the top. The recordings are not in the project; `tts_clips.ps1` makes
+some with Windows' own voices.
+
+## Release: update the daily copy
+
+The app this computer uses every day is in `C:\Users\idang\Apps\Local-Wisper`. It runs the `main` branch. An update
+changes only the program: history, dictionary, sounds and pill position are in `%LOCALAPPDATA%\LocalWisper`, and keys
+are in the folder's own `.env`, which is not in the repository.
+
+Only one copy can run at a time: a second one closes itself. So the running one must really be gone before the other
+is started.
+
+### Closing the running copy properly
+
+Do this before updating and before going back. `startup.ps1` stops a running copy by force, which loses a
+recording that is still being worked on or waiting to be tried again.
+
+1. Finish any dictation. Stop any meeting recording and wait for its notes.
+2. Look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not choose it now: it pastes
+   them wherever the cursor is. Quit saves them for the next start.
+3. Right-click the tray icon and choose **Quit**.
+4. Check that nothing is left. This must print nothing (closing can take a while):
+
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -match 'local_wisper|local-wisper\.exe' | Select-Object ProcessId, CommandLine
+   ```
+
+   A copy started as administrator may not show here. If a tray icon is still there, do not go on.
+5. If there were failed recordings, check that they were saved. Each name is the date and time the recording was made,
+   so go by the times, not by how many there are: an old file may be left over. If one is missing (a full disk, for
+   example), stop and find out why first.
+
+   ```powershell
+   Get-ChildItem "$env:LOCALAPPDATA\LocalWisper\unfinished\*.wav" -ErrorAction SilentlyContinue | Select-Object Name, Length
+   ```
+
+To try saved recordings later: click into an empty note first, then choose it in the tray menu, and check the text
+that arrives.
+
+### Updating
+
+1. Close the running copy as above. Dictation is away from here until step 4.
+2. Copy the program and the shared files, on this computer only, into new folders each time. This also prints the
+   version you have now: keep it for going back.
+
+   ```powershell
+   $time = Get-Date -Format yyyyMMdd-HHmmss
+   Copy-Item -Recurse C:\Users\idang\Apps\Local-Wisper "C:\Users\idang\Apps\Local-Wisper-before-$time"
+   Copy-Item -Recurse "$env:LOCALAPPDATA\LocalWisper" "$env:LOCALAPPDATA\LocalWisper-before-update-$time"
+   git -C C:\Users\idang\Apps\Local-Wisper rev-parse HEAD
+   ```
+
+3. Get the newest `main`. If a line fails, the rest does not run; do not go on, but go back as below. Only
+   "Files were changed here" is different: nothing was updated yet.
+
+   ```powershell
+   & {
+   $ErrorActionPreference = 'Stop'
+   Set-Location C:\Users\idang\Apps\Local-Wisper
+   if (git status --porcelain) { throw 'Files were changed here. Look at them first: git status' }
+   git fetch origin
+   if ($LASTEXITCODE) { throw 'The download failed.' }
+   git switch main
+   if ($LASTEXITCODE) { throw 'Could not switch to main.' }
+   git merge --ff-only origin/main
+   if ($LASTEXITCODE) { throw 'main here is not the same as on GitHub.' }
+   uv sync --locked
+   if ($LASTEXITCODE) { throw 'The installation failed.' }
+   }
+   ```
+
+   "Files were changed here" is mostly `config.toml`, because the Settings page writes to it. Those are your own
+   settings. Note them down, undo them in that file, and run this step again. Put them back **before step 4**, above all
+   `enabled = false` under `[claude]`: without it, your words go to the Mac.
+
+4. Start it, now and at every sign-in:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
+   ```
+
+5. Wait until the tray icon is ready. That mostly takes a few seconds, but the first start can take half a minute. Then
+   check that the running version is the newest one:
+
+   ```powershell
+   Set-Location C:\Users\idang\Apps\Local-Wisper
+   git rev-parse HEAD origin/main    # two times the same
+   git status --porcelain            # nothing, or only config.toml with your own settings
+   ```
+
+   Run the check from step 4 of closing again: every line must be of one copy (Windows shows two lines for it, one of
+   them with `Apps\Local-Wisper\.venv`). Also look for new errors in `%LOCALAPPDATA%\LocalWisper\local-wisper.log`.
+   `uv run local-wisper check` tests the speech engine and the Mac, and names the Windows default
+   microphone.
+6. Try one short dictation, one long one, one into the app used most, and one through Jump Desktop.
+
+If something is wrong, go back with the steps below.
+
+### Going back
+
+1. Close the running copy as above.
+2. Put the version from step 2 of the update back, and start it:
+
+   ```powershell
+   git -C C:\Users\idang\Apps\Local-Wisper switch --detach <the version you kept>
+   uv sync --locked --directory C:\Users\idang\Apps\Local-Wisper
+   powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
+   ```
+
+   If that fails, rename `Apps\Local-Wisper`, copy the `Local-Wisper-before-...` folder to `Apps\Local-Wisper`, and run
+   the last line again. The copy must have the same folder name as before, because the `.venv` in it points there.
+3. Make one short dictation into an empty note, to be sure it works.
+
+What was written down in between stays in the history. Failed recordings are not in it. Leave the shared files as they
+are. Only if one of them is damaged: quit the app, copy the whole current `LocalWisper` folder somewhere first, then put
+back that one file from the copy made before the update. Putting everything back would remove the newer history.
+
+The copies hold private dictations and keys. Delete them once the new version is trusted.
+
+## Common problems
+
+| You see | What it means, and what to do |
+|---|---|
+| "Didn't hear anything" | The microphone named on the pill picked up no sound. Check that it is the right one |
+| "Didn't catch that" | There was sound, but no words were found. The recording is not kept |
+| "Pasted without clean-up" | The Mac did not answer. This is said once. If it names a key, fix it under Settings > Mac key |
+| "Copied, press Ctrl+V to paste" | You had moved to another window. Click where you want the text and press Ctrl+V |
+| "Windows blocks pasting here" | That window runs as administrator. Press Ctrl+V yourself, or start Local Wisper as administrator too |
+| "The rest is copied" | You switched windows while text was being typed. Go back and press Ctrl+V |
+| "Couldn't paste" or "Only part was typed" | The whole text is under "Copy last result" in the tray menu |
+| "That selection is too long to edit" | Select less than 20,000 characters |
+| "Speech engine isn't answering", with Retry | The recording is kept while the app runs, and saved when you quit. Press Retry, or use the tray menu later |
+| "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
+| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
+
+- **Lemonade keeps coming back** after you close it: quit Local Wisper first.
+- **Your own words are missing from a meeting** where you talked over someone: with headphones, turn off "Mute the mic while
+  others speak".
+- **The pill is lost:** choose "Reset pill position" in the tray menu.
+- **Anything else:** choose "Open log" in the tray menu. Each dictation has one line that says where the time went.
