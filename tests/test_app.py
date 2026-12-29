@@ -734,3 +734,4 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
         assert path is None and str(kept) in message and "we start on Monday" in kept.read_text(encoding="utf-8")
     else:
         assert path is None and "could not be saved" in message
+        assert not list((tmp_path / "data").iterdir())  # nor an empty file

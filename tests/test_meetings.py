@@ -3,6 +3,7 @@ that tells voices apart and the pill are pretended; the clock runs with the pret
 
 import importlib
 import socket
+from datetime import datetime
 
 import pytest
 
@@ -148,6 +149,127 @@ def test_quitting_during_a_meeting_still_saves_it(meetings):
     assert m.lines() == [(times[0], "Speaker 1", "one last thing before we go"),
                          (times[1], "Me", "the launch is on Monday")]
     assert m.saved().startswith("# Launch planning\n")
+
+
+TEN = datetime(2026, 3, 2, 10, 0).timestamp()  # when the pretend clock starts
+FIRST, SECOND = "2026-03-02 1000 meeting.md", "2026-03-02 1000 (2) meeting.md"
+
+
+def hold_meeting(m, *sounds):
+    m.start()
+    if sounds:
+        m.room.play(*sounds)
+    m.stop()
+
+
+def test_two_meetings_in_the_same_minute_both_stay(meetings):
+    m = meetings()
+    hold_meeting(m, others("the launch is on Monday"))
+    before = m.saved()
+    m.mac.notes = "# Budget\n\n## Summary\n\nIt is too high."
+    hold_meeting(m, others("the budget is too high"))
+    assert m.clock.time() < TEN + 60 and m.told == ["Meeting notes are ready"] * 2
+    assert [path.name for path in m.files()] == sorted([FIRST, SECOND])
+    assert (m.folder / FIRST).read_text(encoding="utf-8") == before
+
+    state = m.window("state")
+    assert state["meetings"] == [{"id": SECOND, "title": "Budget", "when": TEN},
+                                 {"id": FIRST, "title": "Launch planning", "when": TEN}]
+    assert state["lastFinished"] == SECOND
+    for name, title, words in ((FIRST, "Launch planning", "the launch is on Monday"),
+                               (SECOND, "Budget", "the budget is too high")):
+        shown = m.window("meeting", id=name)
+        assert (shown["title"], shown["when"]) == (title, TEN)
+        assert [entry["text"] for entry in shown["entries"]] == [words]
+        asked = m.ask("meeting", id=name, question="What was said?")
+        assert words in asked and "Mon 2026-03-02 10:00" in asked
+    asked = m.ask("all", question="What was said?")
+    assert "the launch is on Monday" in asked and "the budget is too high" in asked
+
+    m.name(SECOND, "Speaker 1", "Ben")
+    assert m.window("meeting", id=SECOND)["entries"][0]["who"] == "Ben"
+    assert (m.folder / FIRST).read_text(encoding="utf-8") == before
+
+
+def test_a_meeting_without_speech_does_not_take_another_ones_file_away(meetings):
+    m = meetings()
+    hold_meeting(m, me("the launch is on Monday"))
+    before = m.saved()
+    hold_meeting(m)
+    assert m.told[-1] == "Meeting ended: no speech was captured" and m.saved() == before
+
+
+def test_a_meeting_that_cannot_start_leaves_no_file(meetings, monkeypatch):
+    m = meetings()
+    hold_meeting(m, me("the launch is on Monday"))
+    before = m.saved()
+    monkeypatch.setattr(m.room, "default_microphone", lambda: 1 / 0)
+    monkeypatch.setattr(m.room, "default_speaker", lambda: 1 / 0)
+    m.app._on_action("meeting")
+    assert m.window("state")["live"] is None and m.saved() == before
+    assert ("error", ("Couldn't start the meeting recording",), {"retry": False}) in m.app.overlay.calls
+
+
+def test_the_back_up_place_never_loses_a_meeting_either(meetings, tmp_path):
+    m = meetings()
+    data = tmp_path / "data"
+    for i, words in enumerate(("the launch is on Monday", "the budget is too high"), 1):
+        m.start()
+        m.room.play(me(words))
+        m.folder.rename(tmp_path / f"unplugged {i}")
+        m.folder.write_text("in the way")  # so the folder can't be made again either
+        m.stop()
+        m.folder.unlink()
+    assert m.clock.time() < TEN + 60
+    assert m.told == [f"The notes folder can't be written. The transcript is in {data / name}"
+                      for name in (FIRST, SECOND)]
+    assert "the launch is on Monday" in (data / FIRST).read_text(encoding="utf-8")
+    assert "the budget is too high" in (data / SECOND).read_text(encoding="utf-8")
+    assert sorted(path.name for path in data.glob("*meeting*")) == sorted([FIRST, SECOND])
+
+
+OLD = """\
+# Old plans
+
+_2025-11-05 09:30 · 12 min_
+
+## Summary
+
+Speaker 1 books a room.
+
+## Transcript
+
+**[09:30:10] Speaker 1:** we need a room
+
+**[09:30:15] Me:** yes we do
+"""
+
+
+def test_meetings_from_before_keep_working(meetings):
+    m = meetings()
+    m.folder.mkdir(parents=True)
+    old, newer = "2025-11-05 0930 meeting.md", "2026-03-02 0959 meeting.md"
+    for name in (old, newer, FIRST):
+        (m.folder / name).write_text(OLD, encoding="utf-8")
+    hold_meeting(m, me("the launch is on Monday"))  # in the same minute as the last of them
+    assert [path.read_text(encoding="utf-8") for path in m.files() if path.name != SECOND] == [OLD] * 3
+    listed = m.window("state")["meetings"]
+    assert [meeting["id"] for meeting in listed] == [SECOND, FIRST, newer, old]
+    assert listed[-1] == {"id": old, "title": "Old plans", "when": datetime(2025, 11, 5, 9, 30).timestamp()}
+    assert "we need a room" in m.ask("meeting", id=old, question="What was said?")
+    assert m.ask("all", question="What was said?").count("we need a room") == 3
+    m.name(old, "Speaker 1", "Ann")
+    assert (m.folder / old).read_text(encoding="utf-8") == OLD.replace("Speaker 1", "Ann")
+
+
+def test_many_meetings_in_one_minute_are_listed_newest_first(meetings):
+    m = meetings()
+    m.folder.mkdir(parents=True)
+    names = [FIRST, *(f"2026-03-02 1000 ({i}) meeting.md" for i in range(2, 12))]
+    for name in names:
+        (m.folder / name).write_text(OLD, encoding="utf-8")
+    (m.folder / "2026-03-02 1000 (x) meeting.md").write_text(OLD, encoding="utf-8")  # not one of ours
+    assert [meeting["id"] for meeting in m.window("state")["meetings"]] == names[::-1]
 
 
 def test_everything_is_kept_in_the_pretend_home(meetings, tmp_path):

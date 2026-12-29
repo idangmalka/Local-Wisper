@@ -31,6 +31,7 @@ _SUMMARY_EVERY = 45.0  # seconds between rolling summaries
 # Whole-chunk outputs Whisper is known to produce from noise rather than speech.
 _PHANTOMS = {"thank you", "thanks", "thank you very much", "thanks for watching", "okay", "ok", "you", "bye", ""}
 _SUFFIX = " meeting.md"
+_NUMBERED = re.compile(r"(.+) \((\d+)\)")  # the second meeting of a minute is "... 1000 (2) meeting.md"
 _LINE = re.compile(r"^\*\*\[(\d\d:\d\d:\d\d)\] ([^:*]+):\*\* (.*)$")
 
 
@@ -38,6 +39,26 @@ def notes_folder(cfg: Config) -> Path:
     if cfg.meeting_folder:
         return Path(cfg.meeting_folder).expanduser()
     return Path.home() / "Documents" / "Meeting Notes"
+
+
+def _new_file(folder: Path, started: datetime) -> Path:
+    """Make an empty file for a meeting. Its name is still free, also if another meeting began in the same minute."""
+    name, number = f"{started:%Y-%m-%d %H%M}", 1
+    while True:
+        path = folder / f"{name}{f' ({number})' if number > 1 else ''}{_SUFFIX}"
+        try:
+            path.open("x").close()  # fails if the file is there
+            return path
+        except FileExistsError:
+            number += 1
+
+
+def _began(name: str) -> tuple[datetime, int]:
+    """The minute a meeting began and its number within that minute, from its file name. ValueError if it has none."""
+    name = name[: -len(_SUFFIX)]
+    numbered = _NUMBERED.fullmatch(name)
+    name, number = (numbered[1], int(numbered[2])) if numbered else (name, 1)
+    return datetime.strptime(name, "%Y-%m-%d %H%M"), number
 
 
 def _split_title(notes: str) -> tuple[str, str]:
@@ -54,11 +75,16 @@ def list_meetings(cfg: Config) -> list[dict]:
     folder = notes_folder(cfg)
     if not folder.is_dir():
         return meetings
-    for path in sorted(folder.glob(f"*{_SUFFIX}"), reverse=True)[:300]:
+    found = []
+    for path in folder.glob(f"*{_SUFFIX}"):
+        try:
+            found.append((*_began(path.name), path))
+        except ValueError:
+            continue
+    for when, _number, path in sorted(found, reverse=True)[:300]:
         try:
             with path.open(encoding="utf-8") as fh:
                 title = fh.readline().lstrip("# ").strip()
-            when = datetime.strptime(path.name[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
         except (OSError, ValueError):
             continue
         meetings.append({"id": path.name, "title": title or "Meeting", "when": when.timestamp()})
@@ -72,7 +98,7 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
     path = notes_folder(cfg) / meeting_id
     try:
         text = path.read_text(encoding="utf-8")
-        when = datetime.strptime(meeting_id[: -len(_SUFFIX)], "%Y-%m-%d %H%M")
+        when, _number = _began(meeting_id)
     except (OSError, ValueError):
         return None
     head, _, transcript = text.partition("## Transcript")
@@ -173,7 +199,7 @@ class MeetingRecorder:
         self.started_monotonic = time.monotonic()
         folder = notes_folder(cfg)
         folder.mkdir(parents=True, exist_ok=True)
-        self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"
+        self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"  # start() takes another name if this is taken
 
     @property
     def id(self) -> str:
@@ -192,6 +218,7 @@ class MeetingRecorder:
 
         mic = sc.default_microphone()
         loopback = sc.get_microphone(sc.default_speaker().id, include_loopback=True)
+        self.path = _new_file(self.path.parent, self.started)
         self.path.write_text(f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n",
                              encoding="utf-8")
         for device, label in ((mic, "Me"), (loopback, "Others")):
@@ -294,16 +321,22 @@ class MeetingRecorder:
         if not self.entries:
             return None, "Something went wrong with the meeting"
         text = f"# Meeting\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n{self._transcript()}\n"
-        for path in (self.path, DATA_DIR / self.path.name):
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _write_whole(path, text)
-            except OSError:
-                log.exception("Could not save the transcript in %s", path.parent)
-                continue
-            if path == self.path:
-                return path, "The notes failed, but the transcript is saved"
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            _write_whole(self.path, text)
+            return self.path, "The notes failed, but the transcript is saved"
+        except OSError:
+            log.exception("Could not save the transcript in %s", self.path.parent)
+        path = None
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            path = _new_file(DATA_DIR, self.started)
+            _write_whole(path, text)
             return None, f"The notes folder can't be written. The transcript is in {path}"
+        except OSError:
+            log.exception("Could not save the transcript in %s", DATA_DIR)
+            if path is not None:
+                path.unlink(missing_ok=True)  # it is empty
         return None, "The meeting could not be saved. Is the disk full?"
 
     def _write_up(self) -> tuple[Path | None, str]:

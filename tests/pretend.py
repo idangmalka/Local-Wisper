@@ -441,6 +441,7 @@ class Mac:
         self.on = True
         self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
         self.asked = []  # the text of every request for notes
+        self.questions = []  # the text of every question about meetings
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
 
@@ -458,6 +459,8 @@ class Mac:
         system, user = [m["content"] for m in body["messages"]]
         if system == NOTES_SYSTEM:
             self.asked.append(user)
+        elif "<question>" in user:
+            self.questions.append(user)
         text = self.notes if system == NOTES_SYSTEM else "ok"
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
@@ -613,6 +616,14 @@ class Meetings:
         reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/rename", trust_env=False,
                            headers={"X-Token": self.app.hub._token}, json={"id": meeting_id, "from": old, "to": new})
         assert reply.status_code == 200, reply.text
+
+    def ask(self, which, **body):
+        """Ask about meetings in the window: `which` is "meeting" (with its id) or "all". The answer is what the Mac
+        was sent."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/ask/{which}", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json=body)
+        assert reply.status_code == 200, reply.text
+        return self.mac.questions[-1]
 
     def files(self):
         return sorted(self.folder.iterdir()) if self.folder.exists() else []
