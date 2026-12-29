@@ -69,7 +69,8 @@ class Mic:
 
 
 class Jobs(queue.Queue):
-    """The app's queue of recordings. Its worker never ends by itself; END ends it after the test."""
+    """The app's queue of recordings, or of changes to the tray icon. The thread that reads it never ends by itself;
+    END ends it after the test."""
 
     END = object()
 
@@ -631,7 +632,9 @@ class Meetings:
                 for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
 
     def offered(self):
-        """The app whose call the pill offers to take notes of, or "". As on the real pill, a meeting ends the offer."""
+        """The app whose call the pill was told to offer notes of, or "" once the app took that back or a meeting
+        started. The owner can see it for less long: the real pill also hides an offer by itself after 20 seconds,
+        unless the mouse is on it."""
         app = ""
         for name, args, _kwargs in self.app.overlay.calls:
             if name == "offer":

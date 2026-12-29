@@ -126,7 +126,7 @@ def test_an_offer_that_was_not_accepted_goes_away_when_the_call_ends(m):
     call(m)
     m.microphone_use.stop(ZOOM)
     m.microphone_use.wait(LIMIT - LOOK)
-    assert m.offered() == "Zoom"
+    assert m.offered() == "Zoom"  # not taken back yet; the owner still sees it if the mouse is on the pill
     m.microphone_use.wait(LOOK)
     assert m.offered() == "" and m.files() == [] and m.told == []
     call(m)  # the next call is offered again

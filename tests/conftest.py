@@ -4,7 +4,6 @@ import contextlib
 import dataclasses
 import functools
 import os
-import queue
 import shutil
 import sys
 import tempfile
@@ -90,25 +89,33 @@ def app(monkeypatch, tmp_path):
     for name, fake in dict(Recorder=Mic, Transcriber=Speech, Brain=Model, Deliverer=Paste, Overlay=Pill).items():
         monkeypatch.setattr(app_module, name, fake)
     monkeypatch.setattr(app_module, "Hub", lambda a: SimpleNamespace(is_open=True, open=lambda *x: None))
-    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, stop=lambda: None))
+    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, start=lambda: None,
+                                                                              stop=lambda: None))
     monkeypatch.setattr(app_module.pystray, "Icon", lambda *a, **k: SimpleNamespace(
-        notify=lambda *x: None, update_menu=lambda: None, stop=lambda: None))
+        notify=lambda *x: None, run_detached=lambda: None, update_menu=lambda: None, stop=lambda: None))
     monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
     monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
     monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
     queues = []
-    monkeypatch.setattr(app_module, "queue", SimpleNamespace(Queue=lambda: queues.append(Jobs()) or queues[-1],
-                                                             SimpleQueue=queue.SimpleQueue))
-    worker = app_module.App._worker
 
-    def work_until_the_end(self):
-        with contextlib.suppress(Jobs.Ended):
-            worker(self)
+    def make_queue():
+        queues.append(Jobs())
+        return queues[-1]
 
-    monkeypatch.setattr(app_module.App, "_worker", work_until_the_end)
+    def until_the_end(loop):
+        def run(self):
+            with contextlib.suppress(Jobs.Ended):
+                loop(self)
+        return run
+
+    monkeypatch.setattr(app_module, "queue", SimpleNamespace(Queue=make_queue, SimpleQueue=make_queue))
+    for name in ("_worker", "_tray_loop"):
+        monkeypatch.setattr(app_module.App, name, until_the_end(getattr(app_module.App, name)))
     monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
     played = []
     monkeypatch.setattr(app_module.sounds, "play", lambda name, folder=None: played.append(name))
+    monkeypatch.setattr(app_module.sounds, "prepare", lambda folder: None)
+    monkeypatch.setattr(app_module.context, "warm_up", lambda: None)
     monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Notepad"))
     monkeypatch.setattr(app_module.context, "in_front", lambda a: True)
     monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "")
@@ -158,11 +165,8 @@ def meetings(app, monkeypatch, tmp_path):
         meetings = Meetings(whole, clock, room, engine, mac, folder, microphone_use, voices)
         whole.hub.open = lambda meeting_id="": meetings.opened.append(meeting_id)
         whole.played = app.played
-        whole.hub.start()
-        threading.Thread(target=whole._worker, daemon=True).start()
-        if whole.detector is not None:
-            whole.detector.start()
         made.append(whole)
+        whole.run()  # as when the owner starts it; it returns because the pretend pill has nothing to draw
         return meetings
 
     yield start

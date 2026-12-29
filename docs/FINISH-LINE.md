@@ -39,6 +39,8 @@ meetings are written down correctly or that real voices are told apart. The owne
    - Keep a quick answer, and the other side's first word, in the right place. Today the start of an answer within a second
      is lost, and that first word can end up in a line of "Me"
      ([#22](https://github.com/idangmalka/Local-Wisper/issues/22)).
+   - Offer notes for a call that starts while the last meeting's notes are being written. Today it is never offered
+     ([#27](https://github.com/idangmalka/Local-Wisper/issues/27)).
 5. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
    notes stay. Today nothing is deleted by itself.
 6. **Real use.** Update the daily copy, then do the dictation check above.
@@ -54,6 +56,8 @@ Merging, updating the daily copy and removing the old one each need the owner's 
 - **Later:**
   - Quitting during a meeting should not open the window. The meeting is saved, but the page may not load
     ([#23](https://github.com/idangmalka/Local-Wisper/issues/23)).
+  - Two people on the other side who speak soon after each other can share one line and one name
+    ([#28](https://github.com/idangmalka/Local-Wisper/issues/28)).
   - "Tidy the text" should turn off only the clean-up. Today it also turns off requests, notes and questions about meetings.
   - Settings says the NPU handles only English meetings. It handles any fixed language, but Hebrew goes to the
     graphics chip while a Hebrew model is set.

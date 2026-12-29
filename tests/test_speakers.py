@@ -22,9 +22,10 @@ def say(m, *turns):
     wait(lambda: m.window("state")["live"]["total"] == before + len(turns), 10)
 
 
-def live(m):
-    """The lines in the window during a meeting: (who, words), with the names given so far."""
-    state = m.window("state")["live"]
+def live(m, since=0):
+    """The lines in one answer to the window during a meeting: (who, words), with the names in that same answer. The
+    window asks only for the lines after those it has: `since`."""
+    state = m.window("state", since=since)["live"]
     return [(state["aliases"].get(entry["who"], entry["who"]), entry["text"]) for entry in state["entries"]]
 
 
@@ -60,11 +61,13 @@ def test_a_name_given_during_the_meeting_is_on_later_lines_and_in_the_saved_file
     m.start()
     say(m, (ANN, "good morning shall we begin"), (BEN, "yes we are all here"))
     m.name(m.window("state")["live"]["id"], "Speaker 2", "Ben")
+    answer = m.window("state", since=2)["live"]
+    assert answer["entries"] == [] and answer["aliases"] == {"Speaker 2": "Ben"}  # for the lines it has already
     say(m, (BEN, "the launch is on Monday"), (ANN, "then I tell the press"))
     expected = [("Speaker 1", "good morning shall we begin"), ("Ben", "yes we are all here"),
                 ("Ben", "the launch is on Monday"), ("Speaker 1", "then I tell the press")]
-    assert live(m) == expected
-    assert "Ben:** the launch is on Monday" in m.saved()  # already on disk, in case of a crash
+    assert live(m, since=2) == expected[2:] and live(m) == expected
+    wait(lambda: "Ben:** the launch is on Monday" in m.saved())  # already on disk, in case of a crash
     m.stop()
     assert said(m) == expected
     assert "Ben:** the launch is on Monday" in m.mac.asked[-1]  # so the notes can use the name
