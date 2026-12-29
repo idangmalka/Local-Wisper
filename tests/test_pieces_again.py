@@ -1,6 +1,8 @@
 """The button that has the failed pieces of a meeting written down after all: where their words go, and that nothing is
 lost, repeated or changed, whatever happens in between."""
 
+import ctypes
+import os
 import re
 import threading
 import time
@@ -10,7 +12,7 @@ import httpx
 import pytest
 
 from local_wisper import app as app_module
-from local_wisper import pieces, saved_meetings, settings
+from local_wisper import meeting, pieces, saved_meetings, settings
 from pretend import hold, me, others, settled, wait
 from test_failed_pieces import FIRST, LOST, MARK, SECOND, failing, listed, marks, talk
 
@@ -203,7 +205,7 @@ def test_when_it_is_unclear_where_the_transcript_starts_it_says_what_to_do(m):
 
 
 def test_the_sound_stays_until_a_copy_of_the_meeting_is_whole_too(m):
-    copy = "2026-03-02 1001 meeting.md"
+    copy = COPY
     (m.folder / copy).write_text(m.saved(), encoding="utf-8")
     again(m)
     assert listed(m) == {FIRST: 0, copy: 2} and len(m.kept()) == 2
@@ -353,10 +355,82 @@ def test_after_a_crash_the_code_says_whether_the_words_were_saved(m, meetings, m
         assert "The sound of 2 pieces" in after.window("meeting", id=FIRST)["missing"][0]
 
 
+@pytest.fixture
+def locked():
+    """locked(path): another program has the file open and lets nobody else in, until the function it returns is called."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    handles = []
+
+    def unlock():
+        while handles:
+            kernel.CloseHandle(ctypes.c_void_p(handles.pop()))
+
+    def lock(path):
+        handles.append(kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None))
+        with pytest.raises(PermissionError):
+            path.read_bytes()
+        return unlock
+
+    yield lock
+    unlock()
+
+
+COPY = "2026-03-02 1001 meeting.md"
+
+
+def test_no_sound_is_deleted_while_a_transcript_cannot_be_read(m, meetings, locked):
+    (m.folder / COPY).write_text(m.saved(), encoding="utf-8")
+    unlock = locked(m.folder / COPY)
+    again(m)
+    assert marks(m.saved_text(FIRST)) == [] and len(m.kept()) == 2
+    assert m.window("meeting", id=FIRST)["missing"] == []
+    after = meetings()  # the clean-up at the start
+    assert len(after.kept()) == 2
+    unlock()
+    assert "2 pieces are now" in again(after, COPY) and whole(after, COPY) and whole(after)
+
+
+def test_a_file_put_back_with_the_same_time_keeps_its_sound(m, meetings):
+    copy = m.folder / COPY
+    before = m.saved()
+    copy.write_text(before, encoding="utf-8")
+    again(m, COPY)
+    assert listed(m) == {FIRST: 2, COPY: 0}
+    saved = copy.stat().st_mtime_ns
+    copy.write_text(before, encoding="utf-8")
+    os.utime(copy, ns=(saved, saved))
+    again(m)
+    assert len(m.kept()) == 2
+    meeting._codes_in.cache_clear()  # as a restart does
+    assert "2 pieces are now" in again(meetings(), COPY) and whole(m, COPY)
+
+
+def test_a_line_put_back_beside_the_proof_does_not_bring_the_words_twice(m, monkeypatch):
+    line = re.search(MARK, m.saved())[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(pieces, "forget", lambda piece: None)
+        again(m)
+    path = m.folder / FIRST
+    path.write_text(m.saved().replace(f"{SAID[1]}\n", f"{SAID[1]}\n{line}\n"), encoding="utf-8")
+    before = m.saved()
+    assert again(m) == f"1 piece is still not written down. {saved_meetings.NO_PLACE} The sound is kept."
+    assert m.saved() == before and before.count(SAID[1]) == 1
+
+
 def test_another_line_of_the_same_second_is_no_proof(m, meetings):
     path = m.folder / FIRST
     path.write_text(re.sub(MARK, lambda mark: f"**[{mark[1]}] {mark[2]}:** typed by hand", m.saved()), encoding="utf-8")
     assert len(meetings().kept()) == 2
+
+
+def test_nobody_sees_the_codes_under_another_heading_either(m):
+    again(m)
+    (m.folder / FIRST).write_text(m.saved().replace("## Transcript", "## Transkript"), encoding="utf-8")
+    shown = m.window("meeting", id=FIRST)
+    assert SAID[1] in shown["notes"] and "<!--" not in str(shown)
+    asked = m.ask("meeting", id=FIRST, question="Budget?") + m.ask("all", question="Budget?")
+    assert SAID[1] in asked and "<!--" not in asked and "<!--" in m.saved()
 
 
 def test_nobody_sees_the_code_of_a_piece_that_was_written_down(m):

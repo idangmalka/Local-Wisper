@@ -421,7 +421,7 @@ def test_a_meeting_chunk_survives_a_server_that_is_gone(engine):
 def test_a_meeting_does_not_wait_for_every_chunk_when_the_server_will_not_start(engine, monkeypatch):
     engine.boots = False
     ensure = engine.stt.ensure_server
-    monkeypatch.setattr(engine.stt, "ensure_server", lambda: ensure(wait=0.2))
+    monkeypatch.setattr(engine.stt, "ensure_server", lambda background: ensure(wait=0.2))
     for _ in range(3):
         with pytest.raises(SpeechError):
             engine.stt.transcribe_meeting(speech(1))
@@ -554,7 +554,7 @@ def test_an_engine_that_crashes_on_every_meeting_chunk_is_not_started_for_each(e
 def test_an_old_failure_does_not_cost_a_meeting_chunk_after_a_recovery(engine, monkeypatch):
     engine.boots = False
     ensure = engine.stt.ensure_server
-    monkeypatch.setattr(engine.stt, "ensure_server", lambda: ensure(wait=0.2))
+    monkeypatch.setattr(engine.stt, "ensure_server", lambda background: ensure(wait=0.2))
     with pytest.raises(SpeechError):
         engine.stt.transcribe_meeting(speech(1))
     monkeypatch.setattr(engine.stt, "ensure_server", ensure)
@@ -687,6 +687,65 @@ def test_a_request_that_gives_way_frees_the_engine_and_closes_its_connection():
         assert transcriber.transcribe_final(speech(1)) == "Hello" and gone.is_set()
         trying.join(5)
         assert ended == ["gave way"]
+
+
+def test_a_request_that_gives_way_while_connecting_is_never_sent(monkeypatch):
+    """Also if the dictation is over by the time the connection is there."""
+    connecting, go_on, dictating, real = threading.Event(), threading.Event(), threading.Event(), socket.create_connection
+
+    def slowly(*args, **kwargs):
+        connecting.set()
+        assert go_on.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", slowly)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(5)
+        transcriber, ended = Transcriber(Config(server=f"http://127.0.0.1:{server.getsockname()[1]}/v1")), []
+
+        def piece():
+            try:
+                transcriber.transcribe_meeting(speech(1), give_way=dictating.is_set)
+            except GaveWay:
+                ended.append("gave way")
+
+        trying = threading.Thread(target=piece, daemon=True)
+        trying.start()
+        assert connecting.wait(5)
+        dictating.set()
+        trying.join(5)
+        assert ended == ["gave way"]
+        dictating.clear()
+        go_on.set()
+        caller, _address = server.accept()
+        with caller:
+            caller.settimeout(5)
+            assert caller.recv(65536) == b""  # closed without a word
+
+
+def test_a_request_that_gave_way_while_it_waited_for_its_turn_is_not_begun(monkeypatch):
+    transcriber, dictating = Transcriber(Config(language="en")), threading.Event()
+    monkeypatch.setattr(transcriber, "_post", lambda *args, **kwargs: pytest.fail("the engine was asked"))
+    lock, ended = transcriber._lock_for(transcriber._cfg.stt_model), []
+
+    def piece():
+        with pytest.raises(GaveWay):
+            transcriber.transcribe_wav(b"", give_way=dictating.is_set)
+        ended.append(True)
+
+    with lock:
+        trying = threading.Thread(target=piece, daemon=True)
+        trying.start()
+        dictating.set()
+    trying.join(5)
+    assert ended
+
+
+def test_after_quit_a_piece_tried_again_does_not_start_the_engine(engine):
+    engine.stt.stop_background()
+    with pytest.raises(SpeechError):
+        engine.stt.transcribe_meeting(speech(1), give_way=lambda: False)
+    assert engine.starts == 0
 
 
 def test_a_meeting_keeps_the_stock_words_when_the_hebrew_model_is_slow(engine, monkeypatch):

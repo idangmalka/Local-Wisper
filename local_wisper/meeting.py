@@ -159,19 +159,21 @@ class FailedPieces(NamedTuple):
         return said
 
 
-def failed_pieces(cfg: Config) -> FailedPieces:
+def failed_pieces(cfg: Config, fresh: bool = False) -> FailedPieces:
+    """`fresh`: read every file now. To delete a sound, the time of a file is not enough: an old copy can have the same."""
     try:
         kept = pieces.kept()
     except OSError:
         log.debug("Could not list the failed pieces of meetings", exc_info=True)  # the window asks every second
         return FailedPieces(None, {}, [], Counter())
     failed = FailedPieces({piece.code for piece in kept}, {}, [], Counter())
-    codes = {path.name: _codes(path) for *_when, path in _files(cfg)} if kept else {}
+    codes = {path.name: _codes(path, fresh) for *_when, path in _files(cfg)} if kept else {}
+    unread = None in codes.values()  # such a file may need any of the sounds
     for piece in kept:
-        waits_in = [name for name, (missing, _written) in codes.items() if piece.code in missing]
+        waits_in = [name for name, found in codes.items() if found and piece.code in found[0]]
         for name in waits_in:
             failed.waiting.setdefault(name, []).append(piece)
-        if waits_in:
+        if waits_in or unread:
             continue
         if any(piece.code in written for _missing, written in codes.values()):
             failed.written.append(piece)
@@ -180,12 +182,13 @@ def failed_pieces(cfg: Config) -> FailedPieces:
     return failed
 
 
-def _codes(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """The codes in the transcript of this file: of missing pieces, and of those written down after all."""
+def _codes(path: Path, fresh: bool) -> tuple[frozenset[str], frozenset[str]] | None:
+    """The codes in the transcript of this file: of missing pieces, and of those written down after all. None if it can't
+    be read."""
     try:
-        return _codes_in(path, _saved(path))
+        return _codes_in.__wrapped__(path, "") if fresh else _codes_in(path, _saved(path))
     except (OSError, ValueError):
-        return frozenset(), frozenset()
+        return None
 
 
 @functools.lru_cache(maxsize=1000)  # the window asks every second
@@ -262,7 +265,7 @@ def load_meeting(cfg: Config, meeting_id: str, failed: FailedPieces | None = Non
         return None
     try:
         saved = _saved(path)
-        text = path.read_text(encoding="utf-8")
+        text = _without_proof(path.read_text(encoding="utf-8"))
         when, _number = _began(meeting_id)
     except (OSError, ValueError):
         return None
@@ -351,10 +354,10 @@ def _in_notes(notes: str, old: str, new: str) -> str:
 
 def with_piece(text: str, piece: pieces.Piece, words: str) -> str | None:
     """The meeting file with these words of a piece instead of the line about it, or without that line if there are no
-    words. None unless that line is in the transcript exactly once."""
+    words. None unless that line is in the transcript exactly once, and the proof that they were saved is not."""
     head, transcript = _parts(text)
     found = [match for match in _PIECE.finditer(transcript) if match[3] == piece.code]
-    if len(found) != 1:
+    if len(found) != 1 or _WRITTEN.format(piece.code) in transcript:
         return None
     line_end = "\r\n" if "\r\n" in text else "\n"
     before, after = transcript[:found[0].start()], transcript[found[0].end():]
@@ -383,7 +386,11 @@ def text_for_notes(text: str) -> str:
 
 def _without_codes(transcript: str) -> str:
     """For the model: silence could be taken for an answer, but the codes say nothing."""
-    return re.sub(rf"\s*{_WRITTEN_CODE.pattern}", "", _PIECE.sub(r"[\1] \2: (not written down)", transcript))
+    return _without_proof(_PIECE.sub(r"[\1] \2: (not written down)", transcript))
+
+
+def _without_proof(text: str) -> str:
+    return re.sub(rf"\s*{_WRITTEN_CODE.pattern}", "", text)
 
 
 def title_apart(text: str) -> tuple[str, list[str]]:

@@ -29,7 +29,8 @@ CHANGED = "The meeting's file was changed in the meantime. Try again."
 GONE = "The meeting's file was deleted or moved."
 UNSAVED = "The file can't be saved. Is the disk full, or the file open in another program?"
 MEETING_FIRST = "A meeting is being recorded or its notes are being written, and that comes first. Try again when it is done."
-NO_PLACE = "The line about it is not in the transcript exactly once, so nothing was filled in."
+NO_PLACE = ("The line about it is not in the transcript exactly once, or its words were filled in before, so nothing was "
+            "filled in.")
 UNREACHABLE = "The sound can't be reached just now. Try again in a moment."
 NOTES_TOO = " The notes did not change: have them written again to include this."
 CLOSED = "Local Wisper was closed."
@@ -304,7 +305,7 @@ class SavedMeetings:
 
     def _delete_written(self) -> None:
         """Delete the sounds whose words are in a transcript, as the files on the disk say."""
-        for piece in failed_pieces(self._cfg).written:
+        for piece in failed_pieces(self._cfg, fresh=True).written:
             pieces.forget(piece)
 
     def clear_up(self) -> None:
