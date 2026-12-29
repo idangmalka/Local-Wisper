@@ -29,6 +29,7 @@ A dictation and meeting-notes app for Windows, used every day by its one owner.
 - `scripts/startup.ps1` ends the running app by force and makes the folder it is in the one that starts at sign-in. Run it
   only from the daily copy, as part of an approved update.
 - Run all tests before asking for a merge, and show the result.
-- Aim: no dictation is lost. A failed recording is only in memory until **Quit** saves it, so close the app with Quit.
+- Aim: no dictation is lost. A failed recording is saved to disk at once, but one that is still being recorded or written
+  down is only in memory, so close the app with **Quit**.
 - Write messages to the user in short, plain words.
 - Each fact lives in one document. Change that document in the same pull request as the code.

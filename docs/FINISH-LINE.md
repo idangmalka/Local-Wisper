@@ -33,8 +33,8 @@ Finished steps stay in this list. A step is finished when all its tickets are cl
      ([#11](https://github.com/idangmalka/Local-Wisper/issues/11)).
    - If recording the microphone or the speakers fails, the pill, the window and the saved meeting say so
      ([#12](https://github.com/idangmalka/Local-Wisper/issues/12)).
-3. **Keep failed dictations through a crash** ([#13](https://github.com/idangmalka/Local-Wisper/issues/13)). A recording that could not be written down is saved to disk only by **Quit**.
-   Today a crash or a forced stop loses it, and a Windows shutdown probably does too.
+3. **Keep failed dictations through a crash** ([#13](https://github.com/idangmalka/Local-Wisper/issues/13)). Done: they are saved as soon as
+   they fail.
 4. **Safer meetings.**
    - Keep a piece of sound the speech engine could not write down, and try it again. Only failed pieces are kept
      ([#16](https://github.com/idangmalka/Local-Wisper/issues/16),

@@ -40,6 +40,7 @@ DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dict
 MEANT_SECONDS = 1.0  # say "nothing heard" only after holding this long: shorter ones are mostly accidents
 QUIT_WAIT = 15.0  # on quit, how long dictations already spoken may take to be pasted; the rest are kept for later
 DELIVERY_STOP_WAIT = 8.0  # ...and how long one that is being typed may take to stop
+FORGET_WAIT = 1.0  # how long another program may keep a recording open before "Forget" says it could not delete it
 MAX_CLIPBOARD_CHARS = 50_000
 MAX_SELECTION_CHARS = 20_000
 _COLORS = {"idle": "#8a8f98", "recording": "#e5484d", "working": "#f5a524", "error": "#7d1d20"}
@@ -70,11 +71,12 @@ class Job:
     recorded_at: float  # monotonic, when the last sound had arrived
     made_at: float  # seconds since 1970, to keep recordings in order across a restart
     fresh: bool = True  # failed since the last dictation that worked: the pill's Retry means these
-    saved: Path | None = None  # its sound file, if it outlived a restart
+    file: Path | None = None  # its sound file, from the moment it failed. Perhaps only a part of it is on disk...
+    saved: bool = False  # ...unless this says that all of it is
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
     uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
-    settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping: the sound can go
+    settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping, or forgotten: the sound can go
 
 
 class App:
@@ -93,6 +95,7 @@ class App:
         self._offline = ""  # why the last dictation went without the language model, which the pill has said
         self._failed: list[Job] = []  # recordings that could not be transcribed, kept until they are or are forgotten
         self._pending: list[Job] = []  # released recordings that have not ended yet, wherever they are
+        self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
@@ -365,10 +368,20 @@ class App:
     def _forget_failed(self) -> None:
         with self._lock:
             jobs, self._failed = self._failed, []
+            for job in jobs:
+                job.settled = True
             self.overlay.forget_retry()
+        left = []
         for job in jobs:
-            if job.saved:
-                unfinished.forget(job.saved)
+            with self._disk:  # the pipeline may be saving this very one
+                if job.file and not unfinished.forget(job.file, wait=FORGET_WAIT):
+                    left.append(job)
+        if left:  # do not say it is gone while it is not
+            with self._lock:
+                for job in left:
+                    job.settled = False
+                self._failed = sorted([*self._failed, *left], key=lambda j: j.made_at)
+            self._fail("Couldn't delete a recording. Try again")
         self._tray_state("menu")
 
     def _load_unfinished(self) -> None:
@@ -378,7 +391,7 @@ class App:
                 self._next_id += 1
                 live = LiveTranscript(self.stt, lambda: samples[:0])
                 self._failed.append(Job(self._next_id, samples, ask, live, None, None, samples.size / SAMPLE_RATE,
-                                        0.0, 0.0, made_at, fresh=False, uncertain=True, saved=path))
+                                        0.0, 0.0, made_at, fresh=False, uncertain=True, file=path, saved=True))
 
     def _stop_working(self) -> None:
         """On quit: nothing new is pasted, and what was not written down yet is kept for the next start."""
@@ -394,15 +407,17 @@ class App:
             with self._lock:
                 self._keep_on_disk(delivering)  # also one that failed just now; what arrived is settled
 
-    @staticmethod
-    def _keep_on_disk(jobs: list[Job]) -> None:
+    def _keep_on_disk(self, jobs: list[Job]) -> None:
         for job in jobs:
-            if job.saved is None and not job.settled and not is_silent(job.samples):
-                try:
-                    job.saved = unfinished.save(job.samples, job.ask, job.made_at)
-                    log.info("An unfinished recording is kept for the next start")
-                except OSError:
-                    log.exception("Could not keep an unfinished recording")
+            with self._disk:
+                if not job.saved and not job.settled and not is_silent(job.samples):
+                    try:
+                        job.file = unfinished.file_for(job.ask, job.made_at)
+                        unfinished.save(job.samples, job.ask, job.made_at)
+                        job.saved = True
+                        log.info("A failed recording is kept on disk")
+                    except Exception:  # it stays in memory, and dictation goes on
+                        log.exception("Could not keep a failed recording on disk")
 
     # --- pipeline (worker thread) ---
 
@@ -441,12 +456,16 @@ class App:
                 job.uncertain = job.delivering and not job.settled
                 message = "Couldn't paste. It's in Copy last result" if job.uncertain else "Something went wrong"
                 finish = functools.partial(self._fail, message, retry=not job.delivering)
+            if not job.settled:  # before the pill says so; and once more those that could not be saved earlier
+                self._keep_on_disk([job, *self._failed])
+            else:
+                with self._disk:  # quitting may be saving this very one
+                    if job.file:
+                        unfinished.forget_when_free(job.file)
             with self._lock:
                 self._busy -= 1
                 self._pending.remove(job)
                 if job.settled:
-                    if job.saved:
-                        unfinished.forget(job.saved)
                     if job.delivering:  # one worked, so the pill's Retry no longer means the older ones
                         for older in self._failed:
                             older.fresh = False
