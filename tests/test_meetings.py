@@ -210,10 +210,11 @@ def test_a_meeting_that_cannot_start_leaves_no_file(meetings, monkeypatch):
     assert ("error", ("Couldn't start the meeting recording",), {"retry": False}) in m.app.overlay.calls
 
 
-def test_a_meeting_whose_file_cannot_be_written_leaves_none(meetings, monkeypatch):
+@pytest.mark.parametrize("room", [0, 10], ids=["nothing written", "a few letters written"])
+def test_a_meeting_whose_file_cannot_be_written_leaves_none(meetings, monkeypatch, room):
     m = meetings()
     with monkeypatch.context() as patch:
-        full_disk(patch)
+        full_disk(patch, room)
         m.app._on_action("meeting")
     assert m.errors() == ["Couldn't start the meeting recording"]
     assert m.files() == [] and m.window("state")["meetings"] == []
@@ -235,6 +236,19 @@ def test_the_back_up_place_never_loses_a_meeting_either(meetings, tmp_path):
     assert "the launch is on Monday" in (data / FIRST).read_text(encoding="utf-8")
     assert "the budget is too high" in (data / SECOND).read_text(encoding="utf-8")
     assert sorted(path.name for path in data.glob("*meeting*")) == sorted([FIRST, SECOND])
+
+
+def test_a_back_up_that_is_cut_short_is_kept(meetings, monkeypatch, tmp_path):
+    m = meetings()
+    m.start()
+    m.room.play(others("the launch is on Monday"), me("then I tell the press"))
+    m.folder.rename(tmp_path / "unplugged")
+    m.folder.write_text("in the way")
+    full_disk(monkeypatch, room=110)  # the first line fits, the second does not
+    m.stop()
+    kept = tmp_path / "data" / FIRST
+    assert m.told == [f"The meeting could not be saved whole. The first part of the transcript is in {kept}"]
+    assert "the launch is on Monday" in kept.read_text(encoding="utf-8")
 
 
 OLD = """\

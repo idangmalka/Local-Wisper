@@ -170,17 +170,20 @@ def settled(app):
 # --- meetings ---
 
 
-def full_disk(monkeypatch):
-    """From now on a new file can be made, but nothing can be written in it."""
+def full_disk(monkeypatch, room=0):
+    """From now on a new file can be made, but only this many characters can be written in it."""
     real = Path.open
-
-    def no_room(_text):
-        raise OSError("disk full")
 
     def open_(self, mode="r", *args, **kwargs):
         file = real(self, mode, *args, **kwargs)
         if mode == "x":
-            file.write = no_room
+            write = file.write
+
+            def until_full(text):
+                write(text[:room])
+                raise OSError("disk full")
+
+            file.write = until_full
         return file
 
     monkeypatch.setattr(Path, "open", open_)

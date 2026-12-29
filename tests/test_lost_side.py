@@ -5,6 +5,8 @@ import threading
 
 import pytest
 
+from local_wisper import app as app_module
+from local_wisper import meeting as meeting_module
 from pretend import me, others, wait
 
 MIC = "Your microphone was not recorded from {}, so what you said after that is missing."
@@ -144,6 +146,10 @@ def test_the_warning_does_not_wait_for_a_stalled_disk(meetings, monkeypatch, sid
         append(self, text)
 
     monkeypatch.setattr(type(m.app.meeting), "_append", stalled)
+    for kind in ("exception", "error"):  # the log is on that disk too
+        monkeypatch.setattr(meeting_module.log, kind, lambda *_args, **_more: disk.wait(10))
+    if len(sides) == 1:
+        monkeypatch.setattr(app_module.log, "error", lambda *_args: disk.wait(10))
     try:
         m.room.unplug(*sides)
         wait(lambda: m.errors()[-1:] == [STOPPED if len(sides) == 2 else SIDES["microphone"][0]])
@@ -210,7 +216,8 @@ def test_a_note_is_not_taken_for_a_gap(meetings, note):
     m.room.play(me("the launch is on Monday"))
     m.stop()
     [listed] = m.window("state")["meetings"]
-    assert note in m.saved() and m.window("meeting", id=listed["id"])["missing"] == []
+    shown = m.window("meeting", id=listed["id"])
+    assert shown["missing"] == [] and shown["notes"] == f"## Summary\n\n_{note}_"
 
 
 @pytest.mark.parametrize("order", [["microphone", "speakers"], ["speakers", "microphone"], None],

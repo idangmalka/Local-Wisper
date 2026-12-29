@@ -190,9 +190,9 @@ class App:
                 self._tray_state("idle")
 
     def _fail(self, message: str, retry: bool = False) -> None:
-        log.error("Shown to the user: %s", message)
         self._sound("error")
         self._show("error", message, retry=retry)
+        log.error("Shown to the user: %s", message)  # after it: the disk may be slow
         if self.cfg.overlay == "off":  # on its own thread: Windows can take half a second, and a recording may start
             threading.Thread(target=self._notify, args=(message,), daemon=True).start()
 
