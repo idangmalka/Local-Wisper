@@ -170,6 +170,17 @@ def test_leftovers_go_too(data):
     assert names(unfinished.FOLDER) == names(pieces.FOLDER) == [] and code and listed(m) == {}
 
 
+def test_a_transcript_that_cannot_be_read_changes_nothing_about_the_age_of_a_sound(data):
+    """Only the date in the name counts. Otherwise one damaged file would keep old sound for ever."""
+    data.write(entry(0))
+    old, young = piece(91), piece(89)
+    data.meeting(old, young)
+    (data.notes / FIRST).write_bytes(b"\xff damaged " + (data.notes / FIRST).read_bytes())
+    before = (data.notes / FIRST).read_bytes()
+    data.start()
+    assert names(pieces.FOLDER) == [f"{young} {FIRST}.wav"] and (data.notes / FIRST).read_bytes() == before and old
+
+
 # --- what is not ---
 
 
