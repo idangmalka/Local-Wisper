@@ -315,11 +315,17 @@ class Transcriber:
         that the server can stop too."""
         http = self._client() if give_way else self._http
         result: list[httpx.Response | Exception] = []
+        given_up = threading.Event()
+
+        def step(name: str, _info: dict) -> None:
+            """httpx tells every step. Closing the client does not stop a request that is still connecting."""
+            if ".send_request" in name and (given_up.is_set() or give_way()):
+                raise GaveWay
 
         def run() -> None:
             try:
                 result.append(http.post("/audio/transcriptions", timeout=httpx.Timeout(seconds, connect=connect),
-                                              **request))
+                                        **({"extensions": {"trace": step}} if give_way else {}), **request))
             except Exception as exc:
                 result.append(exc)
 
@@ -333,6 +339,7 @@ class Transcriber:
                         raise GaveWay
                     thread.join(0.05)
             finally:
+                given_up.set()
                 http.close()
         else:
             thread.join(seconds)
@@ -360,6 +367,8 @@ class Transcriber:
         if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
             raise NotAnswering("Lemonade is still busy with an earlier request", gone=False)
         try:
+            if give_way and give_way():  # it began while this was waiting
+                raise GaveWay
             if (seconds := deadline - time.monotonic()) <= 0:
                 raise NotAnswering("No time is left for another request", gone=False)
             resp = self._post(seconds, connect, give_way, data=data, files={"file": ("speech.wav", wav, "audio/wav")})
@@ -453,7 +462,7 @@ class Transcriber:
                 raise
             log.warning("Meeting chunk failed, trying once more: %s", exc.detail)
         try:
-            self.ensure_server()
+            self.ensure_server(background=give_way is not None)  # after Quit not for a piece whose sound is kept
             return self._transcribe_meeting(samples, give_way)
         except NotAnswering:
             self._meeting_again_at = time.monotonic() + MEETING_START_AGAIN

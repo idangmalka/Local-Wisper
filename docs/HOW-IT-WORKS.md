@@ -84,9 +84,10 @@ not protected: add it. A selection of over 20,000 characters is refused.
   after it. For a piece without speech the line just goes. What fails again stays.
   - Below the words comes `<!-- piece 20260302-100412-250000-me -->`, which the window and Markdown readers don't show.
     It is the proof that the words were saved. The sound is deleted only when a transcript on the disk has that and none
-    still has the line about the missing piece. So no piece is lost or written twice after a crash or **Quit** halfway.
+    still has the line about the missing piece. While any transcript can't be read, no sound is deleted: that is done after
+    a later try or at the next start. So no piece is lost or written twice after a crash or **Quit** halfway.
   - A dictation goes first: from the moment you press the hotkey, the piece at the speech engine is let go, and it starts
-    again from its beginning after the dictation.
+    again from its beginning after the dictation. Dictations without a pause keep a piece waiting as long as they go on.
   - A meeting goes first too: while one is recorded or its notes are written, trying again is refused or stops at
     once. Of one meeting, new notes and missing pieces take turns.
   - It goes on with the window closed; Windows then says how it ended. It stops after two pieces in a row without an
