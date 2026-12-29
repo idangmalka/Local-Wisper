@@ -178,7 +178,7 @@ def crash_while_saving(meetings, monkeypatch, step):
         raise OSError("the program is gone")
 
     def fsync(number):
-        if step == "half way":
+        if step == "half way" and pieces.os.fstat(number).st_size > 5000:  # the sound, not the line about it
             pieces.os.ftruncate(number, 5000)
             stop_here()
         real_sync(number)
@@ -262,13 +262,46 @@ def test_a_meeting_file_renamed_by_hand_keeps_its_pieces(meetings):
     assert listed(m) == {other: 2} and m.window("meeting", id=other)["pieces"] == 2
 
 
-def test_a_piece_whose_line_was_deleted_by_hand_still_counts(meetings):
+def test_a_piece_whose_line_was_deleted_by_hand_is_kept_and_said(meetings):
     m = meetings()
     talk(m)
     m.stop()
     path = m.folder / FIRST
     path.write_text(re.sub(MARK, "", m.saved()), encoding="utf-8")
-    assert listed(m) == {FIRST: 2}
+    assert listed(m) == {FIRST: 0} and len(m.kept()) == 2
+    [said] = m.window("meeting", id=FIRST)["missing"]
+    assert said.startswith("The sound of 2 pieces was saved for a meeting with this file name") and "It is kept" in said
+
+
+def test_a_code_in_the_notes_is_not_a_missing_piece(meetings):
+    m = meetings()
+    talk(m)
+    m.stop()
+    first = re.search(MARK, m.saved())[0]
+    (m.folder / FIRST).write_text(
+        m.saved().replace(first + "\n\n", "").replace("## Summary", f"{first}\n\n## Summary"), encoding="utf-8")
+    assert listed(m) == {FIRST: 1} and "The sound of 1 piece was saved" in m.window("meeting", id=FIRST)["missing"][0]
+
+
+def test_a_start_deletes_no_sound_that_waits_whatever_is_beside_it(meetings):
+    m = meetings()
+    talk(m)
+    m.stop()
+    sounds = m.kept()
+    for sound in sounds:
+        sound.with_suffix(".txt").write_text("something else", encoding="utf-8")
+    after = meetings()
+    assert [path for path in after.kept() if path.suffix == ".wav"] == sounds and listed(after) == {FIRST: 2}
+
+
+def test_the_line_about_a_piece_is_on_the_disk_before_its_sound(meetings, monkeypatch):
+    m, sizes, real = meetings(), [], pieces.os.fsync
+    monkeypatch.setattr(pieces.os, "fsync", lambda number: sizes.append(pieces.os.fstat(number).st_size) or real(number))
+    m.engine.fails = failing("budget")
+    m.start()
+    m.room.play(me("the budget is too high"), rest=6)
+    wait(lambda: len(sizes) == 2 and [path.suffix for path in m.kept()] == [".wav"])
+    assert sizes == [(m.folder / FIRST).stat().st_size, m.kept()[0].stat().st_size]
 
 
 def test_pieces_of_a_deleted_meeting_do_not_end_up_in_another(meetings):
@@ -344,4 +377,38 @@ def test_a_folder_that_cannot_be_read_does_not_stop_a_meeting(meetings, monkeypa
     m.start()
     m.room.play(me("the launch is on Monday"))
     m.stop()
-    assert listed(m) == {FIRST: 0} and len(m.lines()) == 1
+    assert listed(m) == {FIRST: None} and len(m.lines()) == 1
+
+
+def test_sound_that_cannot_be_reached_is_not_called_lost(meetings, monkeypatch):
+    m = meetings()
+    talk(m)
+    m.stop()
+    real = pieces.os.scandir
+
+    def refuse(folder):
+        if folder == pieces.FOLDER:
+            raise PermissionError("no rights")
+        return real(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pieces.os, "scandir", refuse)
+        shown = m.window("meeting", id=FIRST)
+        assert shown["missing"] == ["Some pieces are not written down, and their sound can't be reached just now."]
+        assert shown["pieces"] is None and listed(m) == {FIRST: None}
+        assert m.try_pieces(FIRST) == "The sound can't be reached just now. Try again in a moment."
+    assert m.window("meeting", id=FIRST)["missing"] == [] and listed(m) == {FIRST: 2}
+
+
+def test_the_pieces_are_listed_once_for_a_question_about_all_meetings(meetings, monkeypatch):
+    m = meetings()
+    talk(m)
+    m.stop()
+    for minute in range(10, 40):
+        (m.folder / f"2026-03-01 09{minute} meeting.md").write_text(m.saved_text(FIRST), encoding="utf-8")
+    calls, real = [], pieces.kept
+    monkeypatch.setattr(pieces, "kept", lambda: calls.append(1) or real())
+    m.ask("all", question="Budget?")
+    assert len(calls) == 1
+    m.window("meeting", id=FIRST)
+    assert len(calls) == 2

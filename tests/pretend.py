@@ -751,6 +751,9 @@ class Meetings:
         [path] = self.files()
         return path.read_text(encoding="utf-8")
 
+    def saved_text(self, meeting_id):
+        return (self.folder / meeting_id).read_text(encoding="utf-8")
+
     def lines(self):
         """The transcript in the only saved meeting: (time, who, words)."""
         return re.findall(r"^\*\*\[(.+?)\] (.+?):\*\* (.+)$", self.saved().partition("## Transcript")[2], re.M)

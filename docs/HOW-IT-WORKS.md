@@ -72,23 +72,25 @@ not protected: add it. A selection of over 20,000 characters is refused.
 - A piece the speech engine can't write down is kept as sound on the PC, in the app's data folder and never next to the
   notes (`pieces.py`). Pieces that were written down are not kept. The transcript has a line where the piece is missing,
   such as `_[10:04:12] Me: not written down (piece 20260302-100412-250000-me)_`, and the window says how many there are. That
-  code ties the sound to its place, so the piece stays with its meeting if the file is given another date and time as its
-  name. Don't change the code. If the line is deleted, the piece still counts for the meeting it was recorded in. If the
-  meeting's file is deleted, the sound stays, and counts again if the file comes back.
+  code is all that ties the sound to its place, so the piece stays with its meeting if the file gets another name. Don't
+  change the code. Without that line in the transcript nothing is filled in and nothing is deleted: the sound is kept, and
+  the meeting that has the file name it was saved for says so. If a deleted file comes back, its pieces count again.
 - If the sound can't be saved either, for example on a full disk, that piece is lost and the meeting goes on. The pill
   says so once, and the window, the transcript and the message at the end say it too. The same goes for a piece that was
   being saved when the app crashed. Sound that was still waiting for the speech engine at a crash is lost without a line.
 - **Try again**, on a meeting with missing pieces in the window, has them written down by the same speech engine, one by one
   (`saved_meetings.py`). The words replace the line about the piece, as "Me" or "Others", or the name you gave that side:
-  the voices can't be told apart any more. If you deleted that line, they go in by their time. Nothing else in the file changes, also
-  not the notes: have those written again after it. A piece without speech is cleared. The sound is deleted once the words are saved,
-  and what fails again stays. After a crash or **Quit** halfway, no piece is lost or written twice.
-  - A dictation goes first: no piece is begun while you dictate, but one that is already with the speech engine is
-    finished, which can take a second or two.
-  - It is refused, or stops after the piece it is at, while a meeting is recorded or its notes are written. Of one
-    meeting, new notes and missing pieces take turns.
-  - It goes on with the window closed; Windows then says how it ended. If the speech engine doesn't answer for two pieces in
-    a row, it stops. Pieces that failed most often come last the next time.
+  the voices can't be told apart any more. Nothing else in the file changes, also not the notes: have those written again
+  after it. For a piece without speech the line just goes. What fails again stays.
+  - Below the words comes `<!-- piece 20260302-100412-250000-me -->`, which the window and Markdown readers don't show.
+    It is the proof that the words were saved. The sound is deleted only when a transcript on the disk has that and none
+    still has the line about the missing piece. So no piece is lost or written twice after a crash or **Quit** halfway.
+  - A dictation goes first: from the moment you press the hotkey, the piece at the speech engine is let go, and it starts
+    again from its beginning after the dictation.
+  - A meeting goes first too: while one is recorded or its notes are written, trying again is refused or stops at
+    once. Of one meeting, new notes and missing pieces take turns.
+  - It goes on with the window closed; Windows then says how it ended. It stops after two pieces in a row without an
+    answer from the speech engine, or three with the same error. Pieces that failed most often come last the next time.
 - Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
   `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
 - **Write notes again**, on a saved meeting in the window, has the notes and the title written anew from the transcript, for
@@ -128,7 +130,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
 | History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
 | Failed recordings | In memory while the app runs. **Quit** saves them in `%LOCALAPPDATA%\LocalWisper\unfinished`; a crash or forced stop loses them |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
-| Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail until their words are saved. Until then those words can be beside the sound for a moment, and after a crash until the next try. The name of each file says when the piece began, its side and its meeting |
+| Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail until their words are saved. The name of each file says when the piece began, its side and its meeting |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 
 All of this is private, and the app does not encrypt it.

@@ -14,7 +14,7 @@ from local_wisper import stt
 from local_wisper.audio import SAMPLE_RATE
 from local_wisper.config import Config
 from local_wisper.live import LiveTranscript
-from local_wisper.stt import NotAnswering, SpeechError, Transcriber
+from local_wisper.stt import GaveWay, NotAnswering, SpeechError, Transcriber
 
 BOOT = 0.2  # seconds until the server listens
 
@@ -645,8 +645,52 @@ def test_quitting_waits_for_a_launch_that_is_under_way(engine):
     assert quits.is_set()
 
 
+def test_a_request_that_gives_way_frees_the_engine_and_closes_its_connection():
+    """With a server that takes one request at a time and works on it until the caller has gone."""
+    first, gone, dictating = threading.Event(), threading.Event(), threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def serve():
+            caller, _address = server.accept()
+            with caller:
+                caller.settimeout(10)
+                first.set()
+                try:
+                    while caller.recv(65536):
+                        pass
+                except ConnectionError:
+                    pass
+                gone.set()
+            caller, _address = server.accept()
+            with caller:
+                caller.settimeout(0.3)
+                try:
+                    while caller.recv(65536):
+                        pass
+                except TimeoutError:
+                    pass
+                caller.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n"
+                               b'{"text": "Hello"}')
+
+        threading.Thread(target=serve, daemon=True).start()
+        transcriber, ended = Transcriber(Config(server=f"http://127.0.0.1:{server.getsockname()[1]}/v1")), []
+
+        def piece():
+            try:
+                transcriber.transcribe_meeting(speech(1), give_way=dictating.is_set)
+            except GaveWay:
+                ended.append("gave way")
+
+        trying = threading.Thread(target=piece, daemon=True)
+        trying.start()
+        assert first.wait(5)
+        dictating.set()
+        assert transcriber.transcribe_final(speech(1)) == "Hello" and gone.is_set()
+        trying.join(5)
+        assert ended == ["gave way"]
+
+
 def test_a_meeting_keeps_the_stock_words_when_the_hebrew_model_is_slow(engine, monkeypatch):
-    """A chunk cannot be tried again, so there they are better than nothing."""
+    """In a meeting they are better than nothing."""
     monkeypatch.setattr(stt, "MEETING_SECONDS", 0.7)
     engine.stt = Transcriber(Config(language="auto", hebrew_model="hebrew", server=f"http://localhost:{engine.port}/v1"))
     engine.listen()

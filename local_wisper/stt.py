@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 import httpx
 import numpy as np
@@ -50,6 +51,10 @@ class HebrewLate(NotAnswering):
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail, gone=False)
+
+
+class GaveWay(Exception):
+    """Something else needs the speech engine first. Not a SpeechError: nothing is wrong, so nothing else is tried."""
 
 
 class Closing(SpeechError):
@@ -139,8 +144,7 @@ class Transcriber:
         self._locks_guard = threading.Lock()
         # First request after a model load can take a while; later ones are fast.
         # "localhost" tries IPv6 first, which costs 2 s on every attempt while the server is down.
-        self._http = httpx.Client(base_url=cfg.server.replace("//localhost", "//127.0.0.1"),
-                                  timeout=httpx.Timeout(MEETING_SECONDS, connect=CONNECT_SECONDS))
+        self._http = self._client()
         self._start_lock = threading.Lock()  # held while starting the server and waiting for it
         self._start_failed_at = float("-inf")  # for those who were waiting for that same start
         self._process: subprocess.Popen | None = None  # the server, if this app started it
@@ -152,6 +156,10 @@ class Transcriber:
         self._watch_again_at = float("-inf")
         self._meeting_again_at = float("-inf")  # until then a meeting does not start the server
         self._prompt_cache: tuple[float, str] = (-1.0, "")
+
+    def _client(self) -> httpx.Client:
+        return httpx.Client(base_url=self._cfg.server.replace("//localhost", "//127.0.0.1"),
+                            timeout=httpx.Timeout(MEETING_SECONDS, connect=CONNECT_SECONDS))
 
     def is_up(self) -> bool:
         try:
@@ -300,21 +308,34 @@ class Transcriber:
         with self._locks_guard:
             return self._locks.setdefault(model, threading.Lock())
 
-    def _post(self, seconds: float, connect: float, **request) -> httpx.Response:
+    def _post(self, seconds: float, connect: float, give_way: Callable[[], bool] | None = None,
+              **request) -> httpx.Response:
         """httpx only limits the wait for the next byte, so the limit for the whole answer needs a thread. One that
-        is given up on ends when the server answers or goes quiet."""
+        is given up on ends when the server answers or goes quiet. With `give_way` the connection is closed then, so
+        that the server can stop too."""
+        http = self._client() if give_way else self._http
         result: list[httpx.Response | Exception] = []
 
         def run() -> None:
             try:
-                result.append(self._http.post("/audio/transcriptions", timeout=httpx.Timeout(seconds, connect=connect),
+                result.append(http.post("/audio/transcriptions", timeout=httpx.Timeout(seconds, connect=connect),
                                               **request))
             except Exception as exc:
                 result.append(exc)
 
         thread = threading.Thread(target=run, name="speech request", daemon=True)
         thread.start()
-        thread.join(seconds)
+        if give_way:
+            end = time.monotonic() + seconds
+            try:
+                while thread.is_alive() and time.monotonic() < end:
+                    if give_way():
+                        raise GaveWay
+                    thread.join(0.05)
+            finally:
+                http.close()
+        else:
+            thread.join(seconds)
         if not result:
             raise httpx.ReadTimeout(f"no complete answer in {seconds:.0f} s")
         if isinstance(result[0], Exception):
@@ -322,10 +343,12 @@ class Transcriber:
         return result[0]
 
     def _request(self, wav: bytes, model: str, language: str, verbose: bool = False, deadline: float | None = None,
-                 connect: float = CONNECT_SECONDS, loading: bool = False) -> dict:
+                 connect: float = CONNECT_SECONDS, loading: bool = False,
+                 give_way: Callable[[], bool] | None = None) -> dict:
         """One transcription request. `verbose` adds the detected language (never send it to
         an NPU model: verbose_json crashes the NPU whisper-server). `deadline` is for everything: waiting for its
-        turn and for the whole answer. `loading`: only silence, which says little about whether speech works."""
+        turn and for the whole answer. `loading`: only silence, which says little about whether speech works.
+        GaveWay as soon as `give_way()` is true, so that others do not wait behind this request."""
         if deadline is None:
             deadline = time.monotonic() + MEETING_SECONDS
         data = {"model": model, "response_format": "verbose_json" if verbose else "json"}
@@ -339,7 +362,7 @@ class Transcriber:
         try:
             if (seconds := deadline - time.monotonic()) <= 0:
                 raise NotAnswering("No time is left for another request", gone=False)
-            resp = self._post(seconds, connect, data=data, files={"file": ("speech.wav", wav, "audio/wav")})
+            resp = self._post(seconds, connect, give_way, data=data, files={"file": ("speech.wav", wav, "audio/wav")})
         except httpx.HTTPError as exc:
             hangs = isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout)
             if not loading and not hangs and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
@@ -369,14 +392,14 @@ class Transcriber:
         return detected in _HEBREW_LIKE or (isinstance(probs, dict) and probs.get("he", 0) >= 0.3)
 
     def transcribe_wav(self, wav: bytes, language: str | None = None, dictated: np.ndarray | None = None,
-                       hebrew_late: bool = False, **limits: float | None) -> str:
+                       hebrew_late: bool = False, **limits) -> str:
         """Transcribe with the dictation model. With a Hebrew model configured, recordings
         detected as Hebrew are transcribed again by it (English stays on the stock model,
         which is far better at English). With a fixed language there is one pass and no guessing:
         less than half the time. `dictated`: the sound, if the user can try it again. Then a Hebrew model that
         only needs longer is an error (HebrewLate), because what the stock model heard may be wrong, and with
         `hebrew_late`, for a recording where that happened before, so is any other failure of it. A meeting chunk
-        keeps those words. `limits`: `deadline` and `connect`, as for _request."""
+        keeps those words. `limits`: `deadline`, `connect` and `give_way`, as for _request."""
         language = language or self._cfg.language
         hebrew = self._cfg.hebrew_model
         if hebrew and language == "he":
@@ -417,36 +440,36 @@ class Transcriber:
         self.ensure_server(min(40.0, deadline - time.monotonic()))
         return self.transcribe(samples, CONNECT_PATIENTLY, deadline, hebrew_late)
 
-    def transcribe_meeting(self, samples: np.ndarray, deadline: float | None = None) -> str:
+    def transcribe_meeting(self, samples: np.ndarray, give_way: Callable[[], bool] | None = None) -> str:
         """Transcribe a meeting chunk. On the NPU engine the language must be fixed (detecting
         it there doubles the time); Hebrew always goes to the Hebrew model on the GPU, which the
         NPU cannot run. Falls back to the GPU if the NPU model fails (another app can take the NPU).
         A chunk that fails is missing in the meeting, so if the engine is gone it is started and asked once more. An engine that does
-        not survive this either is then left alone for a while. Without a `deadline` every request gets MEETING_SECONDS."""
+        not survive this either is then left alone for a while. `give_way`: as for _request."""
         try:
-            return self._transcribe_meeting(samples, deadline)
+            return self._transcribe_meeting(samples, give_way)
         except NotAnswering as exc:
             if not exc.gone or time.monotonic() < self._meeting_again_at:
                 raise
             log.warning("Meeting chunk failed, trying once more: %s", exc.detail)
         try:
             self.ensure_server()
-            return self._transcribe_meeting(samples, deadline)
+            return self._transcribe_meeting(samples, give_way)
         except NotAnswering:
             self._meeting_again_at = time.monotonic() + MEETING_START_AGAIN
             raise
 
-    def _transcribe_meeting(self, samples: np.ndarray, deadline: float | None) -> str:
+    def _transcribe_meeting(self, samples: np.ndarray, give_way: Callable[[], bool] | None) -> str:
         cfg = self._cfg
         language = cfg.meeting_language or cfg.language
         wav = to_wav(samples)
         if cfg.meeting_engine == "npu" and not (language == "he" and cfg.hebrew_model):
             try:
                 return self._request(wav, cfg.npu_model, "en" if language == "auto" else language,
-                                     deadline=deadline, connect=CONNECT_PATIENTLY)["text"]
+                                     connect=CONNECT_PATIENTLY, give_way=give_way)["text"]
             except SpeechError as exc:
                 log.warning("NPU transcription failed, using the GPU for this chunk: %s", exc.detail)
-        return self.transcribe_wav(wav, language=language, connect=CONNECT_PATIENTLY, deadline=deadline)
+        return self.transcribe_wav(wav, language=language, connect=CONNECT_PATIENTLY, give_way=give_way)
 
     def warm_up(self, seconds: float = MEETING_SECONDS) -> None:
         """Load the model now so the first real dictation is not slow."""

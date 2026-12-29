@@ -5,6 +5,7 @@ import time
 import pytest
 
 import browser as browser_module
+from local_wisper import pieces
 from pretend import me, wait
 from test_notes_again import NEW, NEW_NOTES, NOTES, OLD, OTHER, begin, meeting, save
 
@@ -216,6 +217,25 @@ def test_one_button_tries_the_missing_pieces_again_with_progress_and_a_result(m,
     page.until("document.querySelector('#transcript').innerText.includes('the budget is too high')")
     assert page.js("document.querySelector('#piecesMsg').className") == "msg good"
     assert "missing" not in page.text("#nav") and m.app.saved_meetings.pieces_job["number"] == 1
+
+
+def test_after_the_notes_are_written_again_the_window_no_longer_asks_for_it(m, look):
+    page = look(lose_pieces(m, "budget"))
+    page.until(f"!{TRY}.hidden")
+    page.click("#tryPieces")
+    page.until(f"{LINE} === '1 piece is now in the transcript. The notes did not change: have them written again to include this.'")
+    page.click("#again")
+    page.until(f"{LINE} === '1 piece is now in the transcript.'")
+
+
+def test_the_window_does_not_go_on_saying_that_the_sound_cannot_be_reached(m, look, monkeypatch):
+    name, real = lose_pieces(m, "budget"), pieces.kept
+    monkeypatch.setattr(pieces, "kept", lambda: (_ for _ in ()).throw(PermissionError("no rights")))
+    page = look(name)
+    page.until("document.querySelector('#gap').textContent.includes(\"can't be reached\")")
+    assert page.js(f"{TRY}.hidden")
+    monkeypatch.setattr(pieces, "kept", real)
+    page.until(f"document.querySelector('#gap').textContent === '' && !{TRY}.hidden")
 
 
 def test_with_the_keyboard_a_failure_says_why_and_the_button_works_again(m, look):

@@ -477,10 +477,10 @@ function showSaved(m) {
   $("#count").textContent = `${m.entries.length} segments`;
 }
 
-// The file was saved since it was read: by the notes that were written again, another window or another program.
+// The file, or how many pieces can be tried again, changed since it was read: by the app, another window or another program.
 async function refresh(id) {
   const page = again, listed = state.meetings.find((m) => m.id === id);
-  if (!listed || page.reading || (listed.saved === page.saved && (page.linesOf === page.saved || $("#transcript .rename")))) return;
+  if (!listed || page.reading || (listed.saved === page.saved && listed.pieces === page.pieces && (page.linesOf === page.saved || $("#transcript .rename")))) return;
   page.reading = true;
   const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`).catch(() => ({ error: true }));
   page.reading = false;

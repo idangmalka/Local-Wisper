@@ -139,7 +139,9 @@ def meetings(app, monkeypatch, tmp_path):
 
     def speech(cfg):
         transcriber = Transcriber(cfg)
-        transcriber._http = httpx.Client(base_url=transcriber._http.base_url, transport=engine.transport)
+        server = transcriber._http.base_url
+        transcriber._client = lambda: httpx.Client(base_url=server, transport=engine.transport)
+        transcriber._http = transcriber._client()
         return transcriber
 
     clock.install(monkeypatch, meeting_module)

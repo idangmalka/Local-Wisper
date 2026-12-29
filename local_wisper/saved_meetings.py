@@ -15,10 +15,10 @@ from typing import Callable, Iterator
 from . import lmstudio, pieces
 from .brain import NOTES_SECONDS, Brain
 from .config import Config
-from .meeting import (FileChanged, is_transcribed, is_unclear, missing_pieces, rename_speaker, renamed, saved_path,
+from .meeting import (FileChanged, is_transcribed, failed_pieces, is_unclear, rename_speaker, renamed, saved_path,
                       split_notes, text_for_notes, title_apart, with_notes, with_piece, without_own_lines, without_phantoms,
                       write_whole)
-from .stt import NotAnswering, SpeechError, Transcriber, dictation_deadline
+from .stt import GaveWay, NotAnswering, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,9 @@ CHANGED = "The meeting's file was changed in the meantime. Try again."
 GONE = "The meeting's file was deleted or moved."
 UNSAVED = "The file can't be saved. Is the disk full, or the file open in another program?"
 MEETING_FIRST = "A meeting is being recorded or its notes are being written, and that comes first. Try again when it is done."
+NO_PLACE = "The line about it is not in the transcript exactly once, so nothing was filled in."
+UNREACHABLE = "The sound can't be reached just now. Try again in a moment."
+NOTES_TOO = " The notes did not change: have them written again to include this."
 CLOSED = "Local Wisper was closed."
 # Without a new request for this long, the job is given up. One request may take NOTES_SECONDS on the Mac and again
 # with Claude, so notes in many parts are never cut off while they are coming in.
@@ -189,7 +192,10 @@ class SavedMeetings:
                 return "The notes of this meeting are being written. Try again when they are done."
             if self._in_the_way() == "meeting":
                 return MEETING_FIRST
-            found = missing_pieces(self._cfg).get(meeting_id)
+            failed = failed_pieces(self._cfg)
+            if failed.codes is None:
+                return UNREACHABLE
+            found = failed.waiting.get(meeting_id)
             if not found:
                 return "There is no sound of missing pieces any more."
             # What failed before comes last: a piece that brings the engine down must not keep it from the others.
@@ -222,51 +228,53 @@ class SavedMeetings:
             said.append(f"{_count(done[False])} without speech, so nothing is missing there.")
         if left:
             said.append(f"{_count(left)} still not written down. {problem} The sound is kept.")
-        if done[True]:
-            said.append("The notes did not change: have them written again to include this.")
-        message = " ".join(said)
+        message = " ".join(said) + (NOTES_TOO if done[True] else "")
         self._pieces_job = {**self._pieces_job, "status": "done", "message": message, "left": left}
         log.info("Pieces tried again: %d written down, %d without speech, %d left", done[True], done[False], left)
         self._on_written(message)
 
     def _try_each(self, path: Path, found: list[pieces.Piece], done: Counter[bool]) -> str:
         """Returns why some are left, or ""."""
-        problem, unanswered = "", 0
+        problem, in_a_row = "", 0
         for at, piece in enumerate(found, 1):
             self._pieces_job = {**self._pieces_job, "at": at}
-            while (first := self._in_the_way()) == "dictation" and not self._closing:
-                time.sleep(0.05)
-            if self._closing:
-                return CLOSED
-            if first:
-                return MEETING_FIRST
-            try:
-                words = pieces.words(piece)
-                noted = words is not None
-                if not noted:
-                    sound = pieces.sound(piece)
-                    # The same engine as in the meeting, but not as patient: a dictation may be waiting behind it.
-                    words = without_phantoms(self._stt.transcribe_meeting(sound, dictation_deadline(sound, retried=True)))
-            except SpeechError as exc:
-                log.warning("A piece failed again: %s", exc.detail)
-                problem = f"{exc}."
-                self._failures[piece.code] += 1
-                unanswered = unanswered + 1 if isinstance(exc, NotAnswering) else 0
-                if unanswered == 2:  # it is not this piece
-                    return problem
+            words = None
+            while words is None:
+                while (first := self._in_the_way()) == "dictation" and not self._closing:
+                    time.sleep(0.05)
+                if self._closing:
+                    return CLOSED
+                if first:
+                    return MEETING_FIRST
+                try:
+                    words = without_phantoms(self._stt.transcribe_meeting(
+                        pieces.sound(piece), give_way=lambda: self._closing or bool(self._in_the_way())))
+                except GaveWay:
+                    continue  # from the start, once the other is done
+                except Exception as exc:
+                    if isinstance(exc, SpeechError):
+                        log.warning("A piece failed again: %s", exc.detail)
+                    else:
+                        log.exception("Could not try a piece again")
+                    before, problem = problem, f"{exc}." if isinstance(exc, SpeechError) else "Something went wrong."
+                    self._failures[piece.code] += 1
+                    in_a_row = in_a_row + 1 if problem == before else 1
+                    if in_a_row == (2 if isinstance(exc, NotAnswering) else 3):  # it is not this piece
+                        return problem
+                    break
+            if words is None:
                 continue
-            except Exception:
-                log.exception("Could not try a piece again")
-                problem = "Something went wrong."
-                self._failures[piece.code] += 1
-                continue
-            unanswered = 0
-            if stop := self._put_in(path, piece, words, noted):
+            in_a_row = 0
+            stop = self._put_in(path, piece, words)
+            if stop == NO_PLACE:
+                problem = stop
+            elif stop:
                 return stop
-            done[bool(words)] += 1
+            else:
+                done[bool(words)] += 1
         return problem
 
-    def _put_in(self, path: Path, piece: pieces.Piece, words: str, noted: bool) -> str:
+    def _put_in(self, path: Path, piece: pieces.Piece, words: str) -> str:
         """Save the words of a piece in the transcript, and only then delete its sound. Returns why not, or ""."""
         for _ in range(5):  # each time the file is changed at the very moment of saving
             with self._changing:
@@ -275,41 +283,35 @@ class SavedMeetings:
                 try:
                     raw = path.read_bytes()
                     now = raw.decode("utf-8")
-                except FileNotFoundError:
-                    return GONE
-                except (OSError, ValueError):
-                    return "The meeting's file can't be read."
-                new = with_piece(now, piece, words, noted)
-                if new is None:
-                    return UNCLEAR
-                try:
-                    if new != now:
-                        if not noted:
-                            pieces.note(piece, words)
-                        write_whole(path, new, newline="", instead_of=raw)
+                    if is_unclear(now):
+                        return UNCLEAR
+                    new = with_piece(now, piece, words)
+                    if new is None:
+                        return NO_PLACE
+                    write_whole(path, new, newline="", instead_of=raw)
                 except FileChanged:
                     continue
                 except FileNotFoundError:
                     return GONE
+                except ValueError:
+                    return "The meeting's file can't be read."
                 except OSError:
                     log.exception("Could not save a piece that was tried again")
                     return UNSAVED
-                pieces.forget(piece.path)
+                self._delete_written()
                 return ""
         return CHANGED
 
+    def _delete_written(self) -> None:
+        """Delete the sounds whose words are in a transcript, as the files on the disk say."""
+        for piece in failed_pieces(self._cfg).written:
+            pieces.forget(piece)
+
     def clear_up(self) -> None:
-        """When the app starts: after a crash, words can be in the transcript while their sound is still there."""
-        pieces.sweep()
+        """When the app starts: what a crash left behind."""
         try:
-            for meeting_id, found in missing_pieces(self._cfg).items():
-                now = None
-                for piece in found:
-                    if (words := pieces.words(piece)) is None:
-                        continue
-                    now = now or saved_path(self._cfg, meeting_id).read_bytes().decode("utf-8")
-                    if with_piece(now, piece, words, noted=True) == now:
-                        pieces.forget(piece.path)
+            pieces.sweep()
+            self._delete_written()
         except Exception:
             log.exception("Could not clear up the failed pieces of meetings")
 
@@ -386,6 +388,8 @@ class SavedMeetings:
                 raise _RenameComing
             yield
             self._job = {**self._job, "status": "done"}
+            if (tried := self._pieces_job) and tried["id"] == self._job["id"]:
+                self._pieces_job = {**tried, "message": tried["message"].removesuffix(NOTES_TOO)}
 
     def _ask(self, before: str) -> tuple[str, str, str]:
         """(title, notes, "") from the model, or why there are none. If a speaker was renamed meanwhile the notes are

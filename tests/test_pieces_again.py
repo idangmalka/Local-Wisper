@@ -77,7 +77,7 @@ def test_the_words_replace_the_line_about_the_piece_and_nothing_else_changes(m, 
     assert again(m) == "2 pieces are now in the transcript." + AFTER
     expected = before
     for words, who in ((SAID[1], "Me"), (SAID[2], "Others")):
-        expected = re.sub(MARK, lambda mark, said=f":** {words}", name=who: f"**[{mark[1]}] {name}{said}", expected, count=1)  # noqa: B023
+        expected = re.sub(MARK, lambda mark, said=f":** {words}", name=who: f"**[{mark[1]}] {name}{said}\n<!-- piece {mark[3]} -->", expected, count=1)  # noqa: B023
     assert path.read_bytes() == expected.replace("\n", newline).encode()
     assert whole(m) and [line[:2] for line in m.lines()] == list(zip(m.times, ["Speaker 1", "Me", "Others", "Me"]))
     shown = m.window("meeting", id=FIRST)
@@ -143,33 +143,72 @@ def test_a_meeting_file_renamed_by_hand(m):
     assert whole(m, other) and [line[0] for line in m.lines()] == m.times
 
 
-@pytest.mark.parametrize("edit", ["line deleted", "all lines deleted", "typed beside it", "typed time"])
+@pytest.mark.parametrize("edit", ["typed beside it", "typed time"])
 def test_a_transcript_edited_by_hand(m, edit):
     path, before = m.folder / FIRST, m.saved()
     first = re.search(MARK, before)
-    path.write_text({"line deleted": before.replace(first[0] + "\n\n", ""), "all lines deleted": re.sub(MARK + "\n\n", "", before),
-                     "typed beside it": before.replace(first[0], f"Hm. {first[0]} About money!"),
+    path.write_text({"typed beside it": before.replace(first[0], f"Hm. {first[0]} About money!"),
                      "typed time": before.replace(f"[{first[1]}] Me: not", "[23:00:00] Me: not")}[edit], encoding="utf-8")
     again(m)
     assert whole(m) and [line[0] for line in m.lines()] == m.times
     assert m.saved().count("Hm.") == m.saved().count("About money!") == (edit == "typed beside it")
 
 
-def test_a_line_deleted_by_hand_in_a_meeting_after_midnight(m):
-    text = "# T\n\n## Transcript\n\n**[23:59:50] Me:** a\n\n**[00:00:20] Me:** c\n"
-    piece = pieces.Piece("20260303-000010-000000-others", "2026-03-02 2359 meeting.md", Path("x"))
-    from local_wisper.meeting import with_piece
-    assert with_piece(text, piece, "b", False) == text.replace("**[00:00:20]", "**[00:00:10] Others:** b\n\n**[00:00:20]")
-    last = piece._replace(code="20260303-000030-000000-others")
-    assert with_piece(text, last, "d", False) == text + "\n**[00:00:30] Others:** d\n"
+@pytest.mark.parametrize("edit", ["deleted", "moved to the notes", "copied to the notes", "twice"])
+def test_words_only_go_where_the_line_with_their_code_is_in_the_transcript(m, edit):
+    path, before = m.folder / FIRST, m.saved()
+    first = re.search(MARK, before)[0]
+    path.write_text({"deleted": before.replace(first, ""),
+                     "moved to the notes": before.replace(first, "").replace("## Summary", f"{first}\n\n## Summary"),
+                     "copied to the notes": before.replace("## Summary", f"{first}\n\n## Summary"),
+                     "twice": before + f"\n{first}\n"}[edit], encoding="utf-8")
+    message = again(m)
+    notes = m.saved().partition("## Transcript")[0]
+    assert SAID[2] in m.saved() and SAID[1] not in notes and notes.count(first) == edit.endswith("the notes")
+    if edit == "copied to the notes":
+        assert [text for *_when, text in m.lines()] == SAID and m.kept() == []
+        return
+    assert SAID[1] not in m.saved() and len(m.kept()) == 1
+    assert (saved_meetings.NO_PLACE in message) == (edit == "twice") and listed(m) == {FIRST: int(edit == "twice")}
+    assert len(m.window("meeting", id=FIRST)["missing"]) == (edit != "twice")  # says that the sound is kept
 
 
-def test_without_a_clear_start_of_the_transcript_nothing_is_guessed(m):
+def test_another_file_under_the_old_name_gets_nothing(m):
+    path, other = m.folder / FIRST, "# Budget\n\n## Transcript\n\n**[10:00:01] Me:** something else\n"
+    path.rename(m.folder.parent / "elsewhere.md")
+    path.write_text(other, encoding="utf-8")
+    assert m.try_pieces(FIRST) == "There is no sound of missing pieces any more."
+    assert path.read_text(encoding="utf-8") == other and len(m.kept()) == 2
+    assert "nothing is filled in" in m.window("meeting", id=FIRST)["missing"][0]
+
+
+@pytest.mark.parametrize("heading", ["", "## Transkript"])
+def test_without_the_heading_of_the_transcript_nothing_is_guessed(m, heading):
+    path, text = m.folder / FIRST, m.saved()
+    path.write_text(text.replace("## Transcript", heading), encoding="utf-8")
+    before = path.read_bytes()
+    assert m.try_pieces(FIRST) == "There is no sound of missing pieces any more."
+    assert path.read_bytes() == before and len(m.kept()) == 2 and m.window("meeting", id=FIRST)["missing"]
+    path.write_text(text, encoding="utf-8")
+    again(m)
+    assert whole(m)
+
+
+def test_when_it_is_unclear_where_the_transcript_starts_it_says_what_to_do(m):
     path = m.folder / FIRST
-    path.write_text(re.sub(MARK, "", m.saved()).replace("## Transcript", ""), encoding="utf-8")
+    path.write_text(m.saved().replace("## Summary", "## Transcript\n\nFrom 9:30 on\n\n## Summary"), encoding="utf-8")
     before = path.read_bytes()
     assert again(m) == f"2 pieces are still not written down. {saved_meetings.UNCLEAR} The sound is kept."
     assert path.read_bytes() == before and listed(m) == {FIRST: 2}
+
+
+def test_the_sound_stays_until_a_copy_of_the_meeting_is_whole_too(m):
+    copy = "2026-03-02 1001 meeting.md"
+    (m.folder / copy).write_text(m.saved(), encoding="utf-8")
+    again(m)
+    assert listed(m) == {FIRST: 0, copy: 2} and len(m.kept()) == 2
+    again(m, copy)
+    assert whole(m, copy) and whole(m)
 
 
 # --- pieces that fail again, or hold nothing ---
@@ -188,7 +227,7 @@ def test_a_piece_that_fails_again_stays_and_the_others_are_saved(m):
 
 @pytest.mark.parametrize("made_up", ["", "Thank you."])
 def test_a_piece_without_speech_is_cleared(m, monkeypatch, made_up):
-    monkeypatch.setattr(m.app.stt, "transcribe_meeting", lambda sound, deadline: made_up)
+    monkeypatch.setattr(m.app.stt, "transcribe_meeting", lambda sound, give_way: made_up)
     assert again(m) == "2 pieces are without speech, so nothing is missing there."
     assert m.kept() == [] and marks(m.saved()) == [] and [text for *_when, text in m.lines()] == [SAID[0], SAID[3]]
     assert m.window("meeting", id=FIRST)["missing"] == []
@@ -204,6 +243,19 @@ def test_an_engine_that_does_not_answer_is_not_asked_for_every_piece(meetings):
     m.engine.hangs = lambda words: True
     assert again(m) == "4 pieces are still not written down. Speech engine isn't answering. The sound is kept."
     assert len(m.engine.pieces) == 2 and listed(m) == {FIRST: 4}
+
+
+def test_an_engine_that_answers_with_errors_does_not_get_every_piece(m):
+    sound, line, extra = pieces.sound(pieces.kept()[0]), re.search(MARK, m.saved())[0], []
+    for number in range(20):
+        code = pieces.code_for(1772445700.0 + number, "Me")
+        pieces.save(sound, code, FIRST)
+        extra.append(re.sub(r"piece \S+\)", f"piece {code})", line))
+    (m.folder / FIRST).write_text(m.saved() + "\n" + "\n\n".join(extra) + "\n", encoding="utf-8")
+    m.engine.pieces.clear()
+    m.engine.fails = lambda words: True
+    assert again(m) == "22 pieces are still not written down. Speech engine had a problem. The sound is kept."
+    assert len(m.engine.pieces) == 3 and listed(m) == {FIRST: 22}
 
 
 def test_pieces_that_bring_the_engine_down_do_not_keep_it_from_the_others(meetings):
@@ -279,12 +331,51 @@ def test_a_correction_typed_at_the_moment_of_saving_stays(m, monkeypatch):
 # --- a crash at every step ---
 
 
+@pytest.mark.parametrize("edit", ["renamed and corrected", "file renamed", "proof removed"])
+def test_after_a_crash_the_code_says_whether_the_words_were_saved(m, meetings, monkeypatch, edit):
+    with monkeypatch.context() as patch:
+        patch.setattr(pieces, "forget", lambda piece: None)
+        again(m)
+    assert len(m.kept()) == 2 and marks(m.saved()) == []
+    path = m.folder / FIRST
+    if edit == "renamed and corrected":
+        m.name(FIRST, "Me", "Tom")
+        path.write_text(m.saved().replace(SAID[1], "the budget is far too high"), encoding="utf-8")
+    elif edit == "file renamed":
+        path = path.rename(m.folder / "2026-02-01 0900 meeting.md")
+    else:
+        path.write_text(re.sub("<!--.*?-->", "", m.saved()), encoding="utf-8")
+    before, after = m.saved(), meetings()
+    assert m.saved() == before and before.count("budget") == 1
+    uncertain = edit == "proof removed"
+    assert len(after.kept()) == 2 * uncertain
+    if uncertain:
+        assert "The sound of 2 pieces" in after.window("meeting", id=FIRST)["missing"][0]
+
+
+def test_another_line_of_the_same_second_is_no_proof(m, meetings):
+    path = m.folder / FIRST
+    path.write_text(re.sub(MARK, lambda mark: f"**[{mark[1]}] {mark[2]}:** typed by hand", m.saved()), encoding="utf-8")
+    assert len(meetings().kept()) == 2
+
+
+def test_nobody_sees_the_code_of_a_piece_that_was_written_down(m):
+    again(m)
+    code = re.search(r"<!-- piece (.+?) -->", m.saved())[1]
+    shown = m.window("meeting", id=FIRST)
+    assert code not in str(shown) and [entry["text"] for entry in shown["entries"]] == SAID
+    assert code not in m.ask("meeting", id=FIRST, question="Budget?") + m.ask("all", question="Budget?")
+    m.name(FIRST, "Me", "Tom")
+    assert code in m.saved() and whole(m)
+    m.write_again(FIRST)
+    wait(lambda: m.window("state")["notesAgain"]["status"] == "done")
+    assert "<!--" not in m.mac.asked[-1] and code in m.saved() and whole(m)
+
+
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # that is the crash
-@pytest.mark.parametrize("step", ["while the words are noted", "before the transcript", "after the transcript",
-                                  "after the sound"])
+@pytest.mark.parametrize("step", ["before the transcript", "after the transcript", "after the sound"])
 @pytest.mark.parametrize("which", [0, 1], ids=["first piece", "second piece"])
-@pytest.mark.parametrize("engine", [True, False], ids=["", "engine off after it"])
-def test_a_crash_neither_loses_a_piece_nor_writes_one_twice(m, meetings, monkeypatch, step, which, engine):
+def test_a_crash_neither_loses_a_piece_nor_writes_one_twice(m, meetings, monkeypatch, step, which):
     """The disk stops changing at that step. A second app starts on what is there."""
     crashed, count, real_replace, real_unlink = threading.Event(), [], Path.replace, Path.unlink
 
@@ -293,17 +384,18 @@ def test_a_crash_neither_loses_a_piece_nor_writes_one_twice(m, meetings, monkeyp
         raise SystemExit  # ends the thread that does it, and nothing after it is done
 
     def replace(self, target):
-        kind = "while the words are noted" if self.parent == pieces.FOLDER else "before the transcript"
-        if step == kind:
+        if step == "before the transcript":
             count.append(1)
             if len(count) == which + 1:
                 crash()
         return real_replace(self, target)
 
     def unlink(self, missing_ok=False):
-        if self.parent == pieces.FOLDER and self.suffix == {"after the transcript": ".wav", "after the sound": ".txt"}.get(step):
+        if self.parent == pieces.FOLDER and step.startswith("after"):
             count.append(1)
             if len(count) == which + 1:
+                if step == "after the sound":
+                    real_unlink(self, missing_ok=missing_ok)
                 crash()
         return real_unlink(self, missing_ok=missing_ok)
 
@@ -315,29 +407,12 @@ def test_a_crash_neither_loses_a_piece_nor_writes_one_twice(m, meetings, monkeyp
         time.sleep(0.05)
     after = meetings()
     in_transcript = which + step.startswith("after")
-    assert listed(after) == {FIRST: 2 - in_transcript} 
+    assert listed(after) == {FIRST: 2 - in_transcript}
     assert len(marks((m.folder / FIRST).read_text(encoding="utf-8"))) == 2 - in_transcript
-    assert not [path for path in after.kept() if path.suffix == ".tmp"]
-    if not engine:  # words that were noted don't need it a second time
-        after.engine.fails = lambda words: which == 0 and "budget" in words
-        if step == "while the words are noted" and which == 0:
-            after.engine.fails = lambda words: False
+    assert len(after.kept()) == 2 - in_transcript
     if in_transcript < 2:
         again(after)
     assert whole(after)
-
-
-def test_a_line_corrected_after_a_crash_does_not_come_twice(m, meetings):
-    """The words were saved, the sound was not deleted yet, and the start of the app could not see to it."""
-    [first, _second] = pieces.kept()
-    saved, sound = m.saved(), first.path.read_bytes()
-    again(m)
-    first.path.write_bytes(sound)
-    pieces.note(first, SAID[1])
-    path = m.folder / FIRST
-    path.write_text(m.saved().replace(SAID[1], "the budget is far too high"), encoding="utf-8")
-    assert "not written down" in saved and "1 piece" in again(m)
-    assert m.saved().count("budget") == 1 and m.kept() == []
 
 
 def test_quitting_halfway_leaves_everything_whole(m, meetings):
@@ -394,12 +469,51 @@ def test_a_meeting_being_recorded_comes_first(m):
     m.stop()
     begin(m)
     m.start()  # while the first piece is with the engine
-    message = finish(m)
-    assert message == f"1 piece is now in the transcript. 1 piece is still not written down. {FIRST_COMES} The sound is kept." + AFTER
+    message = ended(m)["message"]  # it does not wait for that piece
+    m.engine.gate.set()
+    assert message == f"2 pieces are still not written down. {FIRST_COMES} The sound is kept."
     m.room.play(me("we can start"), rest=1)
     m.stop()
     again(m)
     assert whole(m)
+
+
+def dictate(m, words):
+    """Hold the hotkey, say this, and return how long it took from the release until it was pasted."""
+    before = len(m.app.deliverer.done)
+    m.app.recorder.samples = (m.room._speech(words, ()) * 32767).astype("int16")
+    hold(m.app)
+    released = time.monotonic()
+    wait(lambda: len(m.app.deliverer.done) > before, 10)
+    return time.monotonic() - released
+
+
+@pytest.mark.parametrize("engine", ["slow", "hangs"])
+def test_a_dictation_does_not_wait_behind_a_piece_that_takes_long(m, engine):
+    """With the app's own lock for the speech engine. The piece is tried again after it."""
+    go_on, asked = threading.Event(), []
+
+    def slow(words):
+        if "budget" in words or "press" in words:
+            asked.append(words)
+            assert go_on.wait(20)
+        return False
+
+    m.engine.fails = slow
+    assert m.try_pieces(FIRST) == ""
+    wait(lambda: asked)
+    assert dictate(m, "hello there") < 2 and m.errors() == []
+    wait(lambda: len(asked) == 2)  # the same piece once more, now that nobody dictates
+    assert asked[0] == asked[1] and job(m)["status"] == "trying"
+    if engine == "slow":
+        go_on.set()
+        ended(m)
+        assert whole(m)
+    else:
+        assert dictate(m, "and once more") < 2
+        m.quit()
+        go_on.set()
+        assert len(m.kept()) == 2 and len(marks(m.saved())) == 2
 
 
 def test_a_dictation_goes_first(m):
@@ -419,23 +533,6 @@ def test_a_dictation_goes_first(m):
     ended(m)
     m.app.stt.transcribe_final = real
     assert whole(m) and len(m.app.deliverer.done) == 1
-
-
-def test_dictation_works_while_a_piece_is_with_the_engine(m):
-    begin(m)
-    m.app.stt.transcribe_final = lambda *args, **more: "hello there"
-    hold(m.app)
-    settled(m.app)
-    assert len(m.app.deliverer.done) == 1 and job(m)["status"] == "trying"
-    finish(m)
-    assert whole(m)
-
-
-def test_a_piece_does_not_hold_up_the_engine_as_long_as_a_meeting_may(m, monkeypatch):
-    limits, real = [], m.app.stt._post
-    monkeypatch.setattr(m.app.stt, "_post", lambda seconds, *args, **more: limits.append(seconds) or real(seconds, *args, **more))
-    again(m)
-    assert len(limits) == 2 and all(80 < seconds < 120 for seconds in limits)
 
 
 def test_settings_wait_until_it_is_done(m, monkeypatch):
