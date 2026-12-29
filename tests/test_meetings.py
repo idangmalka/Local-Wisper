@@ -249,6 +249,34 @@ def test_after_the_clock_went_back_the_lines_stay_in_the_order_they_were_said(me
     assert asked_mac.index(THEIRS) < asked_mac.index(MINE)
 
 
+def test_notes_written_again_keep_the_order_after_the_clock_went_back(meetings):
+    m = meetings()
+    m.mac.on = False
+    m.start()
+    m.room.play(others(THEIRS, at=0.3), rest=6)
+    m.clock.change(-60, 0)
+    m.room.play(me(MINE, at=0.3), rest=6)
+    m.stop()
+    lines = m.lines()
+    m.mac.on = True
+    assert m.write_again(m.files()[0].name) == ""
+    wait(lambda: m.window("state")["notesAgain"]["status"] == "done", 10)
+    assert m.lines() == lines and [who for _time, who, _text in lines] == ["Speaker 1", "Me"]
+    assert m.mac.asked[-1].index(THEIRS) < m.mac.asked[-1].index(MINE)
+
+
+def test_a_quick_answer_is_kept_with_the_microphone_that_replaces_the_chosen_one(meetings):
+    m = meetings(microphone="Headset")
+    m.room.microphones = {"microphone": "Laptop microphone", "headset": "Headset"}
+    m.room.blocked = {"headset"}
+    m.room.echo_late = 0.1
+    m.start()
+    m.room.play(others(THEIRS, at=0.35), me(MINE, at=0.35 + 1.8 + 0.2))
+    m.stop()
+    assert [(who, text) for _time, who, text in m.lines()] == [("Speaker 1", THEIRS), ("Me", MINE)]
+    assert "Laptop microphone" in m.saved()
+
+
 @pytest.mark.parametrize("seconds", [5.1, 8.1, 15, 30])
 @pytest.mark.parametrize("volume", [0.2, 0.7, 1])
 def test_long_speech_is_not_taken_for_the_noise_of_the_room(talk, seconds, volume):
@@ -512,6 +540,8 @@ def test_two_meetings_in_the_same_minute_both_stay(meetings):
     assert (m.folder / FIRST).read_text(encoding="utf-8") == before
 
     state = m.window("state")
+    for listed in state["meetings"]:
+        assert listed.pop("saved")
     assert state["meetings"] == [{"id": SECOND, "title": "Budget", "when": TEN},
                                  {"id": FIRST, "title": "Launch planning", "when": TEN}]
     assert state["lastFinished"] == SECOND
@@ -617,6 +647,7 @@ def test_meetings_from_before_keep_working(meetings):
     assert [path.read_text(encoding="utf-8") for path in m.files() if path.name != SECOND] == [OLD] * 3
     listed = m.window("state")["meetings"]
     assert [meeting["id"] for meeting in listed] == [SECOND, FIRST, newer, old]
+    assert listed[-1].pop("saved")
     assert listed[-1] == {"id": old, "title": "Old plans", "when": datetime(2025, 11, 5, 9, 30).timestamp()}
     assert "we need a room" in m.ask("meeting", id=old, question="What was said?")
     assert m.ask("all", question="What was said?").count("we need a room") == 3

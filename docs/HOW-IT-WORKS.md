@@ -28,13 +28,25 @@ not protected: add it. A selection of over 20,000 characters is refused.
 ## Meetings
 
 - `detect.py` sees which program is using the microphone, and the pill offers to take notes. The list of call apps is in
-  that file.
+  that file. Every call is offered once. If it starts while the last meeting's notes are being written, the offer comes when
+  they are done, if the call still goes on. The offer stays for 20 seconds on
+  the screen, so not behind a dictation, or until the call ends. Every call app has its own call, which is over 30 seconds
+  after it let go of the microphone. So a next call in the same app within 30 seconds counts as the same call, and is not
+  offered. If two apps use the microphone at once, the second is offered when the first lets go, or at
+  once if the first was turned down, ignored or recorded. A recording started
+  from an offer stops when no call app has used the microphone for 30 seconds: it goes on while, for example, a browser
+  still holds it.
 - `meeting.py` records the microphone ("Me") and the speakers (everyone else) separately, and writes them down in pieces of
   about 5 to 22 seconds. Speech without a pause is cut when 22 seconds are waiting, and the last 3 of them go with the
   next piece, so that the end is not a piece too short to write down. Each line is saved as it comes. Pieces with less
   than about a second of sound, with only clicks shorter than 0.07 seconds each, or with only a stock phrase such as
   "okay" or "thank you", are left out: Whisper invents those from noise. The notes are renewed while the meeting goes on
   and written once more at the end.
+- The microphone is the one chosen in Settings, found as in dictation: the first in Windows' list with that text in its
+  name. Of two with the same name both take the first, but the two sound libraries may list
+  them in another order, so that can be a different one. If it isn't connected or doesn't open, the Windows default is
+  recorded. The pill says which one that is, with a sound, and keeps showing "Other microphone" beside the clock. The window
+  and the saved file say it too. If the chosen one comes back, it is used from the next meeting on.
 - While sound plays through the speakers, the microphone is ignored, so nobody is written down twice (`echo.py`). Just
   after that it can still hear them. From their speech the app learns how much later that is, and leaves out only the
   moments that sound like them, so a quick answer keeps its start. What it can't tell apart is kept, but in the first
@@ -42,8 +54,8 @@ not protected: add it. A selection of over 20,000 characters is refused.
   without it. What you say while the speakers play is left out. With headphones, turn this off in Settings.
 - Not guaranteed, when you use speakers:
   - If the microphone hears them late, as with Bluetooth, and you answer before that sound has ended, the louder of the two
-    counts: their last word can end up in your line, or a softly spoken first word of yours can be lost. If it hears them early and they begin right after your last
-    word, the start of their first word can end up in your line.
+    counts: their last word can end up in your line, or a softly spoken first word of yours can be lost. If it hears them
+    early and they begin right after your last word, the start of their first word can end up in your line.
   - Before the app has heard enough of them to learn the delay, or just after the delay changed, the end of their words can
     end up in your line. A single word is often enough to notice a change.
   - If the microphone hears them more than 0.6 seconds late, or the times of the two recordings change against each other,
@@ -59,13 +71,21 @@ not protected: add it. A selection of over 20,000 characters is refused.
   microphone that is only muted, or that Windows no longer uses by default, is not noticed.
 - Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
   `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
+- **Write notes again**, on a saved meeting in the window, has the notes and the title written anew from the transcript, for
+  example when the Mac was off (`saved_meetings.py`). The button says "Write notes" if there are none. The transcript, times,
+  speaker names and what the file says about the recording stay. Only finished notes go into the file, all at once, so after a
+  failure or a crash it is as it was. This is done for one meeting at a time, and goes on with the window closed; Windows then
+  says how it ended. **Quit** does not wait for it: the old notes stay. If a speaker is renamed meanwhile, the notes are written once more with
+  the new name. A title typed in the file meanwhile stays. If anything else in the file was changed, or the file is gone, the
+  new notes are not saved. Nor are they written if the file was edited so that it isn't clear where the transcript starts. It
+  is given up if the Mac and Claude leave one request unanswered for 11 minutes.
 - `diarize.py` tells the other voices apart on the PC. It is a best guess. Its 40 MB model is downloaded once.
 - `meeting_qa.py` answers questions about one meeting or all of them, newest first, as many as fit.
 
 ## The window and the pill
 
 - `hub.py` and `hub.html` are the window: a page served only to this PC, with a new secret for every run. Saving changed
-  settings restarts the app, and is refused during a meeting. It shows the latest 300 entries of the history.
+  settings restarts the app, and is refused during a meeting and while notes are being written. It shows the latest 300 entries of the history.
 - `overlay.py` and `pill_draw.py` are the pill. It never takes the focus from the app you type in.
 
 ## What leaves the PC

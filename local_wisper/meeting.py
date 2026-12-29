@@ -4,19 +4,21 @@ the language model write the final notes when it ends."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
+import os
 import queue
 import re
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Any, Callable, Iterator, TextIO
 
 import numpy as np
 
-from .audio import SAMPLE_RATE
+from .audio import SAMPLE_RATE, plain_name
 from .brain import Brain
 from .config import DATA_DIR, Config
 from .echo import EchoFilter, Heard, Moment, speech_frames
@@ -42,7 +44,11 @@ _GAPS = {"Me": "Your microphone was not recorded from {}, so what you said after
          # Without the speakers the microphone is no longer ignored while they play, so it can hear them.
          "Others": "The speakers were not recorded from {}, so the other side may be missing after that, "
                    "or be written down as \"Me\"."}
-_GAP = re.compile("|".join(re.escape(f"_{gap}_").replace(re.escape("{}"), r"\d\d:\d\d:\d\d") for gap in _GAPS.values()))
+# The same for another microphone than the chosen one, with its name. It is told in the same places.
+_INSTEAD = '"{}" was recorded, because the microphone chosen in Settings could not be used.'
+_GAP = re.compile("|".join(re.escape(f"_{said}_").replace(re.escape("{}"), value) for said, value in
+                           [*((gap, r"\d\d:\d\d:\d\d") for gap in _GAPS.values()), (_INSTEAD, ".+")]))
+_HEADING = re.compile(r"^## Transcript[ \t]*\r?$", re.M)
 _DATE = re.compile(r"_\d{4}-\d\d-\d\d \d\d:\d\d( · \d+ min)?_")
 
 
@@ -71,24 +77,36 @@ def _began(name: str) -> tuple[datetime, int]:
     return datetime.strptime(name, "%Y-%m-%d %H%M"), number
 
 
-def _own_lines(head: list[str]) -> list[int]:
-    """Which of the lines before the transcript the app wrote itself, right below the title: the date and the gaps.
-    What looks like them further down is part of the notes."""
-    filled = [i for i, line in enumerate(head) if line.strip()]
-    own = []
-    for i in filled[1:]:
-        if not (_DATE.fullmatch(head[i].strip()) or _GAP.fullmatch(head[i].strip())):
+def _head(lines: list[str]) -> tuple[int | None, list[int]]:
+    """Which of the lines before the transcript is the title, if there is one, and which the app wrote below it: the
+    date and the gaps. They count wherever they are above the first heading of the notes; what looks like them further
+    down is part of the notes."""
+    title, marked, own = None, False, []
+    for i, line in enumerate(line.strip().strip("\ufeff") for line in lines):
+        if _DATE.fullmatch(line) or _GAP.fullmatch(line):
+            own.append(i)
+        elif line.startswith("# ") and not marked:
+            title, marked = i, True
+        elif line.startswith("#"):
             break
-        own.append(i)
-    return own
+        elif line and title is None and not own:
+            title = i  # typed without the "# "
+    return title, own
 
 
-def _split_title(notes: str) -> tuple[str, str]:
-    """The model starts the notes with a '# Title' line; separate it from the body."""
-    first, _, rest = notes.strip().partition("\n")
+def _is_said(line: str) -> bool:
+    return bool(_LINE.match(line.strip()))
+
+
+def split_notes(notes: str) -> tuple[str, str]:
+    """The model starts the notes with a '# Title' line; separate it from the body. What looks like the transcript in
+    them is written another way, so that it is always clear where the real one starts."""
+    lines = ["### Transcript" if _HEADING.fullmatch(line) else
+             _LINE.sub(r"[\1] \2: \3", line.strip()) if _is_said(line) else line for line in notes.strip().splitlines()]
+    first, _, rest = "\n".join(lines).partition("\n")
     if first.startswith("# "):
         return first[2:].strip(), rest.strip()
-    return "", notes.strip()
+    return "", "\n".join(lines)
 
 
 def list_meetings(cfg: Config) -> list[dict]:
@@ -105,29 +123,70 @@ def list_meetings(cfg: Config) -> list[dict]:
             continue
     for when, _number, path in sorted(found, reverse=True)[:300]:
         try:
+            saved = _saved(path)
             with path.open(encoding="utf-8") as fh:
-                title = fh.readline().lstrip("# ").strip()
+                line = fh.readline()
+            title = "" if _head([line])[0] is None else line.lstrip("\ufeff# ").strip()
         except (OSError, ValueError):
             continue
-        meetings.append({"id": path.name, "title": title or "Meeting", "when": when.timestamp()})
+        meetings.append({"id": path.name, "title": title or "Meeting", "when": when.timestamp(),
+                         "saved": saved})
     return meetings
+
+
+def saved_path(cfg: Config, meeting_id: str) -> Path | None:
+    """Where the meeting with this id is saved, or None if no meeting can have this id."""
+    if not meeting_id.endswith(_SUFFIX) or Path(meeting_id).name != meeting_id:
+        return None
+    try:
+        _began(meeting_id)
+    except ValueError:
+        return None
+    return notes_folder(cfg) / meeting_id
+
+
+def _saved(path: Path) -> str:
+    """Another text every time the file is saved. Ask for it before reading, so that no change is missed."""
+    return str(path.stat().st_mtime_ns)
+
+
+def _sections(text: str) -> tuple[list[int], list[bool]]:
+    """Where each heading "## Transcript" is, and whether something was said below it, before the next one."""
+    starts = [match.start() for match in _HEADING.finditer(text)]
+    return starts, [any(map(_is_said, text[start:end].splitlines())) for start, end in zip(starts, [*starts[1:], None])]
+
+
+def _parts(text: str) -> tuple[str, str]:
+    """What is above the transcript, and the transcript with its heading. It starts at the first such heading with
+    something said below it: notes can have one too, and one between the lines must not hide those above it."""
+    starts, said = _sections(text)
+    start = starts[said.index(True) if True in said else -1] if starts else len(text)
+    return text[:start], text[start:]
+
+
+def is_unclear(text: str) -> bool:
+    """Something was said above the transcript, or may have been said between two headings: any time there counts,
+    however the line was edited."""
+    starts, _said = _sections(text)
+    return bool(starts and re.search(r"\d:\d\d", text[starts[0]:starts[-1]])) or any(map(_is_said, _parts(text)[0].splitlines()))
 
 
 def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
     """Parse a saved meeting file back into title, notes and transcript entries."""
-    if not meeting_id.endswith(_SUFFIX) or Path(meeting_id).name != meeting_id:
+    path = saved_path(cfg, meeting_id)
+    if path is None:
         return None
-    path = notes_folder(cfg) / meeting_id
     try:
+        saved = _saved(path)
         text = path.read_text(encoding="utf-8")
         when, _number = _began(meeting_id)
     except (OSError, ValueError):
         return None
-    head, _, transcript = text.partition("## Transcript")
+    head, transcript = _parts(text)
     lines = head.strip().splitlines()
-    title = lines[0].lstrip("# ").strip() if lines else "Meeting"
-    own = _own_lines(lines)
-    body = [line for i, line in enumerate(lines) if i and i not in own]
+    at, own = _head(lines)
+    title = title_apart(text)[0] or "Meeting"
+    body = [line for i, line in enumerate(lines) if i != at and i not in own]
     # During the meeting a gap is added below the lines there are; in the finished file it is below the date.
     missing = [line.strip().strip("_") for line in [*(lines[i] for i in own), *transcript.splitlines()]
                if _GAP.fullmatch(line.strip())]
@@ -136,7 +195,8 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
         if match := _LINE.match(line.strip()):
             entries.append({"clock": match[1], "who": match[2], "text": match[3]})
     return {"id": meeting_id, "title": title, "when": when.timestamp(),
-            "notes": "\n".join(body).strip(), "missing": missing, "entries": entries, "path": str(path)}
+            "notes": "\n".join(body).strip(), "missing": missing, "entries": entries, "path": str(path),
+            "saved": saved}
 
 
 _NAME_BAD = re.compile(r"[:*\[\]\r\n\t#_`<>]")
@@ -166,28 +226,111 @@ def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | No
     if not any(entry["who"] == old for entry in meeting["entries"]):
         return f"No speaker called {old!r} in this meeting."
     path = Path(meeting["path"])
-    text = path.read_text(encoding="utf-8")
-    head, sep, transcript = text.partition("## Transcript")
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        write_whole(path, renamed(text, old, new), instead_of=raw)
+    except FileNotFoundError:
+        return "Meeting not found."
+    except FileChanged:
+        return "The meeting's file was changed just now. Try again."
+    return None
+
+
+def renamed(text: str, old: str, new: str) -> str:
+    """The text of a meeting file with a speaker renamed, in the transcript and the notes."""
+    head, transcript = _parts(text)
     lines = []
     for line in transcript.splitlines():
         match = _LINE.match(line.strip())
         if match and match[2] == old:
             line = f"**[{match[1]}] {new}:** {match[3]}"
         lines.append(line)
-    if old not in ("Me", "Others"):  # generic words: only the transcript labels are renamed
-        lines_above = head.split("\n")
-        own = _own_lines(lines_above)
-        head = "\n".join(line if i in own else _word(old).sub(lambda _m: new, line)
-                         for i, line in enumerate(lines_above))
-    _write_whole(path, head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
-    return None
+    lines_above = head.split("\n")
+    own = _head(lines_above)[1]
+    head = "\n".join(line if i in own else _in_notes(line, old, new) for i, line in enumerate(lines_above))
+    return head + "\n".join(lines) + ("\n" if transcript.endswith("\n") else "")
 
 
-def _write_whole(path: Path, text: str) -> None:
-    """All of it or nothing: if this fails, the file stays as it was."""
+def _in_notes(notes: str, old: str, new: str) -> str:
+    if old in ("Me", "Others"):  # generic words: only the transcript labels are renamed
+        return notes
+    return _word(old).sub(lambda _m: new, notes)
+
+
+# --- notes that are written again ---
+
+
+def is_transcribed(text: str) -> bool:
+    return any(map(_is_said, _parts(text)[1].splitlines()))
+
+
+def text_for_notes(text: str) -> str:
+    """What the model gets of a meeting file: the same as at the end of the meeting."""
+    head, transcript = _parts("\n".join(text.splitlines()))
+    lines = head.strip().splitlines()
+    gaps = [lines[i].strip().strip("_") for i in _head(lines)[1] if _GAP.fullmatch(lines[i].strip())]
+    return "\n\n".join([*gaps, transcript.partition("\n")[2].strip()])
+
+
+def title_apart(text: str) -> tuple[str, list[str]]:
+    """The title of a meeting file, or "" if it has none, and its other lines."""
+    lines = [line.rstrip() for line in text.lstrip("\ufeff").strip().splitlines()]
+    at = _head(_parts("\n".join(lines))[0].splitlines())[0]
+    title = lines.pop(at).lstrip("# ") if at is not None else ""
+    return title, "\n".join(lines).strip().splitlines()
+
+
+def without_own_lines(notes: str) -> str:
+    """Notes without lines that would be taken for the date or a gap, which the file has already."""
+    lines = ["# title", *notes.splitlines()]
+    own = _head(lines)[1]
+    return "\n".join(line for i, line in enumerate(lines) if i and i not in own).strip()
+
+
+def with_notes(text: str, title: str, body: str) -> str:
+    """The meeting file with this title and these notes. Without a title it keeps the one it has. The date, the gaps
+    and the transcript stay as they are, letter for letter."""
+    line_end = "\r\n" if "\r\n" in text else "\n"
+    head, transcript = _parts(text)
+    lines = head.strip().splitlines()
+    own = [lines[i].strip().strip("\ufeff") for i in _head(lines)[1]]
+    notes = line_end.join(body.splitlines())
+    title = title or title_apart(text)[0] or "Meeting"
+    return (line_end * 2).join([f"# {title}", *own, notes, transcript])
+
+
+class FileChanged(OSError):
+    """The file is not what the new text was made from any more."""
+
+
+def write_whole(path: Path, text: str, newline: str | None = None, instead_of: bytes | None = None,
+                last_moment: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext) -> None:
+    """All of it or nothing: if this fails, the file stays as it was. That is also so if the power goes.
+    `instead_of` is what the file held when `text` was made from it. That is looked at again right before every try:
+    FileChanged if it holds something else by then, FileNotFoundError if it is gone.
+    Every try, with that look at the file, is made inside `last_moment()`."""
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        with tmp.open("w", encoding="utf-8", newline=newline) as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        for attempt in range(20):
+            try:
+                with last_moment():
+                    if instead_of is not None and path.read_bytes() != instead_of:
+                        raise FileChanged(path.name)
+                    tmp.replace(path)
+                return
+            except PermissionError:  # the window, a virus scanner or a back-up is just reading it
+                if attempt == 19:
+                    raise
+                threading.Event().wait(0.1)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
@@ -208,13 +351,40 @@ def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
     return notes + "<transcript>\n" + ("\n".join(lines) or "(empty)") + "\n</transcript>"
 
 
+class _ChosenMicrophone:
+    """The microphone chosen in Settings, and the Windows default if that one does not open."""
+
+    def __init__(self, chosen: Any, find_default: Callable[[], Any], on_instead: Callable[[Any, Exception], None]) -> None:
+        """`chosen` is None if it is not connected. on_instead(default, why) is called once the default is recorded."""
+        self._chosen, self._find_default, self._on_instead = chosen, find_default, on_instead
+
+    @contextlib.contextmanager
+    def recorder(self, **options) -> Iterator[Any]:
+        with contextlib.ExitStack() as opened:
+            try:
+                if self._chosen is None:
+                    raise RuntimeError("Not connected")
+                recorder = opened.enter_context(self._chosen.recorder(**options))
+            except Exception as exc:
+                default = self._find_default()
+                if self._chosen is not None and default.id == self._chosen.id:
+                    raise
+                recorder = opened.enter_context(default.recorder(**options))
+                self._on_instead(default, exc)
+            yield recorder
+
+
 class MeetingRecorder:
     def __init__(self, cfg: Config, stt: Transcriber, brain: Brain,
                  on_done: Callable[[Path | None, str], None],
-                 on_lost: Callable[[str], None] = lambda label: None) -> None:
+                 on_lost: Callable[[str], None] = lambda label: None,
+                 on_instead: Callable[[str], None] = lambda name: None) -> None:
         """on_done(path, message) is called once the notes file is written (path None on failure).
-        on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on."""
+        on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on.
+        on_instead(name) is called when this microphone is recorded because the one chosen in Settings can't be."""
         self._cfg, self._stt, self._brain, self._on_done, self._on_lost = cfg, stt, brain, on_done, on_lost
+        self._on_instead = on_instead
+        self.instead = ""  # name of the microphone that is recorded instead of the chosen one
         self.lost: dict[str, float] = {}  # "Me" or "Others" -> since when it is not recorded (epoch seconds)
         self._file_lock = threading.Lock()  # for adding to the file while the meeting goes on
         self._stop = threading.Event()
@@ -245,7 +415,7 @@ class MeetingRecorder:
 
     def snapshot(self) -> dict:
         """The meeting so far, shaped like load_meeting()'s result."""
-        title, notes = _split_title(self.notes)
+        title, notes = split_notes(self.notes)
         entries = [{"clock": f"{datetime.fromtimestamp(when.shown):%H:%M:%S}", "who": self.display(who), "text": text}
                    for when, who, text in sorted(self.entries)]
         return {"id": self.id, "title": title or "Meeting in progress", "when": self.started.timestamp(),
@@ -255,7 +425,7 @@ class MeetingRecorder:
         import soundcard as sc  # imported here: it initialises COM for the importing thread
 
         devices = {}
-        for label, find in (("Me", sc.default_microphone),
+        for label, find in (("Me", lambda: self._microphone(sc)),
                             ("Others", lambda: sc.get_microphone(sc.default_speaker().id, include_loopback=True))):
             try:
                 devices[label] = find()
@@ -280,6 +450,26 @@ class MeetingRecorder:
         if self._cfg.claude_enabled:
             threading.Thread(target=self._summarise_live, daemon=True).start()
         log.info("Meeting recording started: %s", self.path)
+
+    def _microphone(self, sc) -> Any:
+        """The one chosen in Settings, found like dictation finds it, or the Windows default."""
+        wanted, chosen = plain_name(self._cfg.microphone), None
+        if not wanted:
+            return sc.default_microphone()
+        # Not the library's own search: it minds capitals, guesses, and takes the last of two with the same name.
+        try:
+            devices = sc.all_microphones()
+        except Exception:  # Windows is just changing its devices
+            log.exception("Could not list the microphones")
+            devices = []
+        for device in devices:
+            with contextlib.suppress(Exception):  # it was disconnected just now, so its name can't be read
+                if wanted in plain_name(device.name):
+                    chosen = device
+                    break
+        if chosen is None:
+            sc.default_microphone()  # fails if there is none: then nothing can be recorded instead
+        return _ChosenMicrophone(chosen, sc.default_microphone, self._other_microphone)
 
     def stop(self, wait: bool = False) -> None:
         self.status = "writing"
@@ -364,14 +554,33 @@ class MeetingRecorder:
                     self._side_lost(label)
                 log.error("Meeting capture failed for %s", label, exc_info=exc)  # last: the disk may be slow
 
+    def _other_microphone(self, device: Any, why: Exception) -> None:
+        try:
+            self.instead = " ".join(device.name.split()) or "the Windows default"
+        except Exception:
+            log.exception("Could not read the name of the microphone")
+            self.instead = "the Windows default"
+
+        def tell() -> None:
+            self._tell(self._on_instead, self.instead, _INSTEAD.format(self.instead))
+            log.warning("The microphone chosen in Settings could not be used: %s", why)
+
+        # Not on this thread, which has to take the sound. The end of the meeting waits for it.
+        thread = threading.Thread(target=tell, daemon=True)
+        thread.start()
+        self._threads.append(thread)
+
     def _side_lost(self, label: str) -> None:
         self.lost[label] = when = time.time()
+        self._tell(self._on_lost, label, self._gap(label, when))
+
+    def _tell(self, callback: Callable[[str], None], what: str, sentence: str) -> None:
         try:
-            self._on_lost(label)  # first: the disk may be slow
+            callback(what)  # first: the disk may be slow
         except Exception:
-            log.exception("Could not tell that a side is not recorded")
+            log.exception("Could not tell what is not recorded")
         try:
-            self._append(f"_{self._gap(label, when)}_")
+            self._append(f"_{sentence}_")
         except Exception:  # everything is written again at the end
             log.exception("Could not add to the meeting file")
 
@@ -381,8 +590,9 @@ class MeetingRecorder:
 
     @property
     def missing(self) -> list[str]:
-        """What is not in this meeting, in the owner's words."""
-        return [self._gap(label, when) for label, when in list(self.lost.items())]
+        """What is not in this meeting, or not as chosen, in the owner's words."""
+        return [*([_INSTEAD.format(self.instead)] if self.instead else []),
+                *(self._gap(label, when) for label, when in list(self.lost.items()))]
 
     def _append(self, text: str) -> None:
         """Saved as we go, in case of a crash."""
@@ -440,7 +650,7 @@ class MeetingRecorder:
         text = f"{head}\n\n## Transcript\n\n{self._transcript()}\n"
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            _write_whole(self.path, text)
+            write_whole(self.path, text)
             return self.path, "The notes failed, but the transcript is saved"
         except OSError:
             log.exception("Could not save the transcript in %s", self.path.parent)
@@ -543,7 +753,7 @@ class MeetingRecorder:
     def _finish(self) -> tuple[Path | None, str]:
         if not self.entries:
             self.path.unlink(missing_ok=True)
-            return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.lost), *self.missing])
+            return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.missing), *self.missing])
         transcript = self._transcript()
         minutes = max(1, round(self.seconds / 60))
         title, body, message = "", "", "Meeting notes are ready"
@@ -552,7 +762,7 @@ class MeetingRecorder:
             if notes is None:
                 message = f"Transcript saved, but the notes failed: {self._brain.last_error}"
                 notes = self.notes  # fall back to the last rolling summary, if there was one
-            title, body = _split_title(notes or "")
+            title, body = split_notes(notes or "")
             self.notes = notes or ""
         else:
             message = "Meeting transcript saved"
@@ -561,6 +771,6 @@ class MeetingRecorder:
         if body:
             parts.append(body)
         parts.append("## Transcript\n\n" + transcript)
-        _write_whole(self.path, "\n\n".join(parts) + "\n")
+        write_whole(self.path, "\n\n".join(parts) + "\n")
         log.info("Meeting finished: %d segments, %s", len(self.entries), self.path)
         return self.path, message

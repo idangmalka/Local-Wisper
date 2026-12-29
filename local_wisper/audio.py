@@ -14,6 +14,7 @@ import queue
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -36,6 +37,13 @@ _FIRST_BLOCK = 3.0  # a Bluetooth headset may need longer than _STALL before its
 _OPEN_FAILED = "The microphone could not be used. Check that it is connected and allowed in Windows settings."
 _STOPPED = "The microphone stopped working. What you said until then is kept."
 _NO_SOUND = "The microphone is not sending any sound. Try reconnecting it."
+
+
+def plain_name(name: str) -> str:
+    """A microphone's name for comparing: capitals, kinds of spaces and ways to write an accent make no difference.
+    The one in Settings is the first with that in its name. Dictation and meetings list the microphones with different
+    libraries, so both compare like this."""
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
 @functools.cache
@@ -125,13 +133,13 @@ class _Microphones:
         apis = sd.query_hostapis()
         order = [i for i, api in enumerate(apis) if "WASAPI" in api["name"]]
         order += [i for i in [sd.default.hostapi] if i not in order]
-        wanted = device.strip().casefold()
+        wanted = plain_name(device)
         full_name = ""
         for api in order:
             index = apis[api]["default_input_device"]
             for i in apis[api]["devices"] if wanted else ():
                 info = sd.query_devices(i)
-                name = info["name"].casefold()
+                name = plain_name(info["name"])
                 # MME cuts names to 31 characters, so also accept the start of the name found in WASAPI.
                 if info["max_input_channels"] and (wanted in name or (full_name and full_name.startswith(name))):
                     index, full_name = i, full_name or name

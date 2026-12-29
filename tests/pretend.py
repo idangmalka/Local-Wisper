@@ -276,6 +276,9 @@ class Room:
         self.speakers_first = True
         self.unplugged = set()  # sides that can't be recorded: opening or recording one fails, as in the library
         self.fails_to_close = False  # an error once the recording is over
+        self.microphones = {"microphone": "Pretend microphone"}  # id -> name, as Windows lists them; the first is its default
+        self.blocked = set()  # ids of microphones that are listed but do not open
+        self.spoken_into = None  # id of the only microphone that hears anything; None: whichever is recorded
         self.words = []  # position -> word; the position decides the tone
         self.before_last = None  # called once, just before the devices give the last piece of what is played
         self._changed = threading.Condition()
@@ -289,14 +292,17 @@ class Room:
     # What the app uses of the soundcard library
 
     def default_microphone(self):
-        return _Device(self, "microphone")
+        return self.all_microphones()[0]
+
+    def all_microphones(self):
+        return [_Device(self, "microphone", id, name) for id, name in self.microphones.items()]  # noqa: A001
 
     def default_speaker(self):
         return SimpleNamespace(id="speakers", name="Pretend speakers")
 
     def get_microphone(self, id, include_loopback=False):  # noqa: A002 - the library's name
         assert id == "speakers" and include_loopback
-        return _Device(self, "speakers")
+        return _Device(self, "speakers", "speakers", "Pretend speakers")
 
     # What the tests use
 
@@ -419,15 +425,17 @@ class Room:
 
 
 class _Device:
-    def __init__(self, room, side):
+    def __init__(self, room, side, id, name):  # noqa: A002 - the library's name
         self._room, self._side = room, side
-        self.id, self.name = side, f"Pretend {side}"
+        self.id, self.name = id, name
 
     def recorder(self, samplerate, channels):
         assert (samplerate, channels) == (SAMPLE_RATE, 1)
         return self
 
     def __enter__(self):
+        if self.id in self._room.blocked:
+            raise RuntimeError("Error 0x8889000a")  # what the library says when another program keeps it to itself
         self._room._open(self._side)
         return self
 
@@ -437,7 +445,9 @@ class _Device:
             raise RuntimeError("Error 0x88890004")
 
     def record(self, numframes):
-        return self._room._record(self._side, numframes)
+        sound = self._room._record(self._side, numframes)
+        deaf = self._side == "microphone" and self._room.spoken_into not in (None, self.id)
+        return np.zeros_like(sound) if deaf else sound
 
 
 class SpeechEngine:
@@ -502,7 +512,9 @@ class Mac:
 
     def __init__(self):
         self.on = True
-        self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
+        self.gate = threading.Event()  # clear it to keep the app waiting for notes
+        self.gate.set()
+        self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."  # or how to make them from what is asked
         self.asked = []  # the text of every request for notes
         self.questions = []  # the text of every question about meetings
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
@@ -522,9 +534,12 @@ class Mac:
         system, user = [m["content"] for m in body["messages"]]
         if system == NOTES_SYSTEM:
             self.asked.append(user)
+            assert self.gate.wait(20)
         elif "<question>" in user:
             self.questions.append(user)
-        text = self.notes if system == NOTES_SYSTEM else "ok"
+        text = "ok"
+        if system == NOTES_SYSTEM:
+            text = self.notes(user) if callable(self.notes) else self.notes
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
 
@@ -693,6 +708,13 @@ class Meetings:
                            headers={"X-Token": self.app.hub._token}, json={"id": meeting_id, "from": old, "to": new})
         assert reply.status_code == 200, reply.text
 
+    def write_again(self, meeting_id):
+        """The button "Write notes again" of a saved meeting. Returns why it can't be done, or ""."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/notes", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json={"id": meeting_id})
+        assert (reply.status_code == 200) != ("error" in reply.json())
+        return reply.json().get("error", "")
+
     def ask(self, which, **body):
         """Ask about meetings in the window: `which` is "meeting" (with its id) or "all". The answer is what the Mac
         was sent."""
@@ -721,6 +743,12 @@ class Meetings:
     def errors(self):
         """The error messages on the pill."""
         return [args[0] for name, args, _kwargs in self.app.overlay.calls if name == "error"]
+
+    def ignore_offer(self):
+        """The offer on the pill runs out without a click."""
+        [*_, run_out] = [kwargs["on_expired"] for name, _args, kwargs in self.app.overlay.calls if name == "offer"]
+        run_out()
+        self.app.overlay.clear_offer()
 
     def offered(self):
         """The app whose call the pill was told to offer notes of, or "" once the app took that back or a meeting
