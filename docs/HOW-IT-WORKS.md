@@ -61,7 +61,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
 | What | Where |
 |---|---|
 | History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
-| Failed recordings | In memory while the app runs. **Quit** saves them in `%LOCALAPPDATA%\LocalWisper\unfinished`; a crash or forced stop loses them |
+| Failed recordings | `%LOCALAPPDATA%\LocalWisper\unfinished`, from the moment they fail until their text has arrived or you choose "Forget failed recordings". After a restart they wait in the tray menu, and are never pasted by themselves. If the disk cannot be written, they stay in memory, and the next failure or **Quit** tries to save them again |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 
@@ -73,7 +73,7 @@ All of this is private, and the app does not encrypt it.
   loading. Then it gets simple tidying. After that the Mac is left alone for up to a minute, unless it answers sooner.
 - **The speech engine:** the app looks every 20 seconds, and at every press, whether Lemonade is running, and starts it if
   not. After failures it tries less often, at least every five minutes. A dictation waits at most 30 seconds plus its own
-  length, then it is kept and you can press Retry, which waits up to 90 seconds plus that length.
+  length, then it is saved and you can press Retry, which waits up to 90 seconds plus that length.
 
 ## Languages and chips
 

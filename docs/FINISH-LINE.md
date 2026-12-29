@@ -28,8 +28,7 @@ meetings are written down correctly or that real voices are told apart. The owne
 2. **Two meeting bugs.**
    - A second meeting started in the same minute as the first overwrites the first one's file.
    - If recording the microphone or the speakers fails, only the log says so.
-3. **Keep failed dictations through a crash.** A recording that could not be written down is saved to disk only by **Quit**.
-   Today a crash or a forced stop loses it, and a Windows shutdown probably does too.
+3. **Keep failed dictations through a crash.** Done: they are saved as soon as they fail.
 4. **Safer meetings.**
    - Keep a piece of sound the speech engine could not write down, and try it again. Today it is lost. Only failed pieces
      are kept.

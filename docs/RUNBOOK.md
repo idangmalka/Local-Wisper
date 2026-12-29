@@ -35,11 +35,12 @@ is started.
 ### Closing the running copy properly
 
 Do this before updating and before going back. `startup.ps1` stops a running copy by force, which loses a
-recording that is still being worked on or waiting to be tried again.
+recording that is still being worked on. An older copy, which saves failed recordings only on Quit, loses
+those too.
 
 1. Finish any dictation. Stop any meeting recording and wait for its notes.
 2. Look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not choose it now: it pastes
-   them wherever the cursor is. Quit saves them for the next start.
+   them wherever the cursor is. They are on disk, or Quit saves them, for the next start.
 3. Right-click the tray icon and choose **Quit**.
 4. Check that nothing is left. This must print nothing (closing can take a while):
 
@@ -151,7 +152,8 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "The rest is copied" | You switched windows while text was being typed. Go back and press Ctrl+V |
 | "Couldn't paste" or "Only part was typed" | The whole text is under "Copy last result" in the tray menu |
 | "That selection is too long to edit" | Select less than 20,000 characters |
-| "Speech engine isn't answering", with Retry | The recording is kept while the app runs, and saved when you quit. Press Retry, or use the tray menu later |
+| "Speech engine isn't answering", with Retry | The recording is saved, also through a crash. Press Retry, or use the tray menu later |
+| "Couldn't delete a recording" | Another program has the sound file open. Choose "Forget failed recordings" again in a moment |
 | "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
 | "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
 
