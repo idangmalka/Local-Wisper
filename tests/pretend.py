@@ -237,8 +237,8 @@ class Sound:
     length: float | None = None  # seconds after which it breaks off
 
 
-def me(words, at=None, volume=1.0):
-    return Sound("microphone", words, at=at, volume=volume)
+def me(words, at=None, volume=1.0, length=None):
+    return Sound("microphone", words, at=at, volume=volume, length=length)
 
 
 VOICE_TONES = (100, 200, 300)  # Hz, below those of the words
@@ -284,6 +284,7 @@ class Room:
         self._next = 0  # number of the next round to be made
         self._asking = {}  # side being recorded -> the round it wants, having dealt with those before it
         self._heard = set()  # sides that have had some sound
+        self._together = False  # whether the first side waits until the other is recorded too
 
     # What the app uses of the soundcard library
 
@@ -302,6 +303,24 @@ class Room:
     def play(self, *sounds, rest=0.0):
         """Play these to a running recording, then `rest` seconds of quiet, and return when both sides have had all of
         it. The answer is the time each of them started, as the transcript writes it."""
+        tape, starts = self._mixed(sounds, rest)
+        with self._changed:
+            self._until(lambda: self._heard >= {"microphone", "speakers"} - self.unplugged and not self._tape.size)
+            began = self.clock.time()
+            self._tape = tape
+            self._changed.notify_all()
+            self._until(lambda: not self._tape.size)
+            last = self._next
+            self._until(lambda: all(wanted >= last for wanted in self._asking.values()))
+        return [f"{datetime.fromtimestamp(began + start):%H:%M:%S}" for start in starts]
+
+    def already_plays(self, *sounds):
+        """The recording that starts next begins with these, without any quiet before them."""
+        self._tape, _starts = self._mixed(sounds, 0)
+        self._together = True
+
+    def _mixed(self, sounds, rest):
+        """What both sides hear of them, and the seconds after which each starts."""
         placed, end = [], 0
         for sound in sounds:
             start = end if sound.at is None else round(sound.at * SAMPLE_RATE)
@@ -318,15 +337,7 @@ class Room:
             late = round(self.echo_late * SAMPLE_RATE)
             assert not tape[0, :max(0, -late)].any() and not tape[0, length - max(0, late):].any(), "echo cut off"
             tape[1] += np.roll(tape[0], late) * 0.3
-        with self._changed:
-            self._until(lambda: self._heard >= {"microphone", "speakers"} - self.unplugged and not self._tape.size)
-            began = self.clock.time()
-            self._tape = tape
-            self._changed.notify_all()
-            self._until(lambda: not self._tape.size)
-            last = self._next
-            self._until(lambda: all(wanted >= last for wanted in self._asking.values()))
-        return [f"{datetime.fromtimestamp(began + start / SAMPLE_RATE):%H:%M:%S}" for start, _side, _wave in placed]
+        return tape, [start / SAMPLE_RATE for start, _side, _wave in placed]
 
     def unplug(self, *sides):
         """These devices disappear. The app has been refused when this returns."""
@@ -378,6 +389,7 @@ class Room:
             self._refuse_unplugged(side)
             wanted = self._asking[side] = self._asking[side] + 1
             self._changed.notify_all()
+            self._until(lambda: not self._together or len(self._asking) == 2)
             second = (side == "microphone") == self.speakers_first  # waits until the app has dealt with the first
             other = "speakers" if side == "microphone" else "microphone"
             self._until(lambda: self._asking.get(other, wanted + 1) >= wanted + second)

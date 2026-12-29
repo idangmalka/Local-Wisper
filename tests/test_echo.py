@@ -174,3 +174,43 @@ def test_the_owners_last_sound_is_kept_when_the_microphone_hears_the_speakers_ea
     mine = 0.12 * at(4, speech(1, 190, 3), 9)
     left, _parts, _waits = filtered(theirs, heard + mine)
     assert np.mean(left[np.abs(mine[:len(left)]) >= QUIET] == 0) < 0.02
+
+
+def held(seconds, pitch, rng):
+    """A long "mmm": as loud and as high all the time."""
+    moment = np.arange(round(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return 0.4 * sum(np.sin(2 * np.pi * k * pitch * moment + rng.uniform(0, 6)) / k ** 2 for k in range(1, 6))
+
+
+def test_no_sound_is_lost_that_ignoring_the_microphone_while_they_talk_would_keep():
+    """Random meetings, against the simplest rule: no microphone from their first sound until a second after the last."""
+    lost, kept = {}, 0
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        length = 12
+        sides, turn, now = np.zeros((2, length * SAMPLE_RATE)), int(rng.integers(2)), rng.choice([0, rng.uniform(0, 1)])
+        loudness = np.exp(rng.uniform(np.log(0.05), 0))
+        while now < length - 0.3:
+            seconds = min(length - now, rng.choice([rng.uniform(0.15, 0.6), rng.uniform(0.6, 5)]))
+            make = held if rng.random() < 0.35 else speech
+            sound = make(seconds, (110, 190)[turn], rng if make is held else int(rng.integers(1000)))
+            volume = max(0.05, loudness * rng.choice([1, 0.3])) if turn else rng.uniform(0.2, 1)
+            sides[turn] += at(now, volume * sound, length)
+            now += seconds + rng.choice([0, rng.uniform(0, 0.5), rng.uniform(0.5, 3)])
+            turn = turn if rng.random() < 0.25 else 1 - turn
+        theirs, mine = sides
+        heard = mine + rng.choice([0, 0.3, 0.6]) * at(rng.choice([0, 0.1, 0.4]), theirs, length)
+        steady = rng.normal(size=heard.size) * rng.choice([0, 0.006, 0.015])  # a noise that begins or stops
+        steady[slice(None, heard.size // 2) if rng.random() < 0.5 else slice(heard.size // 2, None)] = 0
+        left, _parts, _waits = filtered(theirs, heard + steady)
+        ends = np.flatnonzero(np.abs(theirs).reshape(-1, BLOCK).max(axis=1) >= QUIET)
+        ignored = np.array([any(0 <= (block - end) * 0.3 < 1 for end in ends) for block in range(theirs.size // BLOCK)])
+        wanted = loud_moments(mine) & ~np.repeat(ignored, BLOCK // 320)
+        kept += wanted.sum()
+        if (missing := np.flatnonzero(wanted & ~left.reshape(-1, 320).any(axis=1))).size:
+            lost[seed] = missing * 0.02
+    assert lost == {} and kept > 5000
+
+
+def loud_moments(sound):
+    return np.abs(sound).reshape(-1, 320).max(axis=1) >= QUIET

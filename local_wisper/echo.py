@@ -29,6 +29,7 @@ _ANSWER = 25  # what isn't the speakers' sound, nor walls that ring, once it las
 _DRIFT = SAMPLE_RATE // 2000  # samples; two devices don't run at quite the same speed
 _CLEAR = 2.5  # times the steady noise of the room: from there a sound stands out
 _NOISE = 200  # blocks (a minute) in which the quietest one tells how loud that noise is
+_LOUDEST = 2  # times the level that counts as sound: louder noise than this may as well be a voice
 _IN_STEP = SAMPLE_RATE // 20  # samples; a block this close to the end of the one before it follows it directly
 _MOST_WAITING = 8  # blocks from the microphone: then the oldest is decided, whatever is known of the speakers
 
@@ -138,19 +139,21 @@ class EchoFilter:
             theirs &= playing | ~_touching(sound & ~playing & ~theirs, theirs)
         near = _spread(playing, _EARLY, _DOUBT)
         inside = slice(_BEFORE, len(playing) - _AFTER)
-        # In a noisy room there is always sound. While in doubt, only what stands out from the noise counts. That noise
-        # is about as loud all the time, and speech is not.
+        # In a noisy room there is always sound. While in doubt, only what stands out from the noise makes a line. That
+        # noise is about as loud all the time. But so is a long "mmm", so this never takes any sound out, and loud sound
+        # is not taken for noise.
         low, high = np.percentile(_peaks(block), (10, 90))
-        if high <= 1.5 * low and not playing[inside].any():
+        if high <= 1.5 * low <= 1.5 * _LOUDEST * self._quiet and not playing[inside].any():
             self._levels.append(float(low))
         noise = min(self._levels, default=0.0)
         needed = self._quiet if noise < self._quiet / 2 else max(self._quiet, _CLEAR * noise)
         clear = loud_frames(microphone, needed)
-        gone = playing | theirs | near & ~_spread(clear & ~playing & ~theirs, _BREATH, _BREATH)
+        gone = playing | theirs | near & ~_spread(sound & ~playing & ~theirs, _BREATH, _BREATH)
         left = sound & ~gone
         rest = microphone * np.repeat(~gone, _FRAME)
         own = left & ~near
-        distinct = speech_frames(rest, needed) & ~near
+        # Before the speakers play, it can only be them if the microphone may hear them early.
+        distinct = speech_frames(rest, needed) & ~(near if late is None or late < 0 else _spread(playing, 0, _DOUBT))
         if late is not None:
             distinct |= _lasting(left & clear, 5, _ANSWER)
         return block * np.repeat(~gone[inside], _FRAME), bool((own | distinct)[inside].any()), bool(distinct[inside].any())

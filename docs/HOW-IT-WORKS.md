@@ -48,7 +48,10 @@ not protected: add it. A selection of over 20,000 characters is refused.
     end up in your line. A single word is often enough to notice a change.
   - If the microphone hears them more than 0.6 seconds late, or the times of the two recordings change against each other,
     the end of what they say can end up as "Me".
-  - In a room with steady loud noise, that noise can still give a made-up line in a pause of a second or more.
+  - In a room with steady loud noise, that noise can still give a made-up line in a pause of a second or more. With a
+    steady hum just under the level that counts as sound, clicks can give one too.
+  - A short last word after a pause can fall in a piece of its own, and is then left out with the pieces of less than about
+    a second.
 - If the microphone or the speakers can't be recorded, also right at the start, the pill says which with a sound and keeps
   showing it beside the clock. The other side goes on. The window and the saved file say what is missing and from when.
   Without the speakers, the microphone may still hear the other side, whose words are then written down as "Me".

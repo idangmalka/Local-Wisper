@@ -229,7 +229,7 @@ let shown = null;           // what the main pane currently renders
 
 const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = (epoch) => new Date(epoch * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const elapsed = (start) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - start)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+const elapsed = (seconds) => { const s = Math.floor(seconds); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 
 // Minimal Markdown for the notes: headings, bullets, checkboxes, bold.
 function markdown(md) {
@@ -296,7 +296,7 @@ function renderNav() {
   if (state.live) {
     html += `<div class="group">Now</div><button class="item${selected === "live" ? " on" : ""}" data-id="live">
       <b><span class="dot"></span>${esc(titleOf(state.live.notes) || "Live meeting")}</b>
-      <small>${state.live.status === "writing" ? "Writing notes…" : "Recording · " + elapsed(state.live.started)}</small></button>`;
+      <small>${state.live.status === "writing" ? "Writing notes…" : "Recording · " + elapsed(state.live.seconds)}</small></button>`;
   }
   const past = state.meetings.filter((m) => !state.live || m.id !== state.live.id);
   if (past.length) html += `<div class="group">Meetings</div>`;
@@ -431,7 +431,7 @@ function renderLive(fresh) {
   if (!liveEntries.length) $("#transcript").innerHTML = `<div class="empty">Listening… words appear here a few seconds after they are spoken.</div>`;
   else if ($("#transcript .empty")) $("#transcript").innerHTML = all();
   $("#title").textContent = titleOf(live.notes) || "Live meeting";
-  $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.started)}`;
+  $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.seconds)}`;
   const gap = live.missing.length ? live.missing.join(" ") + (live.status === "recording" ? " To record it again, stop this meeting and start a new one." : "") : "";
   if ($("#gap").textContent !== gap) $("#gap").textContent = gap;
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";

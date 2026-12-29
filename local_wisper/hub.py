@@ -124,7 +124,7 @@ class Hub:
             entries = meeting.entries[since:]
             live = {
                 "id": meeting.id,
-                "started": meeting.started.timestamp(),
+                "seconds": meeting.seconds,
                 "status": meeting.status,
                 "total": since + len(entries),
                 "entries": [{"when": when.shown, "who": who, "text": text} for when, who, text in entries],

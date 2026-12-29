@@ -229,7 +229,7 @@ class MeetingRecorder:
         self.notes = ""  # rolling summary while recording, final notes afterwards
         self.status = "recording"  # recording | writing
         self.started = datetime.now()
-        self.started_monotonic = time.monotonic()
+        self._started_at = time.monotonic()
         folder = notes_folder(cfg)
         folder.mkdir(parents=True, exist_ok=True)
         self.path = folder / f"{self.started:%Y-%m-%d %H%M}{_SUFFIX}"  # start() takes another name if this is taken
@@ -237,6 +237,11 @@ class MeetingRecorder:
     @property
     def id(self) -> str:
         return self.path.name
+
+    @property
+    def seconds(self) -> float:
+        """How long it goes on already, whatever happens to the PC's clock."""
+        return time.monotonic() - self._started_at
 
     def snapshot(self) -> dict:
         """The meeting so far, shaped like load_meeting()'s result."""
@@ -540,7 +545,7 @@ class MeetingRecorder:
             self.path.unlink(missing_ok=True)
             return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.lost), *self.missing])
         transcript = self._transcript()
-        minutes = max(1, round((datetime.now() - self.started).total_seconds() / 60))
+        minutes = max(1, round(self.seconds / 60))
         title, body, message = "", "", "Meeting notes are ready"
         if self._cfg.claude_enabled:
             notes = self._brain.meeting_notes(self._for_notes())

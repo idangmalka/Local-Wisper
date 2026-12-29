@@ -268,6 +268,33 @@ def test_the_quieter_end_of_the_owners_long_speech_is_kept_when_the_other_side_s
     assert once(" ".join(text for who, text in lines if who == "Me")) == long + " cancel"
 
 
+@pytest.mark.parametrize("seconds", [5.1, 15, 30])
+@pytest.mark.parametrize("volume", [0.15, 0.3])
+def test_a_quiet_end_is_kept_when_the_recording_began_with_a_held_sound(meetings, seconds, volume):
+    """Pretend words are as steady as a long "mmm", and here no quiet moment comes before them."""
+    long = long_speech(round(seconds / 0.3))
+    length = 0.3 * len(long.split())
+    m = meetings()
+    m.room.already_plays(me(long, at=0), me("no", at=length + 0.25, volume=volume, length=0.2),
+                         others(THEIRS, at=length + 0.45))
+    m.start()
+    m.room.play(others("bye now", at=3))
+    m.stop()
+    assert once(" ".join(text for _time, who, text in m.lines() if who == "Me")) == long + " no"
+
+
+@pytest.mark.parametrize("change", [-3600, 3600])
+def test_the_length_of_a_meeting_does_not_follow_the_clock(meetings, change):
+    m = meetings()
+    m.start()
+    m.room.play(me(MINE, at=0.3), rest=60)
+    m.clock.change(change, 0)
+    m.room.play(me(MINE, at=0.3), rest=57)
+    assert 115 < m.window("state")["live"]["seconds"] < 125
+    m.stop()
+    assert " · 2 min_" in m.files()[0].read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("late", [0.2, 0.3, 0.4, 0.5])
 def test_a_short_word_after_the_delay_of_the_speakers_changed_is_not_the_owners(meetings, late):
     m = meetings()
