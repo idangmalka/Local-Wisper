@@ -1,0 +1,146 @@
+"""Keeps every test out of the owner's own things, and puts the pretend outside world (pretend.py) around the app."""
+
+import dataclasses
+import os
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+# Before the app is imported, because it decides then where its files are.
+OWNER_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LocalWisper"
+OWNER_NOTES = Path.home() / "Documents" / "Meeting Notes"
+HOME = Path(tempfile.mkdtemp(prefix="local-wisper-tests-"))
+os.environ["USERPROFILE"] = str(HOME)
+os.environ["LOCALAPPDATA"] = str(HOME / "AppData" / "Local")
+for key in ("ANTHROPIC_API_KEY", "LM_STUDIO_API_KEY"):
+    os.environ.pop(key, None)
+
+OWNER_PORTS = (13305, 13377)  # the owner's speech engine, and the window of the running app
+_forbidden = [os.path.normcase(folder) for folder in (OWNER_DATA, OWNER_NOTES)]
+_temp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
+caught = []  # what a test should not have done
+
+
+def _private(value) -> bool:
+    if not isinstance(value, (str, os.PathLike)):
+        return False
+    path = os.path.normcase(os.path.abspath(os.fspath(value)))
+    if os.path.basename(path) == ".env" and not os.path.normcase(os.path.realpath(path)).startswith(_temp):
+        return True
+    return any(path == folder or path.startswith(folder + os.sep) for folder in _forbidden)
+
+
+def _guard(event, args):
+    """Python calls this before it opens, lists, moves or deletes a file, connects, or imports."""
+    if event == "open" or event.startswith(("os.", "shutil.")):
+        bad = any(_private(arg) for arg in args)
+    elif event in ("socket.connect", "socket.getaddrinfo"):
+        host, port = args[1][:2] if event == "socket.connect" else args[:2]
+        bad = host not in ("127.0.0.1", "::1", "localhost") or port in OWNER_PORTS
+    else:
+        bad = event == "import" and args[0] == "soundcard"  # the real microphone and speakers of a meeting
+    if bad:
+        caught.append(f"{event} {args[1] if event == 'socket.connect' else args[0]}")
+        raise PermissionError(f"A test may not do this: {caught[-1]}")
+
+
+sys.addaudithook(_guard)
+
+
+@pytest.fixture(autouse=True)
+def stays_out_of_the_owners_things():
+    """The app may survive the refusal, so look at the end as well."""
+    yield
+    found = caught[:]
+    caught.clear()
+    assert not found
+
+
+def pytest_unconfigure():
+    shutil.rmtree(HOME, ignore_errors=True)
+
+
+from local_wisper import app as app_module  # noqa: E402
+from local_wisper import diarize, lmstudio  # noqa: E402
+from local_wisper import hub as hub_module  # noqa: E402
+from local_wisper import meeting as meeting_module  # noqa: E402
+from local_wisper.brain import Brain  # noqa: E402
+from local_wisper.config import Config  # noqa: E402
+from local_wisper.stt import Transcriber  # noqa: E402
+from pretend import (Clock, Mac, Meetings, Mic, Model, Paste, Pill, Room, Speech, SpeechEngine,  # noqa: E402
+                     one_voice, wait)
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    for name, fake in dict(Recorder=Mic, Transcriber=Speech, Brain=Model, Deliverer=Paste, Overlay=Pill).items():
+        monkeypatch.setattr(app_module, name, fake)
+    monkeypatch.setattr(app_module, "Hub", lambda a: SimpleNamespace(is_open=True, open=lambda *x: None))
+    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, stop=lambda: None))
+    monkeypatch.setattr(app_module.pystray, "Icon", lambda *a, **k: SimpleNamespace(
+        notify=lambda *x: None, update_menu=lambda: None, stop=lambda: None))
+    monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
+    monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
+    monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
+    monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
+    played = []
+    monkeypatch.setattr(app_module.sounds, "play", lambda name, folder=None: played.append(name))
+    monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Notepad"))
+    monkeypatch.setattr(app_module.context, "in_front", lambda a: True)
+    monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "")
+    made = app_module.App(dataclasses.replace(Config(), meeting_auto_detect=False))
+    made.played, made.history = played, tmp_path / "history.jsonl"
+    threading.Thread(target=made._worker, daemon=True).start()
+    return made
+
+
+@pytest.fixture
+def meetings(app, monkeypatch, tmp_path):
+    """The same app, now with its own code for speech, notes and the window, and pretend devices around it.
+    `meetings(name=value)` gives the settings that differ from the defaults."""
+    clock, made = Clock(), []
+    room, mac = Room(clock), Mac()
+    engine = SpeechEngine(room)
+    mac_client = lmstudio.LmStudio("https://mac.test", "small", mac.transport)
+    folder = tmp_path / "Documents" / "Meeting Notes"  # where they are saved if Settings says nothing
+
+    def speech(cfg):
+        transcriber = Transcriber(cfg)
+        transcriber._http = httpx.Client(base_url=transcriber._http.base_url, transport=engine.transport)
+        return transcriber
+
+    clock.install(monkeypatch, meeting_module)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
+    monkeypatch.setattr(hub_module, "_PORT", 0)
+    monkeypatch.setitem(sys.modules, "soundcard", room)
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", one_voice())
+    monkeypatch.setattr(diarize, "ensure_model", lambda: tmp_path / "voices.onnx")
+    monkeypatch.setattr(lmstudio, "shared", lambda server, model: mac_client)
+    monkeypatch.setattr(Transcriber, "_listening", lambda self: True)
+    for name, real in dict(Transcriber=speech, Brain=Brain, Hub=hub_module.Hub).items():
+        monkeypatch.setattr(app_module, name, real)
+
+    def start(**settings):
+        whole = app_module.App(dataclasses.replace(app.cfg, **settings))
+        meetings = Meetings(whole, clock, room, engine, mac, folder)
+        whole.hub.open = lambda meeting_id="": meetings.opened.append(meeting_id)
+        whole.hub.start()
+        threading.Thread(target=whole._worker, daemon=True).start()
+        made.append(whole)
+        return meetings
+
+    yield start
+    for whole in made:
+        if whole.meeting is not None:  # the test failed half way
+            whole.stop_meeting()
+            wait(lambda: whole.meeting is None, 10)
+        whole.stt.stop_background()
+        threading.Thread(target=whole.hub._server.shutdown, daemon=True).start()  # takes half a second

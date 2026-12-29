@@ -1,0 +1,453 @@
+"""The pretend outside world for tests of the whole app: devices, speech engine, Mac, pill and paste. Everything
+else is the app's own code. The fixtures `app` (dictation) and `meetings` in conftest.py put it together."""
+
+import io
+import json
+import re
+import threading
+import time
+import wave
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+
+from local_wisper.audio import SAMPLE_RATE
+from local_wisper.brain import NOTES_SYSTEM
+from local_wisper.deliver import Outcome
+from local_wisper.stt import SpeechError
+
+TONE = (np.sin(np.arange(32000) / 8) * 9000).astype(np.int16)
+SILENCE = np.zeros(32000, dtype=np.int16)
+
+
+class Pill:
+    """Records what is shown, and follows the real overlay's rule that idle() leaves a message alone."""
+
+    def __init__(self, *args):
+        self.calls, self.state = [], "idle"
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            if name in ("arming", "recording", "working", "done", "notice", "error"):
+                self.state = name
+            elif name == "idle" and self.state in ("arming", "recording", "working"):
+                self.state = "idle"
+        return call
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+class Mic:
+    def __init__(self, **kwargs):
+        self.level, self.mic_name, self.open_seconds, self.heard = 0.0, "Test mic", 0.1, True
+        self.samples, self.cancelled, self.opens = TONE, 0, True
+
+    def start(self, on_live, on_error):
+        self.on_error = on_error
+        if self.opens:
+            on_live()
+
+    def stop(self, on_done):
+        on_done(self.samples)
+
+    def cancel(self):
+        self.cancelled += 1
+
+    def snapshot(self):
+        return self.samples[:0]
+
+    def close(self):
+        pass
+
+
+class Speech:
+    def __init__(self, cfg):
+        self.text, self.fail, self.gate = "um hello there", 0, threading.Event()
+        self.gate.set()
+        self.woken, self.watched, self.stopped = 0, False, False
+
+    def wake(self):
+        self.woken += 1
+
+    def watch(self):
+        self.watched = True
+
+    def stop_background(self):
+        self.stopped = True
+
+    def prepare(self): ...
+
+    def transcribe(self, samples, **_):
+        return self.text
+
+    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
+        assert self.gate.wait(5)
+        if self.fail:
+            self.fail -= 1
+            raise SpeechError("Speech engine isn't answering", "detail")
+        return self.text
+
+
+class Model:
+    def __init__(self, cfg):
+        self.last_error, self.last_provider, self.answer, self.asked = None, "Mac", "An answer", []
+
+    def warm(self): ...
+
+    def clean(self, transcript, app, words, snippets):
+        return transcript.replace("um ", "").capitalize() + "."
+
+    def ask(self, request, clipboard="", selection="", app=""):
+        self.asked.append((request, clipboard, selection, app))
+        return self.answer
+
+
+class Paste:
+    def __init__(self, restore):
+        self.done, self.outcome, self.slow = [], Outcome("pasted"), False
+        self.started, self.stopped = threading.Event(), threading.Event()
+
+    def flush(self): ...
+
+    def stop(self):
+        self.stopped.set()
+
+    def deliver(self, text, target, hotkey_held):
+        self.started.set()
+        if self.slow:
+            assert self.stopped.wait(5)
+        self.done.append((text, target))
+        return self.outcome
+
+
+def wait(condition, seconds=3.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.005)
+    raise AssertionError("did not happen in time")
+
+
+def hold(app, seconds=1.2, ask=False, cancelled=False):
+    app._on_start()
+    app._pressed_at -= seconds
+    if ask:
+        app._on_ask()
+    app._on_stop(ask, cancelled)
+
+
+def settled(app):
+    wait(lambda: app.jobs.empty() and not app._busy)
+    time.sleep(0.03)
+
+
+# --- meetings ---
+
+WORD = 0.3  # seconds a pretend word lasts: also the size of the pieces of sound the meeting recorder asks for
+STEP = 40  # Hz between two words
+
+
+class Clock:
+    """The time as the meeting sees it. It goes on as sound is played, so nothing has to wait for real."""
+
+    def __init__(self, start=datetime(2026, 3, 2, 10, 0)):
+        self._start, self._samples = start.timestamp(), 0
+
+    def time(self):
+        return self._start + self._samples / SAMPLE_RATE
+
+    def monotonic(self):
+        return 1000.0 + self._samples / SAMPLE_RATE
+
+    def move(self, seconds):
+        self._samples += round(seconds * SAMPLE_RATE)
+
+    def install(self, monkeypatch, module):
+        """Let `module` see this clock wherever it uses `time` or `datetime`."""
+        clock = self
+
+        class Datetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(clock.time(), tz)
+
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=self.time, monotonic=self.monotonic))
+        monkeypatch.setattr(module, "datetime", Datetime)
+
+
+@dataclass
+class Sound:
+    side: str  # "microphone" or "speakers"
+    words: str = ""
+    noise: float = 0.0  # seconds of a noise without words
+    at: float | None = None  # seconds after the start of play(); None: after the sound before it
+
+
+def me(words, at=None):
+    return Sound("microphone", words, at=at)
+
+
+def others(words, at=None):
+    return Sound("speakers", words, at=at)
+
+
+def noise(seconds, at=None):
+    return Sound("microphone", noise=seconds, at=at)
+
+
+class Room:
+    """The sound devices of a PC in a pretend room, in place of the `soundcard` library. Every word is a tone of its
+    own, which SpeechEngine turns back into that word.
+
+    Both sides get their sound in step. The app deals with a moment of the speakers before it gets that moment of the
+    microphone. `speakers_first = False` turns that round, which can happen on a real PC too. The app does not cope
+    with that yet: the first word of the other side then also ends up in a line of "Me". While nothing is played it is
+    quiet."""
+
+    # Seconds between two sounds. The microphone is only back 1 second after the speakers stop, so the first words of
+    # a quicker answer are missing from the transcript.
+    PAUSE = 1.5
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.headphones = False  # else the microphone hears the speakers too
+        self.speakers_first = True
+        self.words = []  # position -> word; the position decides the tone
+        self._changed = threading.Condition()
+        self._tape = np.zeros((2, 0), dtype=np.float32)  # still to be played: speakers, microphone
+        self._rounds = {}  # number -> the piece of sound both sides get
+        self._next = 0  # number of the next round to be made
+        self._asking = {}  # side being recorded -> the round it wants, having dealt with those before it
+        self._heard = set()  # sides that have had some sound
+
+    # What the app uses of the soundcard library
+
+    def default_microphone(self):
+        return _Device(self, "microphone")
+
+    def default_speaker(self):
+        return SimpleNamespace(id="speakers", name="Pretend speakers")
+
+    def get_microphone(self, id, include_loopback=False):  # noqa: A002 - the library's name
+        assert id == "speakers" and include_loopback
+        return _Device(self, "speakers")
+
+    # What the tests use
+
+    def play(self, *sounds):
+        """Play these to a running recording, and return when both sides have had all of it. The answer is the
+        time each of them started, as the transcript writes it."""
+        placed, end = [], 0
+        for sound in sounds:
+            start = end if sound.at is None else round(sound.at / WORD) * round(WORD * SAMPLE_RATE)
+            wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words)
+            placed.append((start, sound.side, wave_))
+            end = start + wave_.size + round(self.PAUSE * SAMPLE_RATE)
+        tape = np.zeros((2, max(start + w.size for start, _side, w in placed)), dtype=np.float32)
+        for start, side, wave_ in placed:
+            tape[0 if side == "speakers" else 1, start:start + wave_.size] += wave_
+        if not self.headphones:
+            tape[1] += tape[0] * 0.3
+        with self._changed:
+            self._until(lambda: self._heard >= {"microphone", "speakers"} and not self._tape.size)
+            began = self.clock.time()
+            self._tape = tape
+            self._changed.notify_all()
+            self._until(lambda: not self._tape.size)
+            last = self._next
+            self._until(lambda: all(wanted >= last for wanted in self._asking.values()))
+        return [f"{datetime.fromtimestamp(began + start / SAMPLE_RATE):%H:%M:%S}" for start, _side, _wave in placed]
+
+    def _until(self, condition):
+        assert self._changed.wait_for(condition, 10), "the meeting does not listen"
+
+    def _speech(self, text):
+        tones = []
+        for word in text.split():
+            if word not in self.words:
+                self.words.append(word)
+            hertz = 400 + STEP * self.words.index(word)
+            assert hertz < SAMPLE_RATE / 2, "too many different words for one test"
+            tones.append(0.3 * np.sin(2 * np.pi * hertz * np.arange(round(WORD * SAMPLE_RATE)) / SAMPLE_RATE))
+        return np.concatenate(tones).astype(np.float32)
+
+    @staticmethod
+    def _noise(seconds):
+        return np.random.default_rng(1).uniform(-0.05, 0.05, round(seconds * SAMPLE_RATE)).astype(np.float32)
+
+    # The devices
+
+    def _open(self, side):
+        with self._changed:
+            self._asking[side] = self._next - 1
+            self._changed.notify_all()
+
+    def _close(self, side):
+        with self._changed:
+            self._asking.pop(side, None)
+            self._heard.discard(side)
+            self._changed.notify_all()
+
+    def _record(self, side, frames):
+        with self._changed:
+            wanted = self._asking[side] = self._asking[side] + 1
+            self._changed.notify_all()
+            second = (side == "microphone") == self.speakers_first  # waits until the app has dealt with the first
+            other = "speakers" if side == "microphone" else "microphone"
+            self._until(lambda: self._asking.get(other, wanted + 1) >= wanted + second)
+            if wanted == self._next:
+                self._make_round(frames)
+            piece = self._rounds[wanted][0 if side == "speakers" else 1]
+            self._heard.add(side)
+            self._changed.notify_all()
+        return piece[:, None]
+
+    def _make_round(self, frames):
+        if not self._tape.size:
+            self._changed.wait_for(lambda: self._tape.size, 0.1)  # quiet: three times as fast as real
+        if self._next in self._rounds:
+            return  # the other side made it meanwhile
+        piece = np.zeros((2, frames), dtype=np.float32)
+        now = self._tape[:, :frames]
+        piece[:, :now.shape[1]] = now
+        self._tape = self._tape[:, frames:]
+        self.clock.move(frames / SAMPLE_RATE)
+        self._rounds[self._next] = piece
+        self._rounds.pop(self._next - 3, None)
+        self._next += 1
+
+
+class _Device:
+    def __init__(self, room, side):
+        self._room, self._side = room, side
+        self.id, self.name = side, f"Pretend {side}"
+
+    def recorder(self, samplerate, channels):
+        assert (samplerate, channels) == (SAMPLE_RATE, 1)
+        return self
+
+    def __enter__(self):
+        self._room._open(self._side)
+        return self
+
+    def __exit__(self, *_error):
+        self._room._close(self._side)
+
+    def record(self, numframes):
+        return self._room._record(self._side, numframes)
+
+
+class SpeechEngine:
+    """Lemonade as the app's own speech code sees it: it gets a WAV and answers with the words in it."""
+
+    def __init__(self, room):
+        self._room = room
+        self.noise = ""  # what it makes up from sound without words
+        self.pieces = []  # seconds of sound in each piece with sound
+        self.transport = httpx.MockTransport(self._handle)
+
+    def _handle(self, request):
+        assert request.url.host == "127.0.0.1"
+        if request.method == "GET":
+            return httpx.Response(200, json={"status": "ok"})
+        body = request.read()
+        with wave.open(io.BytesIO(body[body.index(b"RIFF"):])) as wav:
+            samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16) / 32768
+        if not samples.any():
+            return httpx.Response(200, json={"text": ""})  # the app loads the model with silence
+        self.pieces.append(samples.size / SAMPLE_RATE)
+        return httpx.Response(200, json={"text": self._words(samples) or self.noise})
+
+    def _words(self, samples):
+        size = SAMPLE_RATE // 10  # looks at a tenth of a second at a time, so 10 Hz apart
+        loud = np.abs(np.fft.rfft(samples[:samples.size // size * size].reshape(-1, size))) * 2 / size
+        heard, before = [], set()
+        for moment in loud[:, 40::STEP // 10][:, :len(self._room.words)]:
+            now = {self._room.words[i] for i in np.flatnonzero(moment > 0.03)}
+            heard += sorted(now - before)
+            before = now
+        return " ".join(heard)
+
+
+class Mac:
+    """LM Studio on the Mac as the app's own code sees it."""
+
+    def __init__(self):
+        self.on = True
+        self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
+        self.asked = []  # the text of every request for notes
+        self.transport = httpx.MockTransport(self._handle)
+
+    def _handle(self, request):
+        if not self.on:
+            raise httpx.ConnectError("the Mac is off")
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": []})
+        system, user = [m["content"] for m in json.loads(request.content)["messages"]]
+        if system == NOTES_SYSTEM:
+            self.asked.append(user)
+        text = self.notes if system == NOTES_SYSTEM else "ok"
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+
+
+def one_voice():
+    """In place of the library that tells voices apart: everybody sounds the same."""
+    stream = SimpleNamespace(accept_waveform=lambda **_: None, input_finished=lambda: None)
+    return SimpleNamespace(
+        SpeakerEmbeddingExtractorConfig=lambda **_: SimpleNamespace(validate=lambda: True),
+        SpeakerEmbeddingExtractor=lambda config: SimpleNamespace(create_stream=lambda: stream,
+                                                                 compute=lambda stream: [1.0, 0.0]))
+
+
+class Meetings:
+    """The app with everything a meeting needs, used the way the owner does: buttons on the pill, and the window."""
+
+    def __init__(self, app, clock, room, engine, mac, folder):
+        self.app, self.clock, self.room, self.engine, self.mac, self.folder = app, clock, room, engine, mac, folder
+        self.told = []  # Windows notifications
+        self.opened = []  # what the window was opened with
+        app.tray.notify = lambda message, title: self.told.append(message)
+
+    def start(self):
+        self.app._on_action("meeting")
+        assert self.window("state")["live"]["status"] == "recording"
+
+    def stop(self):
+        """Stop, and wait until the app says how it ended."""
+        count = len(self.told)
+        self.app._on_action("stop_meeting")
+        wait(lambda: len(self.told) > count, 10)
+
+    def quit(self):
+        self.app._quit()
+
+    def window(self, page, **query):
+        """What the window gets from the app."""
+        reply = httpx.get(f"http://127.0.0.1:{self.app.hub.port}/api/{page}", params=query, trust_env=False,
+                          headers={"X-Token": self.app.hub._token})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    def files(self):
+        return sorted(self.folder.iterdir()) if self.folder.exists() else []
+
+    def saved(self):
+        """The text of the only saved meeting."""
+        [path] = self.files()
+        return path.read_text(encoding="utf-8")
+
+    def lines(self):
+        """The transcript in the only saved meeting: (time, who, words)."""
+        return re.findall(r"^\*\*\[(.+?)\] (.+?):\*\* (.+)$", self.saved().partition("## Transcript")[2], re.M)
+
+    def pill(self):
+        """What the pill showed about meetings, in order."""
+        return ["writing" if kwargs.get("writing") else "recording" if args[0] is not None else "over"
+                for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
