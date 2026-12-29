@@ -331,7 +331,9 @@ class App:
         if slow:  # opens sound devices or a window, so without the lock
             slow()
         elif action == "dismiss_offer":
-            self._offered_call = None
+            call, self._offered_call = self._offered_call, None
+            if call:
+                call.passed = True
             self.overlay.clear_offer()
 
     def _retry(self, everything: bool = False) -> None:
