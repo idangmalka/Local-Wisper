@@ -51,7 +51,7 @@ class Frozen:
             self.go_on.wait(10)
 
         def frozen(path, *args, **kwargs):
-            mine = unfinished.FOLDER in path.parents and threading.current_thread().name == thread
+            mine = unfinished.FOLDER in path.parents and path.exists() and threading.current_thread().name == thread
             if mine and not after:
                 stop()
             result = real(path, *args, **kwargs)
@@ -246,6 +246,8 @@ def test_the_part_that_was_written_is_offered(app):
     (unfinished.FOLDER / f"{NAME}.tmp").write_bytes(whole[:44 + 20_001])
     [job] = after_a_crash(app)._failed
     assert np.array_equal(job.samples, TONE[:10_000]) and files() == [f"{NAME}.wav"]
+    # An older version refuses a file that ends half way a sample.
+    assert (unfinished.FOLDER / f"{NAME}.wav").stat().st_size == 44 + 20_000
 
 
 @pytest.mark.parametrize("content", [b"", b"RIFF", bytes(5000), to_wav(TONE)[:44], to_wav(SILENCE)],
@@ -346,7 +348,7 @@ def test_a_file_in_use_is_deleted_as_soon_as_it_is_free(app, monkeypatch):
     started = time.monotonic()
     hold(app)  # and it does not hold up the next one
     wait(lambda: len(app.deliverer.done) == 2)
-    assert time.monotonic() - started < 0.5 and len(files()) == 1
+    assert time.monotonic() - started < 0.5 and [Path(name).suffix for name in files()] == [".gone", ".wav"]
     free.set()
     wait(lambda: files() == [])
 
@@ -361,6 +363,79 @@ def test_forgetting_says_so_if_a_file_could_not_be_deleted(app, monkeypatch):
     assert app.overlay.calls[-1][0] != "error" and app.overlay.state == "error"
     app._forget_failed()
     assert app._failed == [] and files() == []
+
+
+@pytest.fixture
+def scanner(monkeypatch):
+    """A virus scanner that opens a sound file as soon as it is written, so Windows neither renames nor deletes it."""
+    held, real = [], Path.replace
+
+    def replace(path, target):
+        if not held:
+            held.append(path.open("rb"))
+        return real(path, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    yield held
+    for handle in held:
+        handle.close()
+
+
+@pytest.mark.parametrize("way", ["forget", "retry"])
+def test_a_half_saved_file_that_was_in_use_is_deleted_too(app, scanner, way):
+    fail(app)
+    assert [Path(name).suffix for name in files()] == [".tmp"]
+    scanner[0].close()
+    if way == "forget":
+        app._forget_failed()
+    else:
+        app._on_action("retry")
+        settled(app)
+        assert len(app.deliverer.done) == 1
+    assert files() == [] and app._failed == []
+
+
+def test_forgetting_a_half_saved_file_still_in_use_says_so(app, scanner, monkeypatch):
+    monkeypatch.setattr(app_module, "FORGET_WAIT", 0.1)
+    fail(app)
+    app._forget_failed()
+    assert len(app._failed) == 1 and app.overlay.state == "error"
+    scanner[0].close()
+    app._forget_failed()
+    assert app._failed == [] and files() == []
+
+
+@pytest.mark.parametrize("half_saved", [False, True])
+def test_what_arrived_is_not_offered_after_a_restart_if_its_file_was_in_use(app, scanner, half_saved):
+    if not half_saved:
+        scanner.append((unfinished.FOLDER.parent / "other").open("wb"))  # it is busy elsewhere
+    fail(app)
+    if not half_saved:
+        scanner.append((unfinished.FOLDER / files()[0]).open("rb"))
+    app._on_action("retry")
+    settled(app)
+    assert len(app.deliverer.done) == 1 and len(files()) == 2  # the sound, and a marker
+    app._quit()
+    assert after_a_crash(app)._failed == [] and len(files()) == 2  # still in use at the next start
+    scanner[-1].close()
+    assert after_a_crash(app)._failed == [] and files() == []
+
+
+def test_a_marker_without_its_sound_is_deleted_at_start(app):
+    unfinished.FOLDER.mkdir()
+    (unfinished.FOLDER / f"{NAME}.gone").touch()
+    assert after_a_crash(app)._failed == [] and files() == []
+
+
+@pytest.mark.parametrize("suffix", [".wav", ".tmp"])
+def test_a_damaged_file_does_not_stop_the_app_from_starting(app, suffix):
+    unfinished.FOLDER.mkdir()
+    damaged = bytearray(to_wav(TONE))
+    damaged[16:20] = b"\xff\xff\xff\x7f"  # the size of the first part
+    (unfinished.FOLDER / f"{NAME}{suffix}").write_bytes(damaged)
+    unfinished.save(TONE, False, 1000.0)
+    assert [job.made_at for job in after_a_crash(app)._failed] == [1000.0]
+    assert len(files()) == 2  # skipped, not deleted
 
 
 # --- saving never gets in the way ---

@@ -69,7 +69,8 @@ class Job:
     recorded_at: float  # monotonic, when the last sound had arrived
     made_at: float  # seconds since 1970, to keep recordings in order across a restart
     fresh: bool = True  # failed since the last dictation that worked: the pill's Retry means these
-    saved: Path | None = None  # its sound file, from the moment it failed
+    file: Path | None = None  # its sound file, from the moment it failed. Perhaps only a part of it is on disk...
+    saved: bool = False  # ...unless this says that all of it is
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
     uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
@@ -363,7 +364,7 @@ class App:
         left = []
         for job in jobs:
             with self._disk:  # the pipeline may be saving this very one
-                if job.saved and not unfinished.forget(job.saved, wait=FORGET_WAIT):
+                if job.file and not unfinished.forget(job.file, wait=FORGET_WAIT):
                     left.append(job)
         if left:  # do not say it is gone while it is not
             with self._lock:
@@ -380,7 +381,7 @@ class App:
                 self._next_id += 1
                 live = LiveTranscript(self.stt, lambda: samples[:0])
                 self._failed.append(Job(self._next_id, samples, ask, live, None, None, samples.size / SAMPLE_RATE,
-                                        0.0, 0.0, made_at, fresh=False, uncertain=True, saved=path))
+                                        0.0, 0.0, made_at, fresh=False, uncertain=True, file=path, saved=True))
 
     def _stop_working(self) -> None:
         """On quit: nothing new is pasted, and what was not written down yet is kept for the next start."""
@@ -399,9 +400,11 @@ class App:
     def _keep_on_disk(self, jobs: list[Job]) -> None:
         for job in jobs:
             with self._disk:
-                if job.saved is None and not job.settled and not is_silent(job.samples):
+                if not job.saved and not job.settled and not is_silent(job.samples):
                     try:
-                        job.saved = unfinished.save(job.samples, job.ask, job.made_at)
+                        job.file = unfinished.file_for(job.ask, job.made_at)
+                        unfinished.save(job.samples, job.ask, job.made_at)
+                        job.saved = True
                         log.info("A failed recording is kept on disk")
                     except Exception:  # it stays in memory, and dictation goes on
                         log.exception("Could not keep a failed recording on disk")
@@ -445,8 +448,10 @@ class App:
                 finish = functools.partial(self._fail, message, retry=not job.delivering)
             if not job.settled:  # before the pill says so; and once more those that could not be saved earlier
                 self._keep_on_disk([job, *self._failed])
-            elif job.saved:
-                unfinished.forget_when_free(job.saved)
+            else:
+                with self._disk:  # quitting may be saving this very one
+                    if job.file:
+                        unfinished.forget_when_free(job.file)
             with self._lock:
                 self._busy -= 1
                 self._pending.remove(job)

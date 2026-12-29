@@ -61,7 +61,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
 | What | Where |
 |---|---|
 | History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
-| Failed recordings | `%LOCALAPPDATA%\LocalWisper\unfinished`, from the moment they fail until their text has arrived or you choose "Forget failed recordings". After a restart they wait in the tray menu, and are never pasted by themselves. If the disk cannot be written, they stay in memory, and the next failure or **Quit** tries to save them again |
+| Failed recordings | `%LOCALAPPDATA%\LocalWisper\unfinished`, from the moment they fail until their text has arrived or you choose "Forget failed recordings". After a restart they wait in the tray menu, and are never pasted by themselves. A file that another program has open when it should be deleted gets an empty `.gone` file beside it, so that it is deleted later, also after a restart. If the disk cannot be written, they stay in memory, and the next failure or **Quit** tries to save them again |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 

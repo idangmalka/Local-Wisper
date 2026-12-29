@@ -152,8 +152,8 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "The rest is copied" | You switched windows while text was being typed. Go back and press Ctrl+V |
 | "Couldn't paste" or "Only part was typed" | The whole text is under "Copy last result" in the tray menu |
 | "That selection is too long to edit" | Select less than 20,000 characters |
-| "Speech engine isn't answering", with Retry | The recording is saved, also through a crash. Press Retry, or use the tray menu later |
-| "Couldn't delete a recording" | Another program has the sound file open. Choose "Forget failed recordings" again in a moment |
+| "Speech engine isn't answering", with Retry | The recording is kept. Once it is on disk, a crash does not lose it either; if the disk could not be written (the log says so), it is only in memory. Press Retry, or use the tray menu later |
+| "Couldn't delete a recording" | Mostly another program, such as a virus scanner, has the sound file open for a moment: choose "Forget failed recordings" again. If it keeps coming back, something else is wrong, such as the rights to the folder: the log names the reason |
 | "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
 | "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
 

@@ -2,10 +2,12 @@
 from the moment it fails until its text has arrived or it is forgotten, and is deleted then.
 
 The name of a file says when the recording was made and whether it was a request, so there is no list that could
-disagree with the files. Older versions read and write the same files: keep the name and the format."""
+disagree with the files. Older versions read and write the same .wav files: keep the name and the format. Beside one
+there can be a .tmp file (not completely saved) and a .gone file (to be deleted, but still in use by another program)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
@@ -24,10 +26,15 @@ log = logging.getLogger(__name__)
 FOLDER = DATA_DIR / "unfinished"
 
 
-def save(samples: np.ndarray, ask: bool, made_at: float) -> Path:
+def file_for(ask: bool, made_at: float) -> Path:
     """`made_at` (seconds since 1970, when the recording was made) keeps them in order."""
+    return FOLDER / f"{datetime.fromtimestamp(made_at):%Y%m%d-%H%M%S-%f}-{'ask' if ask else 'dictate'}.wav"
+
+
+def save(samples: np.ndarray, ask: bool, made_at: float) -> Path:
+    """If this fails, part of the sound can be on disk all the same: forget() deletes that too."""
     FOLDER.mkdir(parents=True, exist_ok=True)
-    path = FOLDER / f"{datetime.fromtimestamp(made_at):%Y%m%d-%H%M%S-%f}-{'ask' if ask else 'dictate'}.wav"
+    path = file_for(ask, made_at)
     partial = path.with_suffix(".tmp")
     try:
         with partial.open("wb") as fh:
@@ -38,19 +45,24 @@ def save(samples: np.ndarray, ask: bool, made_at: float) -> Path:
     except OSError:
         if path.exists():  # a second app that just started found the .tmp, and gave it its name
             return path
-        forget(partial)
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
         raise
     return path
 
 
 def load() -> list[tuple[Path, np.ndarray, bool, float]]:
     """(file, samples, whether it was a request, when it was made), oldest first."""
+    for marker in FOLDER.glob("*.gone"):
+        forget_when_free(marker.with_suffix(".wav"))
     _recover()
     found = []
     for path in sorted(FOLDER.glob("*.wav")):
+        if path.with_suffix(".gone").exists():
+            continue
         try:
             made_at, samples = _made_at(path), _read(path)
-        except (OSError, EOFError, ValueError, wave.Error):
+        except Exception:  # damaged files raise many kinds, and none may stop the app from starting
             log.warning("Could not read a failed recording", exc_info=True)
             continue
         found.append((path, samples, path.stem.endswith("-ask"), made_at))
@@ -60,6 +72,8 @@ def load() -> list[tuple[Path, np.ndarray, bool, float]]:
 def _recover() -> None:
     """A crash while saving leaves a .tmp file: use the sound that is in it."""
     for partial in FOLDER.glob("*.tmp"):
+        if partial.with_suffix(".gone").exists():
+            continue
         try:
             _made_at(partial)
             path = partial.rename(partial.with_suffix(".wav"))  # Windows refuses this while it is still being written
@@ -67,12 +81,16 @@ def _recover() -> None:
             continue
         try:
             empty = is_silent(_read(path))
+            size = path.stat().st_size
+            if size % 2:  # it ends half way a sample, which older versions refuse to read
+                os.truncate(path, size - 1)
         except (EOFError, ValueError, wave.Error):
             empty = True
-        except OSError:
+        except Exception:
+            log.warning("Could not recover a failed recording", exc_info=True)
             continue
         if empty:
-            forget(path)
+            forget_when_free(path)
 
 
 def _made_at(path: Path) -> float:
@@ -88,11 +106,12 @@ def _read(path: Path) -> np.ndarray:
 
 
 def forget(path: Path, wait: float = 0.0) -> bool:
-    """Delete it. False if that is not possible within `wait` seconds, mostly because another program has it open."""
+    """Delete all there is of it, the marker last. False if that is not possible within `wait` seconds, mostly because another program has it open."""
     deadline = time.monotonic() + wait
     while True:
         try:
-            path.unlink(missing_ok=True)
+            for suffix in (".tmp", ".wav", ".gone"):
+                path.with_suffix(suffix).unlink(missing_ok=True)
             return True
         except OSError:
             if time.monotonic() >= deadline:
@@ -102,10 +121,15 @@ def forget(path: Path, wait: float = 0.0) -> bool:
 
 
 def forget_when_free(path: Path) -> None:
-    """Delete it now, or in the background as soon as no other program has it open."""
+    """Delete it now, or in the background as soon as no other program has it open. A marker beside it makes the next
+    start go on with that, instead of offering it again."""
     def keep_trying() -> None:
         while not forget(path, wait=5.0):
             time.sleep(5.0)
 
     if not forget(path):
+        try:
+            path.with_suffix(".gone").touch()
+        except OSError:
+            log.warning("Could not mark a recording as gone", exc_info=True)
         threading.Thread(target=keep_trying, name="forget a recording", daemon=True).start()
