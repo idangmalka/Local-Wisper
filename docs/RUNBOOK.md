@@ -73,6 +73,11 @@ that arrives.
 
 ### Updating
 
+**Tell the owner before the first update to a version that deletes old data (#18), and get their yes.** Its first run
+deletes everything that is already older than 90 days: entries of the history, failed recordings and failed pieces of
+meetings. That can't be undone in the app. Only the copy from step 2 still has them. [What is deleted, and by which
+date](HOW-IT-WORKS.md#what-is-deleted-after-90-days).
+
 1. Close the running copy as above. Dictation is away from here until step 4.
 2. Copy the program and the shared files, on this computer only, into new folders each time. This also prints the
    version you have now: keep it for going back.
@@ -172,6 +177,7 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "2 pieces of this meeting are not written down" | The speech engine failed on them. Their sound is kept. Press "Try again" beside it. Then have the notes written again |
 | "... still not written down" | It was tried again, and it says why. Nothing is lost. Solve that, then press "Try again" |
 | "... of what was said is lost" | There is no sound of that piece: it could not be saved, or a crash came in between. The transcript says when it was |
+| "... not written down, and its sound is gone" | The piece is older than 90 days, so its sound is not kept any more. This is not an error. The transcript says when it was |
 | "The sound of 2 pieces was saved for a meeting with this file name" | The line about them is not in the transcript any more, or this is another file under the old name. Nothing is filled in and the sound is kept. Put the line, or the file, back to try them again |
 | "... their sound can't be reached just now" | Windows does not let the app read `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`. Nothing is called lost. The line goes when the folder can be read again |
 | "The line about it is not in the transcript exactly once" | The line with that code was copied, or deleted during the try. Leave it once, below "## Transcript", and press "Try again" |

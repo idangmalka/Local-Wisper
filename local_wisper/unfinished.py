@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import threading
 import time
 import wave
@@ -24,6 +25,7 @@ from .config import DATA_DIR
 log = logging.getLogger(__name__)
 
 FOLDER = DATA_DIR / "unfinished"
+NAME = re.compile(r"\d{8}-\d{6}-\d{6}-(?:ask|dictate)\.(?:wav|tmp|gone)")  # of all files that the app makes there
 
 
 def file_for(ask: bool, made_at: float) -> Path:

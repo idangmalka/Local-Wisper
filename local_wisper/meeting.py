@@ -20,7 +20,7 @@ from typing import Any, Callable, Container, Iterator, NamedTuple, TextIO
 
 import numpy as np
 
-from . import pieces
+from . import old_data, pieces
 from .audio import SAMPLE_RATE, plain_name
 from .brain import Brain
 from .config import DATA_DIR, Config
@@ -152,7 +152,11 @@ class FailedPieces(NamedTuple):
         """What the owner reads about pieces that can't be tried again. `missing`: the codes in the transcript."""
         if self.codes is None:
             return ["Some pieces are not written down, and their sound can't be reached just now."] if missing else []
-        said = [lost_pieces(len(lost))] if (lost := missing - self.codes) else []
+        without = missing - self.codes
+        deleted = {code for code in without if old_data.sound_is_gone(code, datetime.now().timestamp())}
+        said = [lost_pieces(len(lost))] if (lost := without - deleted) else []
+        if deleted:
+            said.append(deleted_pieces(len(deleted)))
         if count := self.loose[meeting_id]:
             said.append(f"The sound of {count} {'piece' if count == 1 else 'pieces'} was saved for a meeting with this file "
                         "name, but the transcript has no line for it. It is kept, and nothing is filled in.")
@@ -199,6 +203,14 @@ def lost_pieces(count: int) -> str:
     if count == 1:
         return "1 piece of what was said is lost: it could not be written down, and there is no sound of it."
     return f"{count} pieces of what was said are lost: they could not be written down, and there is no sound of them."
+
+
+def deleted_pieces(count: int) -> str:
+    """The same for pieces whose sound was not kept any longer."""
+    if count == 1:
+        return "1 piece of what was said is not written down, and its sound is gone: such sound is kept for 90 days."
+    return (f"{count} pieces of what was said are not written down, and their sound is gone: such sound is kept for 90 "
+            "days.")
 
 
 def list_meetings(cfg: Config, failed: FailedPieces | None = None) -> list[dict]:

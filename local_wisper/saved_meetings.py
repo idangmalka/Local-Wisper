@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Iterator
 
-from . import lmstudio, pieces
+from . import lmstudio, old_data, pieces
 from .brain import NOTES_SECONDS, Brain
 from .config import Config
 from .meeting import (FileChanged, is_transcribed, failed_pieces, is_unclear, rename_speaker, renamed, saved_path,
@@ -306,6 +306,23 @@ class SavedMeetings:
         """Delete the sounds whose words are in a transcript, as the files on the disk say."""
         for piece in failed_pieces(self._cfg).written:
             pieces.forget(piece)
+
+    def delete_old_pieces(self, before: float) -> int:
+        """Delete the sound of pieces that began before this moment, also if no transcript says anything of them. None
+        while pieces are being tried again: the next look does it. Returns how many."""
+        count = 0
+        with self._deciding:  # so no job can start meanwhile
+            if self.trying:
+                return 0
+            for path in old_data.files(pieces.FOLDER, pieces.NAME, before):
+                try:
+                    path.unlink(missing_ok=True)
+                    count += 1
+                except OSError:  # in use by another program: the next look tries again
+                    log.warning("Could not delete an old piece of a meeting", exc_info=True)
+            if count and (tried := self._pieces_job) and tried["left"]:
+                self._pieces_job = {**tried, "message": "", "left": 0}  # it says that the sound is kept
+        return count
 
     def clear_up(self) -> None:
         """When the app starts: what a crash left behind."""

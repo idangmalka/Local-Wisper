@@ -73,7 +73,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
   notes (`pieces.py`). Pieces that were written down are not kept. The transcript has a line where the piece is missing,
   such as `_[10:04:12] Me: not written down (piece 20260302-100412-250000-me)_`, and the window says how many there are. That
   code is all that ties the sound to its place, so the piece stays with its meeting if the file gets another name. Don't
-  change the code. Without that line in the transcript nothing is filled in and nothing is deleted: the sound is kept, and
+  change the code. Without that line in the transcript nothing is filled in: the sound is kept until it is too old, and
   the meeting that has the file name it was saved for says so. If a deleted file comes back, its pieces count again.
 - If the sound can't be saved either, for example on a full disk, that piece is lost and the meeting goes on. The pill
   says so once, and the window, the transcript and the message at the end say it too. The same goes for a piece that was
@@ -127,13 +127,39 @@ not protected: add it. A selection of over 20,000 characters is refused.
 
 | What | Where |
 |---|---|
-| History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
+| History, dictionary, log, pill position, sounds, speaker model, date of the last look for old data | `%LOCALAPPDATA%\LocalWisper` |
 | Failed recordings | `%LOCALAPPDATA%\LocalWisper\unfinished`, from the moment they fail until their text has arrived or you choose "Forget failed recordings". After a restart they wait in the tray menu, and are never pasted by themselves. A file that another program has open when it should be deleted gets an empty `.gone` file beside it, so that it is deleted later, also after a restart. If the disk cannot be written, they stay in memory, and the next failure or **Quit** tries to save them again |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
 | Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail until their words are saved. The name of each file says when the piece began, its side and its meeting |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 
 All of this is private, and the app does not encrypt it.
+
+## What is deleted after 90 days
+
+`old_data.py` deletes three things by itself, and nothing else. Meetings, the dictionary, settings, the log and files with
+another name stay.
+
+| What | Its age comes from |
+|---|---|
+| Entries of the history | The `time` in the entry |
+| Failed recordings, with their `.tmp` and `.gone` files | The date in the file's name, which is when the recording was made. For one that could not be saved: the same date in memory |
+| Failed pieces of meetings, with their `.tmp` files, also if no transcript has a line about them | The date in the file's name, which is when the piece began |
+
+- The date Windows gives a file is never used. Without a date that can be read, or with one in the future, a thing is kept.
+- The app looks when it starts and then every hour that the PC is on, in the background. So after sleep it looks within
+  an hour.
+- **A wrong clock:** `clock.json`, in the data folder, holds the date of the last look. If the PC's clock is more than 3 days
+  further by now, nothing is deleted until a look between 1 and 30 days later finds that it still goes on from there. So a
+  clock that is wrong for less than a day deletes nothing. After a holiday, too, the deleting starts a day late. The first
+  look ever goes by the newest entry of the history. If the file is damaged, the app waits a day as well.
+  - Not covered: a clock that stays wrong for longer than a day, or is up to 3 days ahead. And what is made while the clock
+    is years behind gets that old date, so it is deleted a day after the clock is right again.
+- The new history is written beside the old one and replaces it in one step, so after a crash or on a full disk it is whole.
+  An entry added meanwhile is in it.
+- A recording or piece that is being tried again stays until that is over.
+- The transcript keeps its line about a deleted piece. The window says that its sound is gone, and no longer offers to try
+  it again.
 
 ## When something is slow or off
 

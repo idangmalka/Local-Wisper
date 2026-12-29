@@ -19,7 +19,7 @@ import numpy as np
 import pystray
 from PIL import Image, ImageDraw
 
-from . import clipboard, context, dictionary, keys, lmstudio, sounds, unfinished
+from . import clipboard, context, dictionary, keys, lmstudio, old_data, sounds, unfinished
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -97,6 +97,7 @@ class App:
         self._pending: list[Job] = []  # released recordings that have not ended yet, wherever they are
         self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
+        self._over = threading.Event()  # set by Quit: nothing old is deleted after it
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
         self.saved_meetings = SavedMeetings(cfg, self._notes_written_again, self.stt, self._before_pieces)
@@ -605,12 +606,60 @@ class App:
     @staticmethod
     def _remember(ask: bool, provider: str, transcript: str, result: str) -> None:
         try:
-            with HISTORY_FILE.open("a", encoding="utf-8") as fh:
+            with old_data.history_lock, HISTORY_FILE.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
                                      "mode": "ask" if ask else "dictate", "model": provider,
                                      "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
         except OSError:
             log.warning("Could not write the history", exc_info=True)
+
+    # --- private data older than 90 days ---
+
+    def _delete_old_data(self) -> None:
+        """At the start, and then every hour that the PC is on: so also soon after it slept."""
+        while True:
+            self._delete_old()
+            if self._over.wait(old_data.LOOK_EVERY):
+                return
+
+    def _delete_old(self) -> None:
+        try:
+            before = old_data.limit(HISTORY_FILE)
+        except Exception:
+            log.exception("Could not find out what is too old, so nothing is deleted")
+            return
+        if before is None:
+            return
+        for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
+                             ("failed recordings", self._delete_old_recordings),
+                             ("failed pieces of meetings", self.saved_meetings.delete_old_pieces)):
+            try:
+                if count := delete(before):
+                    log.info("Deleted after 90 days: %d of the %s", count, what)
+            except Exception:
+                log.exception("Could not delete what is too old of the %s", what)
+
+    def _delete_old_recordings(self, before: float) -> int:
+        """All but those that are waiting to be tried again just now, or being tried."""
+        files = old_data.files(unfinished.FOLDER, unfinished.NAME, before)  # first: one that fails after this isn't in it
+        with self._lock:
+            old = [job for job in self._failed if job.made_at < before]
+            self._failed = [job for job in self._failed if job not in old]
+            for job in old:
+                job.settled = True
+            if old and not self._failed:
+                self.overlay.forget_retry()
+            in_use = {(job.file or unfinished.file_for(job.ask, job.made_at)).stem
+                      for job in [*self._pending, *self._failed]}
+        for job in old:
+            with self._disk:  # the pipeline may be saving this very one
+                if job.file:
+                    unfinished.forget_when_free(job.file)
+        if old:
+            self._tray_state("menu")
+        # What the app does not offer: leftovers, damaged files, and what another program had open at the last look.
+        loose = {path.with_suffix(".wav") for path in files if path.stem not in in_use} - {job.file for job in old}
+        return len(old) + sum(map(unfinished.forget, sorted(loose)))
 
     # --- meeting notes ---
 
@@ -774,6 +823,7 @@ class App:
 
     def _quit(self) -> None:
         self._quitting = True
+        self._over.set()
         self.stt.stop_background()
         self.hotkey.stop()
         with self._lock:
@@ -848,6 +898,7 @@ class App:
         self.hotkey.start()
         if self.detector is not None:
             self.detector.start()
+        threading.Thread(target=self._delete_old_data, name="old data", daemon=True).start()
         log.info("Local Wisper running: dictate=%s ask=+%s model=%s language=%s clean-up=%s",
                  self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model, self.cfg.language,
                  self.cfg.mac_model if self.cfg.claude_enabled else "off")

@@ -577,7 +577,7 @@ async function renderHistory() {
   const cards = items.map((h, i) => `<div class="card"><div class="meta"><span>${esc(new Date(h.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</span>
       ${h.mode === "ask" ? '<span class="tag">Ask</span>' : ""}<button data-i="${i}">Copy</button></div>
       <div class="out" dir="auto">${esc(h.pasted)}</div>${h.heard !== h.pasted ? `<div class="said" dir="auto">You said: ${esc(h.heard)}</div>` : ""}</div>`).join("");
-  $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer.</p></div></header>
+  $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer, for 90 days.</p></div></header>
     <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="hist">${cards || '<div class="empty">Nothing dictated yet. Hold your hotkey and speak.</div>'}</div></section></div>`;
   $("#hist").onclick = (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { navigator.clipboard.writeText(items[i].pasted); ev.target.textContent = "Copied"; } };
 }

@@ -74,7 +74,7 @@ def pytest_unconfigure():
 
 
 from local_wisper import app as app_module  # noqa: E402
-from local_wisper import detect, diarize, lmstudio, pieces  # noqa: E402
+from local_wisper import detect, diarize, lmstudio, old_data, pieces  # noqa: E402
 from local_wisper import hub as hub_module  # noqa: E402
 from local_wisper import meeting as meeting_module  # noqa: E402
 from local_wisper.brain import Brain  # noqa: E402
@@ -145,6 +145,8 @@ def meetings(app, monkeypatch, tmp_path):
         return transcriber
 
     clock.install(monkeypatch, meeting_module)
+    clock.install(monkeypatch, old_data)
+    monkeypatch.setattr(old_data, "CLOCK_FILE", tmp_path / "clock.json")
     microphone_use, voices = MicrophoneUse(), Voices()
     microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -174,6 +176,7 @@ def meetings(app, monkeypatch, tmp_path):
 
     yield start
     for whole in made:
+        whole._over.set()
         if whole.detector is not None:
             whole.detector.stop()
         if whole.meeting is not None:  # still going on, or the test failed
