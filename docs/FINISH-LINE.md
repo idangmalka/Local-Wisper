@@ -41,7 +41,7 @@ Finished steps stay in this list. A step is finished when all its tickets are cl
      [#17](https://github.com/idangmalka/Local-Wisper/issues/17)).
    - Write the notes again from a saved transcript, for when the Mac was off
      ([#15](https://github.com/idangmalka/Local-Wisper/issues/15)).
-   - Use the microphone chosen in Settings. Today meetings always use the Windows default
+   - Meetings use the microphone chosen in Settings. If it can't be used, they use the Windows default and say so
      ([#14](https://github.com/idangmalka/Local-Wisper/issues/14)).
    - Keep the end of long speech. Speech without a pause is cut after 22 seconds, and a rest shorter than about a second
      is lost ([#21](https://github.com/idangmalka/Local-Wisper/issues/21)).

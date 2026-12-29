@@ -483,9 +483,11 @@ class Overlay:
                 self._rest()
         self._post(apply)
 
-    def error(self, message: str, retry: bool = False) -> None:
+    def error(self, message: str, retry: bool = False, detail: str = "") -> None:
         """A failure, shown a little longer and for as long as the mouse is on it."""
         segs = (("icon", "error", look.RED), ("text", message, look.TEXT))
+        if detail:
+            segs += (("detail", detail, look.MUTED),)
         if retry:
             segs += (("button", "retry", "", "Retry"),)
         self._post(lambda: self._tell("error", segs, _ERROR_SECONDS))

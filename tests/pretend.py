@@ -269,6 +269,9 @@ class Room:
         self.headphones = False  # else the microphone hears the speakers too
         self.speakers_first = True
         self.unplugged = set()  # sides that can't be recorded: opening or recording one fails, as in the library
+        self.microphones = {"microphone": "Pretend microphone"}  # id -> name, as Windows lists them; the first is its default
+        self.blocked = set()  # ids of microphones that are listed but do not open
+        self.spoken_into = None  # id of the only microphone that hears anything; None: whichever is recorded
         self.words = []  # position -> word; the position decides the tone
         self._changed = threading.Condition()
         self._tape = np.zeros((2, 0), dtype=np.float32)  # still to be played: speakers, microphone
@@ -280,14 +283,17 @@ class Room:
     # What the app uses of the soundcard library
 
     def default_microphone(self):
-        return _Device(self, "microphone")
+        return self.all_microphones()[0]
+
+    def all_microphones(self):
+        return [_Device(self, "microphone", id, name) for id, name in self.microphones.items()]  # noqa: A001
 
     def default_speaker(self):
         return SimpleNamespace(id="speakers", name="Pretend speakers")
 
     def get_microphone(self, id, include_loopback=False):  # noqa: A002 - the library's name
         assert id == "speakers" and include_loopback
-        return _Device(self, "speakers")
+        return _Device(self, "speakers", "speakers", "Pretend speakers")
 
     # What the tests use
 
@@ -392,15 +398,17 @@ class Room:
 
 
 class _Device:
-    def __init__(self, room, side):
+    def __init__(self, room, side, id, name):  # noqa: A002 - the library's name
         self._room, self._side = room, side
-        self.id, self.name = side, f"Pretend {side}"
+        self.id, self.name = id, name
 
     def recorder(self, samplerate, channels):
         assert (samplerate, channels) == (SAMPLE_RATE, 1)
         return self
 
     def __enter__(self):
+        if self.id in self._room.blocked:
+            raise RuntimeError("Error 0x8889000a")  # what the library says when another program keeps it to itself
         self._room._open(self._side)
         return self
 
@@ -408,7 +416,9 @@ class _Device:
         self._room._close(self._side)
 
     def record(self, numframes):
-        return self._room._record(self._side, numframes)
+        sound = self._room._record(self._side, numframes)
+        deaf = self._side == "microphone" and self._room.spoken_into not in (None, self.id)
+        return np.zeros_like(sound) if deaf else sound
 
 
 class SpeechEngine:

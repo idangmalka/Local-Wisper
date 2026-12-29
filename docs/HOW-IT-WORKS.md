@@ -33,6 +33,10 @@ not protected: add it. A selection of over 20,000 characters is refused.
   about 5 to 22 seconds. Each line is saved as it comes. Pieces with less than about a second of sound, or with only
   a stock phrase such as "okay" or "thank you", are left out: Whisper invents those from noise. The notes are renewed while the meeting goes on and written once
   more at the end.
+- The microphone is the one chosen in Settings, found as in dictation: the first in Windows' list with that text in its
+  name. So of two with the same name, both take the first. If it isn't connected or doesn't open, the Windows default is
+  recorded. The pill says which one that is, with a sound, and keeps showing "Other microphone" beside the clock. The window
+  and the saved file say it too. If the chosen one comes back, it is used from the next meeting on.
 - While sound plays through the speakers, the microphone is ignored, so nobody is written down twice. With headphones,
   turn that off in Settings.
 - If the microphone or the speakers can't be recorded, also right at the start, the pill says which with a sound and keeps

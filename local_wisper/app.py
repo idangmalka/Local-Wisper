@@ -189,9 +189,10 @@ class App:
                 self.overlay.idle()  # leaves a result that was just shown alone
                 self._tray_state("idle")
 
-    def _fail(self, message: str, retry: bool = False) -> None:
+    def _fail(self, message: str, retry: bool = False, detail: str = "") -> None:
         self._sound("error")
-        self._show("error", message, retry=retry)
+        self._show("error", message, retry=retry, **({"detail": detail} if detail else {}))
+        message = f"{message}, {detail}" if detail else message
         log.error("Shown to the user: %s", message)  # after it: the disk may be slow
         if self.cfg.overlay == "off":  # on its own thread: Windows can take half a second, and a recording may start
             threading.Thread(target=self._notify, args=(message,), daemon=True).start()
@@ -594,7 +595,7 @@ class App:
                 return self._meeting_recording()
             try:
                 meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
-                                          self._meeting_side_lost)
+                                          self._meeting_side_lost, self._meeting_other_microphone)
                 meeting.start()
             except Exception:
                 log.exception("Could not start meeting recording")
@@ -644,14 +645,30 @@ class App:
                 self.stop_meeting()
                 self._fail("The recording stopped: no microphone or speakers")
             elif label == "Me":
-                self.overlay.meeting_lost("No microphone")
+                self.overlay.meeting_lost(self._beside_the_clock(meeting))
                 self._fail("Your microphone isn't being recorded")
             else:
-                self.overlay.meeting_lost("No speakers")
+                self.overlay.meeting_lost(self._beside_the_clock(meeting))
                 self._fail("The speakers aren't being recorded")
         if nothing_left and self.cfg.overlay != "off":  # the call may go on, so not only on the pill
             self._notify("Neither your microphone nor the speakers can be recorded, so the recording stopped. "
                          "Writing the notes now.")
+
+    def _meeting_other_microphone(self, name: str) -> None:
+        """This microphone is recorded, because the one chosen in Settings can't be."""
+        with self._meeting_lock:
+            if not self._meeting_recording() or "Me" in self.meeting.lost:  # that one is gone too, which was told
+                return
+            self.overlay.meeting_lost(self._beside_the_clock(self.meeting))
+            self._fail(f"Recording {name}", detail="not the one you chose")
+
+    @staticmethod
+    def _beside_the_clock(meeting: MeetingRecorder) -> str:
+        if "Me" in meeting.lost:
+            return "No microphone"
+        if "Others" in meeting.lost:
+            return "No speakers, other microphone" if meeting.instead else "No speakers"
+        return "Other microphone"
 
     def _open_notes_folder(self) -> None:
         folder = notes_folder(self.cfg)

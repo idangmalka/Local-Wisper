@@ -385,6 +385,15 @@ def test_the_meeting_clock_keeps_saying_which_side_is_missing(pill):
     assert "No microphone" not in pill.run(0.5).texts()
 
 
+def test_a_long_microphone_name_leaves_room_for_why_it_is_named(pill):
+    name = "Recording Headset Microphone (Jabra Evolve2 65 Flex with a very long name)"
+    pill.o.error(name, detail="not the one you chose")
+    assert pill.run(1).texts() == ["error", name, "not the one you chose"]
+    text, detail = (pill.o._paint.label_font.getlength("Recording Microphone (Realtek(R) Audio)"),
+                    pill.o._paint.label_font.getlength("not the one you chose"))
+    assert text / pill.o._s < 330 and detail / pill.o._s < 170  # so neither is cut off
+
+
 def test_clicks_never_take_focus(pill):
     assert pill.win.send(0x0021, 0, 0) == 3
 
