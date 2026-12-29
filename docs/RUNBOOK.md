@@ -6,8 +6,8 @@
 uv run pytest
 ```
 
-This takes about two minutes. The tests use stand-ins for the microphone, the speakers, the speech engine and the Mac, and
-a private clipboard. So they do not show how well speech is written down. They run in a pretend home folder. A test that
+This takes about two minutes. The tests use stand-ins for the microphone, the speakers, the speech engine, the Mac and
+Windows' list of apps that use the microphone, and a private clipboard. So they do not show how well speech is written down. They run in a pretend home folder. A test that
 uses your own data, meeting notes, `.env`, speech engine or running app, or the network, is refused and fails
 (`tests/conftest.py`).
 

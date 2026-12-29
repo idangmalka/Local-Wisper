@@ -67,14 +67,14 @@ def pytest_unconfigure():
 
 
 from local_wisper import app as app_module  # noqa: E402
-from local_wisper import diarize, lmstudio  # noqa: E402
+from local_wisper import detect, diarize, lmstudio  # noqa: E402
 from local_wisper import hub as hub_module  # noqa: E402
 from local_wisper import meeting as meeting_module  # noqa: E402
 from local_wisper.brain import Brain  # noqa: E402
 from local_wisper.config import Config  # noqa: E402
 from local_wisper.stt import Transcriber  # noqa: E402
-from pretend import (Clock, Mac, Meetings, Mic, Model, Paste, Pill, Room, Speech, SpeechEngine,  # noqa: E402
-                     one_voice, wait)
+from pretend import (Clock, Mac, Meetings, Mic, MicrophoneUse, Model, Paste, Pill, Room, Speech,  # noqa: E402
+                     SpeechEngine, one_voice, wait)
 
 
 @pytest.fixture
@@ -116,6 +116,8 @@ def meetings(app, monkeypatch, tmp_path):
         return transcriber
 
     clock.install(monkeypatch, meeting_module)
+    microphone_use = MicrophoneUse()
+    microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
@@ -130,16 +132,21 @@ def meetings(app, monkeypatch, tmp_path):
 
     def start(**settings):
         whole = app_module.App(dataclasses.replace(app.cfg, **settings))
-        meetings = Meetings(whole, clock, room, engine, mac, folder)
+        meetings = Meetings(whole, clock, room, engine, mac, folder, microphone_use)
         whole.hub.open = lambda meeting_id="": meetings.opened.append(meeting_id)
+        whole.played = app.played
         whole.hub.start()
         threading.Thread(target=whole._worker, daemon=True).start()
+        if whole.detector is not None:
+            whole.detector.start()
         made.append(whole)
         return meetings
 
     yield start
     for whole in made:
-        if whole.meeting is not None:  # the test failed half way
+        if whole.detector is not None:
+            whole.detector.stop()
+        if whole.meeting is not None:  # still going on, or the test failed
             whole.stop_meeting()
             wait(lambda: whole.meeting is None, 10)
         whole.stt.stop_background()

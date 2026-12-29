@@ -406,11 +406,100 @@ def one_voice():
                                                                  compute=lambda stream: [1.0, 0.0]))
 
 
+class MicrophoneUse:
+    """Windows' list of which app uses the microphone, in place of the `winreg` library, and the time between two
+    looks at it. That time only passes in `wait`. It is apart from the clock of the meeting, which goes on by itself
+    while a meeting is recorded: the 30-second limit can then be tested to the second."""
+
+    HKEY_CURRENT_USER = "the owner"
+    PATH = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+
+    def __init__(self):
+        self._clock = Clock()
+        self._desktop, self._store = {}, {}  # app -> when it last started and stopped; 0: it has not stopped
+        self._changed = threading.Condition()
+        self._due = None  # when the app looks again; None while it is looking
+        self._over = False
+
+    def install(self, monkeypatch, module):
+        monkeypatch.setattr(module, "winreg", self)
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=self._clock.monotonic))
+        monkeypatch.setattr(module, "threading", SimpleNamespace(
+            Thread=threading.Thread, Event=lambda: SimpleNamespace(wait=self._sleep, set=self._end)))
+
+    # What the tests use
+
+    def start(self, app):
+        """`app` is the path of a program, or the name of an app from the Microsoft Store."""
+        self._set(app, {"LastUsedTimeStart": 2, "LastUsedTimeStop": 0})
+
+    def stop(self, app):
+        self._set(app, {"LastUsedTimeStart": 2, "LastUsedTimeStop": 3})
+
+    def wait(self, seconds):
+        """Let this time pass. The app has dealt with every look that was due when this returns."""
+        with self._changed:
+            end = self._clock.monotonic() + seconds
+            while True:
+                assert self._changed.wait_for(lambda: self._due is not None, 10), "the app does not look for calls"
+                if self._due > end:
+                    break
+                self._clock.move(self._due - self._clock.monotonic())
+                self._due = None
+                self._changed.notify_all()
+            self._clock.move(end - self._clock.monotonic())
+
+    def _set(self, app, times):
+        if "\\" in app:
+            self._desktop[app.replace("\\", "#")] = times
+        else:
+            self._store[app] = times
+
+    # What the app uses
+
+    def _sleep(self, seconds):
+        with self._changed:
+            self._due = self._clock.monotonic() + seconds
+            self._changed.notify_all()
+            self._changed.wait_for(lambda: self._due is None or self._over)
+            return self._over
+
+    def _end(self):
+        with self._changed:
+            self._over = True
+            self._changed.notify_all()
+
+    def OpenKey(self, key, name):  # noqa: N802 - the library's names
+        if key == self.HKEY_CURRENT_USER and name == self.PATH:
+            return _Key({**self._store, "NonPackaged": self._desktop})
+        return _Key(key.inside[name])
+
+    def EnumKey(self, key, index):  # noqa: N802
+        names = list(key.inside)
+        if index >= len(names):
+            raise OSError("no more data")
+        return names[index]
+
+    def QueryValueEx(self, key, name):  # noqa: N802
+        return key.inside[name], 11
+
+
+class _Key:
+    def __init__(self, inside):
+        self.inside = inside
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error): ...
+
+
 class Meetings:
     """The app with everything a meeting needs, used the way the owner does: buttons on the pill, and the window."""
 
-    def __init__(self, app, clock, room, engine, mac, folder):
+    def __init__(self, app, clock, room, engine, mac, folder, microphone_use):
         self.app, self.clock, self.room, self.engine, self.mac, self.folder = app, clock, room, engine, mac, folder
+        self.microphone_use = microphone_use
         self.told = []  # Windows notifications
         self.opened = []  # what the window was opened with
         app.tray.notify = lambda message, title: self.told.append(message)
@@ -451,3 +540,13 @@ class Meetings:
         """What the pill showed about meetings, in order."""
         return ["writing" if kwargs.get("writing") else "recording" if args[0] is not None else "over"
                 for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
+
+    def offered(self):
+        """The app whose call the pill offers to take notes of, or "". As on the real pill, a meeting ends the offer."""
+        app = ""
+        for name, args, _kwargs in self.app.overlay.calls:
+            if name == "offer":
+                app = args[0]
+            elif name == "clear_offer" or name == "set_meeting" and args[0] is not None:
+                app = ""
+        return app
