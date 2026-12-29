@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import httpx
 import numpy as np
 
+from local_wisper import pieces
 from local_wisper.audio import SAMPLE_RATE
 from local_wisper.brain import NOTES_SYSTEM
 from local_wisper.config import Config
@@ -456,6 +457,7 @@ class SpeechEngine:
     def __init__(self, room):
         self._room = room
         self.noise = ""  # what it makes up from sound without words
+        self.fails = lambda words: False  # whether it has a problem with the piece of sound with these words
         self.pieces = []  # seconds of sound in each piece with sound
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
@@ -478,7 +480,10 @@ class SpeechEngine:
         if not samples.any():
             return httpx.Response(200, json={"text": ""})  # the app loads the model with silence
         self.pieces.append(samples.size / SAMPLE_RATE)
-        return httpx.Response(200, json={"text": self._words(samples) or self.noise})
+        words = self._words(samples)
+        if self.fails(words):
+            return httpx.Response(500, text="the model crashed")
+        return httpx.Response(200, json={"text": words or self.noise})
 
     def _refuse(self, status, why):
         self.wrong.append(why)
@@ -739,6 +744,10 @@ class Meetings:
         """What the pill showed about meetings, in order."""
         return ["writing" if kwargs.get("writing") else "recording" if args[0] is not None else "over"
                 for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
+
+    def kept(self):
+        """The files with the sound of failed pieces, in the app's data folder."""
+        return sorted(pieces.FOLDER.glob("*")) if pieces.FOLDER.exists() else []
 
     def errors(self):
         """The error messages on the pill."""

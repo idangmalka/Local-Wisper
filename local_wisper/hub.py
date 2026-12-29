@@ -25,7 +25,7 @@ from . import dictionary, lmstudio, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
-from .meeting import check_speaker_name, list_meetings, load_meeting
+from .meeting import check_speaker_name, list_meetings, load_meeting, lost_pieces
 from .meeting_qa import ask_all, ask_one
 from .saved_meetings import Busy
 
@@ -136,6 +136,8 @@ class Hub:
                 "entries": [{"when": when.shown, "who": who, "text": text} for when, who, text in entries],
                 "notes": meeting.notes,
                 "missing": meeting.missing,
+                "pieces": meeting.kept_pieces,
+                "lost": lost_pieces(meeting.lost_pieces) if meeting.lost_pieces else "",
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),

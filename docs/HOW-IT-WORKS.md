@@ -69,6 +69,15 @@ not protected: add it. A selection of over 20,000 characters is refused.
   Without the speakers, the microphone may still hear the other side, whose words are then written down as "Me".
   It is not tried again: stop, and start a new meeting. If both fail, the meeting ends and its notes are written. A
   microphone that is only muted, or that Windows no longer uses by default, is not noticed.
+- A piece the speech engine can't write down is kept as sound on the PC, in the app's data folder and never next to the
+  notes (`pieces.py`). Pieces that were written down are not kept. The transcript has a line where the piece is missing,
+  such as `_[10:04:12] Me: not written down (piece 20260302-100412-250000-me)_`, and the window says how many there are. That
+  code ties the sound to its place, so the piece stays with its meeting if the file is given another date and time as its
+  name. Don't change the code. If the line is deleted, the piece still counts for the meeting it was recorded in. If the
+  meeting's file is deleted, the sound stays, and counts again if the file comes back.
+- If the sound can't be saved either, for example on a full disk, that piece is lost and the meeting goes on. The pill
+  says so once, and the window, the transcript and the message at the end say it too. The same goes for a piece that was
+  being saved when the app crashed. Sound that was still waiting for the speech engine at a crash is lost without a line.
 - Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
   `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
 - **Write notes again**, on a saved meeting in the window, has the notes and the title written anew from the transcript, for
@@ -106,6 +115,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
 |---|---|
 | History, dictionary, log, pill position, sounds, speaker model | `%LOCALAPPDATA%\LocalWisper` |
 | Failed recordings | In memory while the app runs. **Quit** saves them in `%LOCALAPPDATA%\LocalWisper\unfinished`; a crash or forced stop loses them |
+| Failed pieces of meetings | `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`, from the moment they fail. The name of each file says when the piece began, its side and its meeting |
 | Meetings, as Markdown with transcript and notes | `Documents\Meeting Notes`, or the folder in Settings. If that cannot be written: `%LOCALAPPDATA%\LocalWisper` |
 | Settings and keys | `config.toml` and `.env` in the program's folder |
 

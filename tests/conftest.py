@@ -74,7 +74,7 @@ def pytest_unconfigure():
 
 
 from local_wisper import app as app_module  # noqa: E402
-from local_wisper import detect, diarize, lmstudio  # noqa: E402
+from local_wisper import detect, diarize, lmstudio, pieces  # noqa: E402
 from local_wisper import hub as hub_module  # noqa: E402
 from local_wisper import meeting as meeting_module  # noqa: E402
 from local_wisper.brain import Brain  # noqa: E402
@@ -147,6 +147,7 @@ def meetings(app, monkeypatch, tmp_path):
     microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(pieces, "FOLDER", tmp_path / "data" / "unfinished-meetings")
     monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
     monkeypatch.setattr(hub_module, "_PORT", 0)
     monkeypatch.setattr(hub_module._Server, "serve_forever", functools.partialmethod(

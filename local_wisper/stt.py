@@ -421,7 +421,7 @@ class Transcriber:
         """Transcribe a meeting chunk. On the NPU engine the language must be fixed (detecting
         it there doubles the time); Hebrew always goes to the Hebrew model on the GPU, which the
         NPU cannot run. Falls back to the GPU if the NPU model fails (another app can take the NPU).
-        A chunk that fails is lost, so if the engine is gone it is started and asked once more. An engine that does
+        A chunk that fails is missing in the meeting, so if the engine is gone it is started and asked once more. An engine that does
         not survive this either is then left alone for a while."""
         try:
             return self._transcribe_meeting(samples)

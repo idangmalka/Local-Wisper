@@ -542,8 +542,8 @@ def test_two_meetings_in_the_same_minute_both_stay(meetings):
     state = m.window("state")
     for listed in state["meetings"]:
         assert listed.pop("saved")
-    assert state["meetings"] == [{"id": SECOND, "title": "Budget", "when": TEN},
-                                 {"id": FIRST, "title": "Launch planning", "when": TEN}]
+    assert state["meetings"] == [{"id": SECOND, "title": "Budget", "when": TEN, "pieces": 0},
+                                 {"id": FIRST, "title": "Launch planning", "when": TEN, "pieces": 0}]
     assert state["lastFinished"] == SECOND
     for name, title, words in ((FIRST, "Launch planning", "the launch is on Monday"),
                                (SECOND, "Budget", "the budget is too high")):
@@ -648,7 +648,7 @@ def test_meetings_from_before_keep_working(meetings):
     listed = m.window("state")["meetings"]
     assert [meeting["id"] for meeting in listed] == [SECOND, FIRST, newer, old]
     assert listed[-1].pop("saved")
-    assert listed[-1] == {"id": old, "title": "Old plans", "when": datetime(2025, 11, 5, 9, 30).timestamp()}
+    assert listed[-1] == {"id": old, "title": "Old plans", "when": datetime(2025, 11, 5, 9, 30).timestamp(), "pieces": 0}
     assert "we need a room" in m.ask("meeting", id=old, question="What was said?")
     assert m.ask("all", question="What was said?").count("we need a room") == 3
     m.name(old, "Speaker 1", "Ann")

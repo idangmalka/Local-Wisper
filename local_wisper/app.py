@@ -19,7 +19,7 @@ import numpy as np
 import pystray
 from PIL import Image, ImageDraw
 
-from . import clipboard, context, dictionary, keys, lmstudio, sounds, unfinished
+from . import clipboard, context, dictionary, keys, lmstudio, pieces, sounds, unfinished
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -606,7 +606,7 @@ class App:
                 return False
             try:
                 meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
-                                          self._meeting_side_lost, self._meeting_other_microphone)
+                                          self._meeting_side_lost, self._meeting_other_microphone, self._meeting_piece_lost)
                 meeting.start()
             except Exception:
                 log.exception("Could not start meeting recording")
@@ -681,6 +681,10 @@ class App:
                 return
             self.overlay.meeting_lost(self._beside_the_clock(self.meeting))
             self._fail(f"Recording {name}", detail="not the one you chose", meeting=True)
+
+    def _meeting_piece_lost(self) -> None:
+        """Told once in a meeting. The window says how many there are, and so does the message at the end."""
+        self._fail("A piece of the meeting is lost", detail="its sound can't be saved", meeting=True)
 
     @staticmethod
     def _beside_the_clock(meeting: MeetingRecorder) -> str:
@@ -803,6 +807,7 @@ class App:
     def run(self) -> None:
         self.overlay.working("Getting ready")
         self._load_unfinished()
+        pieces.sweep()
         self.tray.run_detached()
         threading.Thread(target=self._tray_loop, name="tray", daemon=True).start()
         self._tray_state("working")

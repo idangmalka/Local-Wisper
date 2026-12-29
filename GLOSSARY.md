@@ -18,6 +18,11 @@ A recording that goes on without holding the hotkey, until it is pressed again.
 The sound of a **dictation** or **request** that could not be finished, kept so that it can be tried again.
 _Avoid_: Unfinished recording
 
+**Failed piece**:
+The sound of a part of a **meeting** that the **speech engine** could not write down, kept on the PC. A piece whose sound could
+not be kept is lost.
+_Avoid_: Chunk, segment, failed recording (that is a **dictation** or **request**)
+
 ## Text
 
 **Clean-up**:

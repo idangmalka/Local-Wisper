@@ -166,3 +166,34 @@ def test_the_length_of_a_live_meeting_does_not_follow_the_clock(m, look):
     page.until("/Recording · 02:/.test(document.querySelector('#sub').textContent)")
     assert "02:" in page.text("#nav")
     m.stop()
+
+
+# --- pieces that could not be written down ---
+
+
+def lose_pieces(m, *words):
+    """A meeting in which these remarks of the owner could not be written down. Returns its id."""
+    m.engine.fails = lambda said: any(remark in said for remark in words)
+    m.start()
+    for remark in ("good morning shall we begin", "the budget is too high", "the launch is on Monday"):
+        m.room.play(me(remark), rest=6)
+    m.stop()
+    m.engine.fails = lambda said: False
+    return m.files()[-1].name
+
+
+def test_the_window_says_how_many_pieces_are_missing(m, look):
+    m.engine.fails = lambda said: "budget" in said or "launch" in said
+    m.start()
+    m.room.play(me("the budget is too high"), rest=6)
+    page = look("live")
+    page.until("document.querySelector('#piecesMsg').textContent === '1 piece of this meeting is not written down. The sound is kept.'")
+    m.room.play(me("the launch is on Monday"), rest=6)
+    m.stop()
+    page.until("document.querySelector('#again') && document.querySelector('#piecesMsg').textContent.startsWith('2 pieces of this meeting are')")
+    assert "2 pieces missing" in page.text("#nav")
+    save(m)
+    page.until("document.querySelector('#nav').innerText.includes('Old plans')")
+    page.click(f".item[data-id='{OLD}']")
+    page.until("document.querySelector('#title').textContent === 'Old plans'")
+    assert page.text("#piecesMsg") == "" and page.js("document.querySelector('#pieces').offsetHeight") == 0
