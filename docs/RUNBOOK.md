@@ -9,6 +9,14 @@ uv run pytest
 This takes about a minute and a half. The tests use stand-ins for the microphone, the speech engine and the Mac, and a
 private clipboard. So they do not show how well speech is written down.
 
+GitHub is set to run the same tests on Windows for every pull request and every change on `main`
+([tests.yml](../.github/workflows/tests.yml)), with the locked dependencies and no keys or private data. In the pull
+request, look at the check "All tests (Windows)":
+
+- **Green:** every test passed, except any named in a "Test did not run" warning on the check's page.
+- **Red with a failed step:** open the check. The end of "Run all tests" names the tests that failed.
+- **Red with no steps at all:** GitHub did not start the job, so nothing was tested. Run the tests on this PC instead.
+
 To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV), without pasting anything:
 
 ```powershell
