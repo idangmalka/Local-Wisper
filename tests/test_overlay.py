@@ -437,6 +437,18 @@ def test_an_offer_hides_itself(pill):
     assert pill.run(0.1).view == "idle"
 
 
+def test_only_an_offer_that_runs_out_counts_as_ignored(pill):
+    ignored = []
+    pill.o.offer("Zoom", 5, on_expired=lambda: ignored.append("Zoom"))
+    pill.run(4)
+    pill.o.clear_offer()  # its call ended, or it was answered
+    pill.run(10)
+    assert ignored == []
+    pill.o.offer("Teams", 5, on_expired=lambda: ignored.append("Teams"))
+    assert pill.run(4.5).view == "offer" and ignored == []
+    assert pill.run(10).view == "idle" and ignored == ["Teams"]
+
+
 def test_an_offer_does_not_run_out_behind_a_dictation(pill):
     pill.o.recording()
     pill.run(1)

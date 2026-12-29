@@ -687,7 +687,11 @@ class App:
         if meeting is not None:
             return meeting.status == "recording"  # then this call is in it
         self._offered_call = call
-        self.overlay.offer(call.app)
+
+        def ignored() -> None:
+            call.passed = True
+
+        self.overlay.offer(call.app, on_expired=ignored)
         self._sound("offer")
         return True
 

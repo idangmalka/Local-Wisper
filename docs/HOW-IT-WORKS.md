@@ -33,7 +33,7 @@ not protected: add it. A selection of over 20,000 characters is refused.
   the screen, so not behind a dictation, or until the call ends. Every call app has its own call, which is over 30 seconds
   after it let go of the microphone. So a next call in the same app within 30 seconds counts as the same call, and is not
   offered. If two apps use the microphone at once, the second is offered when the first lets go, or at
-  once if the first was turned down or recorded. A recording started
+  once if the first was turned down, ignored or recorded. A recording started
   from an offer stops when no call app has used the microphone for 30 seconds: it goes on while, for example, a browser
   still holds it.
 - `meeting.py` records the microphone ("Me") and the speakers (everyone else) separately, and writes them down in pieces of

@@ -334,6 +334,23 @@ def test_a_browser_that_keeps_the_microphone_does_not_hide_the_next_call(m, writ
     assert m.offered() == "" and m.app.played.count("offer") == 2  # nor the browser again
 
 
+@pytest.mark.parametrize("answer", ["ignored", "turned down"])
+def test_a_browser_whose_offer_was_not_accepted_does_not_hide_the_next_call(m, answer):
+    call(m, CHROME)
+    assert m.offered() == "Chrome"
+    if answer == "ignored":
+        m.ignore_offer()
+    else:
+        m.app._on_action("dismiss_offer")
+    m.microphone_use.wait(LOOK)
+    assert m.offered() == ""
+    call(m, TEAMS)
+    assert m.offered() == "Teams"
+    m.ignore_offer()
+    m.microphone_use.wait(2 * LIMIT)
+    assert m.offered() == "" and m.app.played.count("offer") == 2
+
+
 def test_an_open_offer_is_not_replaced_while_its_call_goes_on(m):
     call(m)
     call(m, CHROME)

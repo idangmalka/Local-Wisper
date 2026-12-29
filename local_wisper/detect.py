@@ -127,7 +127,7 @@ class Call:
     app: str
     last_seen: float  # when its app was last seen using the microphone
     settled: bool = False  # it was offered, or an app in a recorded meeting: never offer it (again)
-    passed: bool = False  # it was turned down or recorded: one that was never offered goes before it
+    passed: bool = False  # turned down, ignored or recorded: one that was never offered goes before it
 
 
 class CallTracker:
@@ -136,7 +136,7 @@ class CallTracker:
     Every call app that uses the mic has a call of its own, remembered until end_after seconds after it was last seen, so
     a brief release (rejoining, switching devices) stays the same call. One of them is `call`, the one the owner is told
     about. While its app uses the mic the others wait; once it lets go, one that still uses the mic takes its place. If
-    it was turned down or recorded, one that was never offered takes its place at once. Pure logic; the clock is passed in.
+    it was turned down, ignored or recorded, one that was never offered takes its place at once. Pure logic; the clock is passed in.
     """
 
     def __init__(self, end_after: float = 30.0) -> None:
