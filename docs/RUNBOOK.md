@@ -7,9 +7,17 @@ uv run pytest
 ```
 
 This takes about two minutes. The tests use stand-ins for the microphone, the speakers, the speech engine and the Mac, and
-a private clipboard. So they do not show how well speech is written down. They run in a pretend home folder. A test that
-uses your own data, meeting notes, `.env`, speech engine or running app, or the network, is refused and fails
-(`tests/conftest.py`).
+a private clipboard. So they do not show how well speech is written down. They run in a pretend home folder.
+
+A guard (`tests/conftest.py`) also stops a test and fails it when its Python code:
+
+- opens, lists, moves or deletes something in `%LOCALAPPDATA%\LocalWisper` or `Documents\Meeting Notes`, or a `.env` the
+  test did not make itself;
+- connects to another computer, or to the usual port of your speech engine or the running app;
+- loads the library that records meetings.
+
+It does not see calls straight into Windows, what other programs do that a test starts, connections to other ports on this
+PC, or a notes folder you chose yourself in Settings.
 
 To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV), without pasting anything:
 

@@ -1,7 +1,10 @@
 """Keeps every test out of the owner's own things, and puts the pretend outside world (pretend.py) around the app."""
 
+import contextlib
 import dataclasses
+import functools
 import os
+import queue
 import shutil
 import sys
 import tempfile
@@ -23,7 +26,7 @@ for key in ("ANTHROPIC_API_KEY", "LM_STUDIO_API_KEY"):
 
 OWNER_PORTS = (13305, 13377)  # the owner's speech engine, and the window of the running app
 _forbidden = [os.path.normcase(folder) for folder in (OWNER_DATA, OWNER_NOTES)]
-_temp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
+_own_folder = []  # the running test's tmp_path, if it uses one
 caught = []  # what a test should not have done
 
 
@@ -31,8 +34,10 @@ def _private(value) -> bool:
     if not isinstance(value, (str, os.PathLike)):
         return False
     path = os.path.normcase(os.path.abspath(os.fspath(value)))
-    if os.path.basename(path) == ".env" and not os.path.normcase(os.path.realpath(path)).startswith(_temp):
-        return True
+    if os.path.basename(path) == ".env":
+        real = os.path.normcase(os.path.realpath(path))
+        if not any(real.startswith(folder + os.sep) for folder in _own_folder):
+            return True
     return any(path == folder or path.startswith(folder + os.sep) for folder in _forbidden)
 
 
@@ -54,9 +59,12 @@ sys.addaudithook(_guard)
 
 
 @pytest.fixture(autouse=True)
-def stays_out_of_the_owners_things():
+def stays_out_of_the_owners_things(request):
     """The app may survive the refusal, so look at the end as well."""
+    if "tmp_path" in request.fixturenames:
+        _own_folder.append(os.path.normcase(os.path.realpath(request.getfixturevalue("tmp_path"))))
     yield
+    _own_folder.clear()
     found = caught[:]
     caught.clear()
     assert not found
@@ -73,6 +81,7 @@ from local_wisper import meeting as meeting_module  # noqa: E402
 from local_wisper.brain import Brain  # noqa: E402
 from local_wisper.config import Config  # noqa: E402
 from local_wisper.stt import Transcriber  # noqa: E402
+from pretend import Jobs  # noqa: E402
 from pretend import (Clock, Mac, Meetings, Mic, Model, Paste, Pill, Room, Speech, SpeechEngine,  # noqa: E402
                      one_voice, wait)
 
@@ -88,16 +97,29 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
     monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
     monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
+    queues = []
+    monkeypatch.setattr(app_module, "queue", SimpleNamespace(Queue=lambda: queues.append(Jobs()) or queues[-1],
+                                                             SimpleQueue=queue.SimpleQueue))
+    worker = app_module.App._worker
+
+    def work_until_the_end(self):
+        with contextlib.suppress(Jobs.Ended):
+            worker(self)
+
+    monkeypatch.setattr(app_module.App, "_worker", work_until_the_end)
     monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
     played = []
     monkeypatch.setattr(app_module.sounds, "play", lambda name, folder=None: played.append(name))
     monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Notepad"))
     monkeypatch.setattr(app_module.context, "in_front", lambda a: True)
     monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "")
-    made = app_module.App(dataclasses.replace(Config(), meeting_auto_detect=False))
+    made = app_module.App(dataclasses.replace(Config(), meeting_auto_detect=False, mac_server=Mac.SERVER,
+                                              mac_model=Mac.MODEL))
     made.played, made.history = played, tmp_path / "history.jsonl"
     threading.Thread(target=made._worker, daemon=True).start()
-    return made
+    yield made
+    for jobs in queues:  # of every app the test made
+        jobs.put(Jobs.END)
 
 
 @pytest.fixture
@@ -107,7 +129,6 @@ def meetings(app, monkeypatch, tmp_path):
     clock, made = Clock(), []
     room, mac = Room(clock), Mac()
     engine = SpeechEngine(room)
-    mac_client = lmstudio.LmStudio("https://mac.test", "small", mac.transport)
     folder = tmp_path / "Documents" / "Meeting Notes"  # where they are saved if Settings says nothing
 
     def speech(cfg):
@@ -120,10 +141,13 @@ def meetings(app, monkeypatch, tmp_path):
     monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
     monkeypatch.setattr(hub_module, "_PORT", 0)
+    monkeypatch.setattr(hub_module._Server, "serve_forever", functools.partialmethod(
+        hub_module._Server.serve_forever, poll_interval=0.02))  # else closing it takes half a second
     monkeypatch.setitem(sys.modules, "soundcard", room)
     monkeypatch.setitem(sys.modules, "sherpa_onnx", one_voice())
     monkeypatch.setattr(diarize, "ensure_model", lambda: tmp_path / "voices.onnx")
-    monkeypatch.setattr(lmstudio, "shared", lambda server, model: mac_client)
+    monkeypatch.setattr(lmstudio, "shared", functools.cache(
+        lambda server, model: lmstudio.LmStudio(server, model, mac.transport)))
     monkeypatch.setattr(Transcriber, "_listening", lambda self: True)
     for name, real in dict(Transcriber=speech, Brain=Brain, Hub=hub_module.Hub).items():
         monkeypatch.setattr(app_module, name, real)
@@ -143,4 +167,6 @@ def meetings(app, monkeypatch, tmp_path):
             whole.stop_meeting()
             wait(lambda: whole.meeting is None, 10)
         whole.stt.stop_background()
-        threading.Thread(target=whole.hub._server.shutdown, daemon=True).start()  # takes half a second
+        whole.hub._server.shutdown()
+        whole.hub._server.server_close()
+    assert not engine.wrong + mac.wrong  # the app may survive a refusal
