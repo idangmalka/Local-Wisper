@@ -55,7 +55,7 @@
   .ghost:hover { background: var(--hover); }
   .gap { margin: 0 30px 16px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
          background: color-mix(in srgb, var(--red) 12%, transparent); }
-  .gap:empty { display: none; }
+  .gap:empty { margin: 0; padding: 0; background: none; }  /* not hidden: a screen reader would miss the first message */
   .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 18px; padding: 0 30px 26px; }
   @media (max-width: 900px) { .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }

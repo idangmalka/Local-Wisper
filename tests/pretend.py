@@ -11,6 +11,7 @@ import wave
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -167,6 +168,22 @@ def settled(app):
 
 
 # --- meetings ---
+
+
+def full_disk(monkeypatch):
+    """From now on a new file can be made, but nothing can be written in it."""
+    real = Path.open
+
+    def no_room(_text):
+        raise OSError("disk full")
+
+    def open_(self, mode="r", *args, **kwargs):
+        file = real(self, mode, *args, **kwargs)
+        if mode == "x":
+            file.write = no_room
+        return file
+
+    monkeypatch.setattr(Path, "open", open_)
 
 WORD = 0.3  # seconds a pretend word lasts: also the size of the pieces of sound the meeting recorder asks for
 STEP = 40  # Hz between two words

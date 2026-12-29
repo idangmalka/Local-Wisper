@@ -11,7 +11,7 @@ from conftest import HOME, OWNER_DATA, OWNER_NOTES, caught
 from local_wisper import config, dictionary
 from local_wisper import meeting as meeting_module
 from local_wisper import overlay, unfinished
-from pretend import me, noise, others, wait
+from pretend import full_disk, me, noise, others, wait
 
 
 def test_a_normal_meeting_from_start_to_saved_file(meetings):
@@ -208,6 +208,15 @@ def test_a_meeting_that_cannot_start_leaves_no_file(meetings, monkeypatch):
     m.app._on_action("meeting")
     assert m.window("state")["live"] is None and m.saved() == before
     assert ("error", ("Couldn't start the meeting recording",), {"retry": False}) in m.app.overlay.calls
+
+
+def test_a_meeting_whose_file_cannot_be_written_leaves_none(meetings, monkeypatch):
+    m = meetings()
+    with monkeypatch.context() as patch:
+        full_disk(patch)
+        m.app._on_action("meeting")
+    assert m.errors() == ["Couldn't start the meeting recording"]
+    assert m.files() == [] and m.window("state")["meetings"] == []
 
 
 def test_the_back_up_place_never_loses_a_meeting_either(meetings, tmp_path):

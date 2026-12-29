@@ -36,8 +36,11 @@ _LINE = re.compile(r"^\*\*\[(\d\d:\d\d:\d\d)\] ([^:*]+):\*\* (.*)$")
 
 # What the owner reads about a side that stopped being recorded, during the meeting and in the saved file.
 _GAPS = {"Me": "Your microphone was not recorded from {}, so what you said after that is missing.",
-         "Others": "The speakers were not recorded from {}, so the other side is missing after that."}
-_GAP = re.compile(r"_((?:Your microphone was|The speakers were) not recorded from \d\d:\d\d:\d\d, .+)_")
+         # Without the speakers the microphone is no longer ignored while they play, so it can hear them.
+         "Others": "The speakers were not recorded from {}, so the other side may be missing after that, "
+                   "or be written down as \"Me\"."}
+_GAP = re.compile("|".join(re.escape(f"_{gap}_").replace(re.escape("{}"), r"\d\d:\d\d:\d\d") for gap in _GAPS.values()))
+_DATE = re.compile(r"_\d{4}-\d\d-\d\d \d\d:\d\d( · \d+ min)?_")
 
 
 def notes_folder(cfg: Config) -> Path:
@@ -46,16 +49,23 @@ def notes_folder(cfg: Config) -> Path:
     return Path.home() / "Documents" / "Meeting Notes"
 
 
-def _new_file(folder: Path, started: datetime) -> Path:
-    """Make an empty file for a meeting. Its name is still free, also if another meeting began in the same minute."""
+def _new_file(folder: Path, started: datetime, text: str) -> Path:
+    """Save a meeting in a new file. No other file has its name, also if another meeting began in the same minute."""
     name, number = f"{started:%Y-%m-%d %H%M}", 1
     while True:
         path = folder / f"{name}{f' ({number})' if number > 1 else ''}{_SUFFIX}"
         try:
-            path.open("x").close()  # fails if the file is there
-            return path
+            file = path.open("x", encoding="utf-8")  # fails if the file is there
         except FileExistsError:
             number += 1
+            continue
+        try:
+            with file:
+                file.write(text)
+        except OSError:
+            path.unlink(missing_ok=True)  # else an empty meeting would be listed
+            raise
+        return path
 
 
 def _began(name: str) -> tuple[datetime, int]:
@@ -64,6 +74,18 @@ def _began(name: str) -> tuple[datetime, int]:
     numbered = _NUMBERED.fullmatch(name)
     name, number = (numbered[1], int(numbered[2])) if numbered else (name, 1)
     return datetime.strptime(name, "%Y-%m-%d %H%M"), number
+
+
+def _own_lines(head: list[str]) -> list[int]:
+    """Which of the lines before the transcript the app wrote itself, right below the title: the date and the gaps.
+    What looks like them further down is part of the notes."""
+    filled = [i for i, line in enumerate(head) if line.strip()]
+    own = []
+    for i in filled[1:]:
+        if not (_DATE.fullmatch(head[i].strip()) or _GAP.fullmatch(head[i].strip())):
+            break
+        own.append(i)
+    return own
 
 
 def _split_title(notes: str) -> tuple[str, str]:
@@ -110,7 +132,9 @@ def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
     lines = head.strip().splitlines()
     title = lines[0].lstrip("# ").strip() if lines else "Meeting"
     body = [line for line in lines[1:] if not (line.startswith("_") and line.endswith("_"))]
-    missing = [match[1] for line in text.splitlines() if (match := _GAP.fullmatch(line.strip()))]
+    # During the meeting a gap is added below the lines there are; in the finished file it is below the date.
+    missing = [line.strip().strip("_") for line in [*(lines[i] for i in _own_lines(lines)), *transcript.splitlines()]
+               if _GAP.fullmatch(line.strip())]
     entries = []
     for line in transcript.splitlines():
         if match := _LINE.match(line.strip()):
@@ -155,7 +179,10 @@ def rename_speaker(cfg: Config, meeting_id: str, old: str, new: str) -> str | No
             line = f"**[{match[1]}] {new}:** {match[3]}"
         lines.append(line)
     if old not in ("Me", "Others"):  # generic words: only the transcript labels are renamed
-        head = _word(old).sub(lambda _m: new, head)
+        lines_above = head.split("\n")
+        own = _own_lines(lines_above)
+        head = "\n".join(line if i in own else _word(old).sub(lambda _m: new, line)
+                         for i, line in enumerate(lines_above))
     _write_whole(path, head + sep + "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
     return None
 
@@ -236,9 +263,8 @@ class MeetingRecorder:
                 devices[label] = None  # its thread reports it
         if all(device is None for device in devices.values()):
             raise RuntimeError("No microphone and no speakers")
-        self.path = _new_file(self.path.parent, self.started)
-        self.path.write_text(f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n",
-                             encoding="utf-8")
+        self.path = _new_file(self.path.parent, self.started,
+                              f"# Meeting in progress\n\n_{self.started:%Y-%m-%d %H:%M}_\n\n## Transcript\n\n")
         for label, device in devices.items():
             thread = threading.Thread(target=self._capture, args=(device, label), daemon=True)
             thread.start()
@@ -306,10 +332,13 @@ class MeetingRecorder:
     def _side_lost(self, label: str) -> None:
         self.lost[label] = when = time.time()
         try:
+            self._on_lost(label)  # first: the disk may be slow
+        except Exception:
+            log.exception("Could not tell that a side is not recorded")
+        try:
             self._append(f"_{self._gap(label, when)}_")
-        except OSError:  # everything is written again at the end
+        except Exception:  # everything is written again at the end
             log.exception("Could not add to the meeting file")
-        self._on_lost(label)
 
     @staticmethod
     def _gap(label: str, when: float) -> str:
@@ -380,16 +409,12 @@ class MeetingRecorder:
             return self.path, "The notes failed, but the transcript is saved"
         except OSError:
             log.exception("Could not save the transcript in %s", self.path.parent)
-        path = None
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            path = _new_file(DATA_DIR, self.started)
-            _write_whole(path, text)
+            path = _new_file(DATA_DIR, self.started, text)
             return None, f"The notes folder can't be written. The transcript is in {path}"
         except OSError:
             log.exception("Could not save the transcript in %s", DATA_DIR)
-            if path is not None:
-                path.unlink(missing_ok=True)  # it is empty
         return None, "The meeting could not be saved. Is the disk full?"
 
     def _write_up(self) -> tuple[Path | None, str]:

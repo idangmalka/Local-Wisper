@@ -1,13 +1,15 @@
 """The microphone or the speakers stop being recorded in a meeting: what the owner sees, and what is saved."""
 
 import re
+import threading
 
 import pytest
 
 from pretend import me, others, wait
 
 MIC = "Your microphone was not recorded from {}, so what you said after that is missing."
-SPEAKERS = "The speakers were not recorded from {}, so the other side is missing after that."
+SPEAKERS = ('The speakers were not recorded from {}, so the other side may be missing after that, or be written down '
+            'as "Me".')
 SIDES = {  # side -> error on the pill, what stays beside the clock, sentence in the window and the file
     "microphone": ("Your microphone isn't being recorded", "No microphone", MIC),
     "speakers": ("The speakers aren't being recorded", "No speakers", SPEAKERS),
@@ -95,6 +97,7 @@ def test_a_side_that_fails_right_at_the_start(meetings, monkeypatch, side, probl
     m.start()
     is_told(m, side)
     # The pill starts the clock first: that would take the warning away.
+    assert m.app.played == ["start", "error"]
     names = m.app.overlay.names()
     assert names.index("set_meeting") < names.index("meeting_lost")
     since(m, SIDES[side][2])
@@ -115,6 +118,99 @@ def test_the_microphone_is_heard_again_once_the_speakers_are_gone(meetings):
     m.room.play(me("the launch is on Monday", at=1.2))
     m.stop()
     assert m.lines()[-1][1:] == ("Me", "the launch is on Monday")
+
+
+def test_the_other_side_can_end_up_as_me_once_the_speakers_are_gone(meetings):
+    """As the sentence about the gap says."""
+    m = meetings()
+    m.start()
+    m.room.play(me("good morning shall we begin"))
+    m.room.unplug("speakers")
+    is_told(m, "speakers")
+    m.room.play(others("the launch is on Monday"))
+    m.stop()
+    assert {who for _time, who, _text in m.lines()} == {"Me"} and "the launch is on Monday" in m.saved()
+
+
+@pytest.mark.parametrize("sides", [["microphone"], ["microphone", "speakers"]], ids=["one side", "both sides"])
+def test_the_warning_does_not_wait_for_a_stalled_disk(meetings, monkeypatch, sides):
+    m = meetings()
+    m.start()
+    m.room.play(me("the launch is on Monday"))
+    disk, append = threading.Event(), type(m.app.meeting)._append
+
+    def stalled(self, text):
+        assert disk.wait(10)
+        append(self, text)
+
+    monkeypatch.setattr(type(m.app.meeting), "_append", stalled)
+    try:
+        m.room.unplug(*sides)
+        wait(lambda: m.errors()[-1:] == [STOPPED if len(sides) == 2 else SIDES["microphone"][0]])
+        assert m.window("state")["live"]["status"] == ("writing" if len(sides) == 2 else "recording")
+    finally:
+        disk.set()
+    if len(sides) == 2:
+        wait(lambda: "Meeting notes are ready" in m.told, 10)
+    else:
+        m.stop()
+    assert "the launch is on Monday" in m.saved()
+
+
+def test_a_warning_that_fails_does_not_keep_the_gap_out_of_the_file(meetings, monkeypatch):
+    m = meetings()
+    m.start()
+    m.room.play(me("the launch is on Monday"))
+    monkeypatch.setattr(m.app.overlay, "meeting_lost", lambda _text: 1 / 0, raising=False)
+    m.room.unplug("speakers")
+    wait(lambda: SPEAKERS.partition("{}")[0] in m.saved())
+
+
+def test_a_gap_that_cannot_be_written_is_told_and_saved_at_the_end(meetings, monkeypatch):
+    m = meetings()
+    m.start()
+    m.room.play(me("the launch is on Monday"))
+    with monkeypatch.context() as patch:
+        patch.setattr(type(m.app.meeting), "_append", lambda _self, _text: 1 / 0)
+        m.room.unplug("microphone")
+        is_told(m, "microphone")
+        wait(lambda: m.window("state")["live"]["total"] == 1)
+    m.stop()
+    assert MIC.partition("{}")[0] in m.saved()
+
+
+def test_renaming_leaves_the_date_and_the_gap_alone(meetings):
+    m = meetings()
+    m.mac.notes = "# Launch with Speaker 1\n\n## Summary\n\nSpeaker 1 was not recorded from the start."
+    m.start()
+    m.room.play(others("good morning shall we begin"))
+    m.room.unplug("speakers")
+    is_told(m, "speakers")
+    m.stop()
+    before = m.saved()
+    [listed] = m.window("state")["meetings"]
+    gaps = m.window("meeting", id=listed["id"])["missing"]
+    old = "Speaker 1"
+    for new in ("speakers", "recorded", "10", "min", "Ann"):
+        m.name(listed["id"], old, new)
+        old = new
+        assert m.window("meeting", id=listed["id"])["missing"] == gaps and len(gaps) == 1
+        assert m.saved().split("\n")[1:5] == before.split("\n")[1:5]
+    shown = m.window("meeting", id=listed["id"])
+    assert shown["title"] == "Launch with Ann" and shown["entries"][0]["who"] == "Ann"
+    assert "Ann was not Ann from the start." in shown["notes"]  # words of the notes that were the name do change
+
+
+@pytest.mark.parametrize("note", ["The speakers were not recorded from 09:00:00, says Ann.",
+                                  MIC.format("09:00:00")], ids=["starts like it", "the same words"])
+def test_a_note_is_not_taken_for_a_gap(meetings, note):
+    m = meetings()
+    m.mac.notes = f"# Launch\n\n## Summary\n\n_{note}_"
+    m.start()
+    m.room.play(me("the launch is on Monday"))
+    m.stop()
+    [listed] = m.window("state")["meetings"]
+    assert note in m.saved() and m.window("meeting", id=listed["id"])["missing"] == []
 
 
 @pytest.mark.parametrize("order", [["microphone", "speakers"], ["speakers", "microphone"], None],

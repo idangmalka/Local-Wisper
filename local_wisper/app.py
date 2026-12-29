@@ -601,8 +601,9 @@ class App:
                 self._fail("Couldn't start the meeting recording")
                 return False
             self.meeting = meeting
-            self.overlay.set_meeting(time.monotonic())  # with the lock: a side that failed already is told after this
-        self._sound("start")
+            # With the lock: a side that failed already is told after this.
+            self.overlay.set_meeting(time.monotonic())
+            self._sound("start")
         self._tray_state("menu")
         return True
 
