@@ -437,6 +437,53 @@ def test_an_offer_hides_itself(pill):
     assert pill.run(0.1).view == "idle"
 
 
+def test_an_offer_does_not_run_out_behind_a_dictation(pill):
+    pill.o.recording()
+    pill.run(1)
+    pill.o.offer("Zoom", 20)
+    assert pill.run(60).view == "recording"
+    pill.o.idle()
+    assert pill.run(19).view == "offer"
+    pill.o.recording()  # another dictation just before it runs out
+    pill.run(30)
+    pill.o.idle()
+    assert pill.run(19).view == "offer" and pill.run(1.5).view == "idle"
+
+
+def test_an_offer_behind_a_dictation_goes_away_with_its_call(pill):
+    pill.o.recording()
+    pill.o.offer("Zoom", 20)
+    pill.run(5)
+    pill.o.clear_offer()
+    pill.o.idle()
+    assert pill.run(1).view == "idle"
+
+
+@pytest.mark.parametrize("ending", [dict(writing=True), {}], ids=["notes", "over"])
+def test_a_meeting_warning_does_not_come_after_the_meeting(pill, ending):
+    pill.o.recording()
+    pill.o.set_meeting(pill.now)
+    pill.o.error("Recording Desk microphone", detail="not the one you chose", meeting=True)
+    pill.run(1)
+    pill.o.set_meeting(None, **ending)
+    pill.run(1)
+    pill.o.idle()
+    assert pill.run(1).view == ("writing" if ending else "idle")
+
+
+def test_a_meeting_warning_waits_for_a_dictation_and_other_errors_outlive_the_meeting(pill):
+    pill.o.set_meeting(pill.now)
+    for meeting in (True, False):
+        pill.o.recording()
+        pill.o.error("A message", meeting=meeting)
+        if not meeting:
+            pill.o.set_meeting(None)
+        pill.run(1)
+        pill.o.idle()
+        assert pill.run(1).texts() == ["error", "A message"]
+        pill.run(5)
+
+
 def test_mode_active_only_shows_the_pill_while_in_use(make):
     pill = make(mode="active")
     assert not pill.win.visible

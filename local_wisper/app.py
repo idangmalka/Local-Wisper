@@ -190,10 +190,11 @@ class App:
                 self.overlay.idle()  # leaves a result that was just shown alone
                 self._tray_state("idle")
 
-    def _fail(self, message: str, retry: bool = False, detail: str = "") -> None:
+    def _fail(self, message: str, retry: bool = False, **more) -> None:
+        """`more` is what the pill gets besides: a `detail`, or `meeting=True`."""
         self._sound("error")
-        self._show("error", message, retry=retry, **({"detail": detail} if detail else {}))
-        message = f"{message}, {detail}" if detail else message
+        self._show("error", message, retry=retry, **more)
+        message = f"{message}, {more['detail']}" if "detail" in more else message
         log.error("Shown to the user: %s", message)  # after it: the disk may be slow
         if self.cfg.overlay == "off":  # on its own thread: Windows can take half a second, and a recording may start
             threading.Thread(target=self._notify, args=(message,), daemon=True).start()
@@ -647,10 +648,10 @@ class App:
                 self._fail("The recording stopped: no microphone or speakers")
             elif label == "Me":
                 self.overlay.meeting_lost(self._beside_the_clock(meeting))
-                self._fail("Your microphone isn't being recorded")
+                self._fail("Your microphone isn't being recorded", meeting=True)
             else:
                 self.overlay.meeting_lost(self._beside_the_clock(meeting))
-                self._fail("The speakers aren't being recorded")
+                self._fail("The speakers aren't being recorded", meeting=True)
         if nothing_left and self.cfg.overlay != "off":  # the call may go on, so not only on the pill
             self._notify("Neither your microphone nor the speakers can be recorded, so the recording stopped. "
                          "Writing the notes now.")
@@ -661,7 +662,7 @@ class App:
             if not self._meeting_recording() or "Me" in self.meeting.lost:  # that one is gone too, which was told
                 return
             self.overlay.meeting_lost(self._beside_the_clock(self.meeting))
-            self._fail(f"Recording {name}", detail="not the one you chose")
+            self._fail(f"Recording {name}", detail="not the one you chose", meeting=True)
 
     @staticmethod
     def _beside_the_clock(meeting: MeetingRecorder) -> str:
@@ -698,12 +699,13 @@ class App:
         if started:
             self.hub.open()
 
-    def _call_ended(self, call: Call) -> None:
+    def _call_ended(self, call: Call, over: bool) -> None:
+        """`over` is False if another call app still uses the microphone: a recording goes on for that."""
         if self._offered_call is call:
             self._offered_call = None
             self.overlay.clear_offer()
         with self._meeting_lock:
-            if self._auto_call is not call or not self._meeting_recording():
+            if not over or self._auto_call is None or not self._meeting_recording():
                 return
             self._auto_call = None
             self.stop_meeting()

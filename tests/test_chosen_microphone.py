@@ -246,6 +246,26 @@ def test_a_stalled_disk_does_not_hold_up_the_warning_or_the_sound(meetings, monk
     assert m.lines()[0][2] == WORDS and newest(m)["missing"] == [sentence(LAPTOP)]
 
 
+def test_if_the_microphones_cannot_be_listed_the_default_is_used_and_told(meetings, monkeypatch):
+    m = meetings(microphone="Jabra")
+    m.room.microphones = CONNECTED
+    monkeypatch.setattr(m.room, "default_microphone", lambda real=m.room.all_microphones: real()[0])
+    monkeypatch.setattr(m.room, "all_microphones", lambda: 1 / 0)
+    assert meet(m, spoken_into="laptop") == WORDS
+    assert told_on_pill(m) == [(f"Recording {LAPTOP}", NOT_IT)] and newest(m)["missing"] == [sentence(LAPTOP)]
+
+
+@pytest.mark.parametrize("problem", ["another microphone", "a lost side"])
+def test_the_pill_knows_which_warnings_belong_to_the_meeting(meetings, problem):
+    m = meetings(microphone="Jabra")
+    m.room.microphones = {"laptop": LAPTOP} if problem == "another microphone" else CONNECTED
+    m.start()
+    if problem == "a lost side":
+        m.room.unplug("speakers")
+    wait(lambda: m.errors())
+    assert [kwargs["meeting"] for name, _args, kwargs in m.app.overlay.calls if name == "error"] == [True]
+
+
 def test_a_chosen_microphone_that_stops_is_told_as_before(meetings):
     m = meetings(microphone="Jabra")
     m.room.microphones = CONNECTED
