@@ -159,7 +159,7 @@ def test_the_noise_of_the_room_is_not_the_owner_but_an_answer_in_it_is(late):
     heard = at(0.3, in_room(theirs, late), 16) + room
     _left, parts, _waits = filtered(at(0.3, theirs, 16), heard)
     until = 0.3 + 5 * 2.3 - 0.8  # then the microphone is theirs for one more second
-    assert not any(part.own for part in parts if part.start < until + 0.9)
+    assert not any(part.own for part in parts if 0.4 < part.start < until + 0.9)  # the first block came before
     answer = at(until + max(0.1, late), speech(1.5, 190, 9), 16)
     left, parts, _waits = filtered(at(0.3, theirs, 16), heard + answer)
     assert np.mean(left[np.abs(answer[:len(left)]) >= 0.1] == 0) < 0.02

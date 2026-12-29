@@ -234,6 +234,7 @@ class Sound:
     at: float | None = None  # seconds after the start of play(); None: after the sound before it
     voice: tuple = ()  # who is speaking, for sound from the speakers
     volume: float = 1.0
+    length: float | None = None  # seconds after which it breaks off
 
 
 def me(words, at=None, volume=1.0):
@@ -250,8 +251,8 @@ def voice(degrees=0):
     return float(np.cos(angle)), float(np.sin(angle)), 0.0
 
 
-def others(words, at=None, voice=voice(), volume=1.0):  # noqa: B008 - never changed
-    return Sound("speakers", words, at=at, voice=voice, volume=volume)
+def others(words, at=None, voice=voice(), volume=1.0, length=None):  # noqa: B008 - never changed
+    return Sound("speakers", words, at=at, voice=voice, volume=volume, length=length)
 
 
 def noise(seconds, at=None):
@@ -305,6 +306,8 @@ class Room:
         for sound in sounds:
             start = end if sound.at is None else round(sound.at * SAMPLE_RATE)
             wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words, sound.voice)
+            if sound.length:
+                wave_ = wave_[:round(sound.length * SAMPLE_RATE)]
             placed.append((start, sound.side, wave_ * sound.volume))
             end = start + wave_.size + round(self.PAUSE * SAMPLE_RATE)
         length = max(start + w.size for start, _side, w in placed) + round(rest * SAMPLE_RATE)

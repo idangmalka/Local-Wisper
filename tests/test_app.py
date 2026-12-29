@@ -14,6 +14,7 @@ from local_wisper import app as app_module
 from local_wisper import stt as stt_module
 from local_wisper.config import Config
 from local_wisper.deliver import Outcome
+from local_wisper.echo import Moment
 from local_wisper.stt import SpeechError, Transcriber
 from pretend import SILENCE, TONE, Speech, full_disk, hold, settled, wait
 
@@ -658,7 +659,7 @@ def test_one_bad_piece_does_not_end_a_meeting(app, monkeypatch, tmp_path):
 
     app.stt.transcribe_meeting = transcribe
     for _ in range(2):
-        recorder._chunks.put((time.time(), "Me", TONE))
+        recorder._chunks.put((Moment(time.monotonic(), time.time()), "Me", TONE))
     recorder._transcribe_and_finish()
     assert len(ended) == 1 and "we start on Monday" in ended[0][0].read_text(encoding="utf-8")
 
@@ -713,7 +714,7 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
     recorder = module.MeetingRecorder(
         dataclasses.replace(Config(), meeting_folder=str(tmp_path / "notes"), meeting_speakers=False),
         app.stt, app.brain, lambda path, message: ended.append((path, message)))
-    recorder.entries.append((1000.0, "Me", "we start on Monday"))
+    recorder.entries.append((Moment(1000.0, 1000.0), "Me", "we start on Monday"))
     recorder.path.write_text("", encoding="utf-8")  # it exists, but what was said is not in it
     monkeypatch.setattr(module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)

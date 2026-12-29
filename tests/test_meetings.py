@@ -68,6 +68,12 @@ def long_speech(words):
     return " ".join(f"word{i % 150}" for i in range(words))  # there are not enough tones for more different ones
 
 
+def once(text):
+    """A word that is cut in two by the end of a piece is heard in both."""
+    words = text.split()
+    return " ".join(word for before, word in zip([""] + words, words) if word != before)
+
+
 # 0.3 seconds a word. Speech without a pause is cut when 22 seconds are waiting, so these end just before, at and after
 # the first, second and third cut. 76 words is the case that lost its last two.
 @pytest.mark.parametrize("words", [72, 73, 74, 75, 76, 77, 78, 84, 85, 136, 137, 138, 139, 140, 200, 201, 202, 203, 204, 211])
@@ -227,6 +233,83 @@ def test_a_change_of_the_clock_loses_nothing_and_adds_nothing(meetings, change, 
     lines = m.lines()
     assert sorted((who, text) for _time, who, text in lines) == [("Me", MINE)] * 3 + [("Speaker 1", THEIRS)] * 3
     assert (times[0], "Speaker 1", THEIRS) in lines and (times[1], "Me", MINE) in lines
+
+
+def test_after_the_clock_went_back_the_lines_stay_in_the_order_they_were_said(meetings):
+    m = meetings()
+    m.start()
+    m.room.play(others(THEIRS, at=0.3), rest=6)
+    m.clock.change(-60, 0)
+    m.room.play(me(MINE, at=0.3), rest=6)
+    m.stop()
+    [(asked, *question), (answered, *answer)] = m.lines()
+    assert question == ["Speaker 1", THEIRS] and answer == ["Me", MINE]
+    assert answered < asked  # the times are still those of the PC's clock
+    asked_mac = m.mac.asked[-1]
+    assert asked_mac.index(THEIRS) < asked_mac.index(MINE)
+
+
+@pytest.mark.parametrize("seconds", [5.1, 8.1, 15, 30])
+@pytest.mark.parametrize("volume", [0.2, 0.7, 1])
+def test_long_speech_is_not_taken_for_the_noise_of_the_room(talk, seconds, volume):
+    """The microphone hears one side without a pause, and then a word that is quieter or comes quickly."""
+    long = long_speech(round(seconds / 0.3))
+    length = 0.3 * len(long.split())
+    lines = talk(0.05, [others(long, at=0), me(MINE, at=length + 0.3, volume=volume)])
+    assert " ".join(text for who, text in lines if who == "Me") == MINE
+    assert once(" ".join(text for who, text in lines if who != "Me")) == long
+
+
+@pytest.mark.parametrize("seconds", [5.1, 8.1, 15, 30])
+def test_the_quieter_end_of_the_owners_long_speech_is_kept_when_the_other_side_starts_at_once(talk, seconds):
+    long = long_speech(round(seconds / 0.3))
+    length = 0.3 * len(long.split())
+    lines = talk(0, [me(long, at=0), me("cancel", at=length, volume=0.2), others(THEIRS, at=length + 0.3)])
+    assert once(" ".join(text for who, text in lines if who == "Me")) == long + " cancel"
+
+
+@pytest.mark.parametrize("late", [0.2, 0.3, 0.4, 0.5])
+def test_a_short_word_after_the_delay_of_the_speakers_changed_is_not_the_owners(meetings, late):
+    m = meetings()
+    m.room.echo_late = 0.03
+    m.start()
+    m.room.play(others(THEIRS, at=0.3), me("fine", at=3), rest=6)
+    m.room.echo_late = late
+    m.room.play(others("Friday", at=0.3, length=0.2), me("no I prefer next week", at=1.5), rest=6)
+    m.stop()
+    assert [text for _time, who, text in m.lines() if who == "Me"] == ["no I prefer next week"]
+
+
+@pytest.mark.parametrize("filtered", [True, False], ids=["speakers", "headphones"])
+@pytest.mark.parametrize("count, length, every", [(3, 0.05, 0.4), (8, 0.035, 0.09), (20, 0.05, 0.1), (12, 0.06, 0.3)])
+@pytest.mark.parametrize("begin", [0.3, 0.307, 0.315])
+def test_short_noises_are_no_line_however_many(meetings, filtered, count, length, every, begin):
+    m = meetings(meeting_mute_echo=filtered)
+    m.engine.noise = "Something made up."
+    m.start()
+    m.room.play(*(noise(length, at=begin + every * i) for i in range(count)))
+    m.stop()
+    assert m.files() == []
+
+
+@pytest.mark.parametrize("filtered", [True, False], ids=["speakers", "headphones"])
+@pytest.mark.parametrize("volume", [0.2, 1])
+def test_a_short_answer_is_no_short_noise(meetings, filtered, volume):
+    m = meetings(meeting_mute_echo=filtered)
+    m.start()
+    m.room.play(me("oh no", at=0.5, volume=volume))
+    m.stop()
+    assert [(who, text) for _time, who, text in m.lines()] == [("Me", "oh no")]
+
+
+@pytest.mark.parametrize("filtered", [True, False], ids=["speakers", "headphones"])
+def test_a_soft_word_with_only_short_loud_moments_is_kept(meetings, filtered):
+    m = meetings(meeting_mute_echo=filtered)
+    m.engine.noise = "yes"
+    m.start()
+    m.room.play(me("yes yes", at=0.55, volume=0.03), *(noise(0.045, at=at) for at in (0.55, 0.75, 0.95)))
+    m.stop()
+    assert len(m.lines()) == 1
 
 
 def test_an_error_while_closing_the_devices_loses_nothing(meetings):

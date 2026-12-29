@@ -32,8 +32,9 @@ not protected: add it. A selection of over 20,000 characters is refused.
 - `meeting.py` records the microphone ("Me") and the speakers (everyone else) separately, and writes them down in pieces of
   about 5 to 22 seconds. Speech without a pause is cut when 22 seconds are waiting, and the last 3 of them go with the
   next piece, so that the end is not a piece too short to write down. Each line is saved as it comes. Pieces with less
-  than about a second of sound, or with only a stock phrase such as "okay" or "thank you", are left out: Whisper invents
-  those from noise. The notes are renewed while the meeting goes on and written once more at the end.
+  than about a second of sound, with only clicks shorter than 0.07 seconds each, or with only a stock phrase such as
+  "okay" or "thank you", are left out: Whisper invents those from noise. The notes are renewed while the meeting goes on
+  and written once more at the end.
 - While sound plays through the speakers, the microphone is ignored, so nobody is written down twice (`echo.py`). Just
   after that it can still hear them. From their speech the app learns how much later that is, and leaves out only the
   moments that sound like them, so a quick answer keeps its start. What it can't tell apart is kept, but in the first
@@ -43,7 +44,8 @@ not protected: add it. A selection of over 20,000 characters is refused.
   - If the microphone hears them late, as with Bluetooth, and you answer before that sound has ended, the louder of the two
     counts: their last word can end up in your line, or a softly spoken first word of yours can be lost. If it hears them early and they begin right after your last
     word, the start of their first word can end up in your line.
-  - Before the app has heard enough of them to learn the delay, the end of their words can end up in your line.
+  - Before the app has heard enough of them to learn the delay, or just after the delay changed, the end of their words can
+    end up in your line. A single word is often enough to notice a change.
   - If the microphone hears them more than 0.6 seconds late, or the times of the two recordings change against each other,
     the end of what they say can end up as "Me".
   - In a room with steady loud noise, that noise can still give a made-up line in a pause of a second or more.

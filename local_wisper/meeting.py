@@ -19,7 +19,7 @@ import numpy as np
 from .audio import SAMPLE_RATE
 from .brain import Brain
 from .config import DATA_DIR, Config
-from .echo import EchoFilter, Heard, speech_frames
+from .echo import EchoFilter, Heard, Moment, speech_frames
 from .stt import SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -218,11 +218,11 @@ class MeetingRecorder:
         self.lost: dict[str, float] = {}  # "Me" or "Others" -> since when it is not recorded (epoch seconds)
         self._file_lock = threading.Lock()  # for adding to the file while the meeting goes on
         self._stop = threading.Event()
-        self._chunks: queue.Queue[tuple[float, str, np.ndarray] | None] = queue.Queue()
+        self._chunks: queue.Queue[tuple[Moment, str, np.ndarray] | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._finisher: threading.Thread | None = None
         self._echo = EchoFilter(_QUIET) if cfg.meeting_mute_echo else None
-        self.entries: list[tuple[float, str, str]] = []  # (epoch seconds, who, text); append-only
+        self.entries: list[tuple[Moment, str, str]] = []  # (when, who, text); append-only
         # Names the user gave to labels ("Speaker 1" -> "Dana"). Entries keep the raw label, so
         # later chunks from the same voice get the name too.
         self.aliases: dict[str, str] = {}
@@ -241,7 +241,7 @@ class MeetingRecorder:
     def snapshot(self) -> dict:
         """The meeting so far, shaped like load_meeting()'s result."""
         title, notes = _split_title(self.notes)
-        entries = [{"clock": f"{datetime.fromtimestamp(when):%H:%M:%S}", "who": self.display(who), "text": text}
+        entries = [{"clock": f"{datetime.fromtimestamp(when.shown):%H:%M:%S}", "who": self.display(who), "text": text}
                    for when, who, text in sorted(self.entries)]
         return {"id": self.id, "title": title or "Meeting in progress", "when": self.started.timestamp(),
                 "notes": notes, "missing": self.missing, "entries": entries, "path": str(self.path)}
@@ -295,12 +295,14 @@ class MeetingRecorder:
             nonlocal blocks
             chunk, blocks = blocks[:len(blocks) - keep], blocks[len(blocks) - keep:]
             samples = np.concatenate([block.sound for block in chunk])
-            loud = speech_frames(samples, _QUIET).reshape(len(chunk), -1).any(axis=1)
-            own = np.array([block.own for block in chunk])
+            loud = np.abs(samples).reshape(len(chunk), -1).max(axis=1) >= _QUIET
             # What may be from the speakers counts only at most 3 blocks from what clearly is not.
             beside = np.convolve([block.clear for block in chunk], np.ones(7))[3:-3] > 0
-            # Skip chunks with under a second of sound, and clicks: Whisper invents text for near-silence.
-            if (loud & (own | beside)).sum() >= 3:
+            counts = beside | np.array([block.own for block in chunk])
+            # Skip chunks with under a second of sound, or with only clicks: Whisper invents text for near-silence.
+            # A soft word is hardly longer than a click, unless its softer parts are measured too.
+            speech = speech_frames(samples, _QUIET / 2).reshape(len(chunk), -1).any(axis=1)
+            if (loud & counts).sum() >= 3 and (speech & counts).any():
                 samples = (np.clip(samples, -1, 1) * 32767).astype(np.int16)
                 self._chunks.put((chunk[0].start, label, samples))
 
@@ -337,7 +339,8 @@ class MeetingRecorder:
             with device.recorder(samplerate=SAMPLE_RATE, channels=1) as recorder:
                 while not self._stop.is_set():
                     block = recorder.record(numframes=_BLOCK)[:, 0]
-                    now, start = time.monotonic(), time.time() - _BLOCK / SAMPLE_RATE
+                    now = time.monotonic()
+                    start = Moment(now - _BLOCK / SAMPLE_RATE, time.time() - _BLOCK / SAMPLE_RATE)
                     if echo and label == "Me":
                         # The microphone hears the speakers too. Without this, everything the other side says would be
                         # transcribed twice.
@@ -397,8 +400,8 @@ class MeetingRecorder:
             self.aliases[label] = new.strip()
         return None
 
-    def _line(self, when: float, label: str, text: str) -> str:
-        return f"**[{datetime.fromtimestamp(when):%H:%M:%S}] {self.display(label)}:** {text}"
+    def _line(self, when: Moment, label: str, text: str) -> str:
+        return f"**[{datetime.fromtimestamp(when.shown):%H:%M:%S}] {self.display(label)}:** {text}"
 
     def _transcript(self) -> str:
         return "\n\n".join(self._line(*entry) for entry in sorted(self.entries))
