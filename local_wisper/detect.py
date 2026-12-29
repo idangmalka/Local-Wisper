@@ -147,17 +147,17 @@ class CallTracker:
         """Feed one snapshot. Returns (call that took the place of `call`, call that ended or lost that place)."""
         apps = {name for user in users if (name := meeting_app(user))}
         before = self.call
-        if not apps:
-            if before is None or now - before.last_seen < self.end_after:
-                return None, None
-            self.call = None
-            return None, before
-        self._calls = {name: call for name, call in self._calls.items()
-                       if call is before or now - call.last_seen < self.end_after}
         for name in apps:
             call = self._calls.setdefault(name, Call(name, now))
             call.last_seen = now
             call.settled = call.settled or recording
+        # After that: like the current one, a call that is back at this very look goes on.
+        self._calls = {name: call for name, call in self._calls.items() if now - call.last_seen < self.end_after}
+        if not apps:
+            if before is None or before.app in self._calls:
+                return None, None
+            self.call = None
+            return None, before
         if before is not None and before.app in apps:
             return None, None
         # Prefer one not dealt with yet, then a dedicated meeting app over a browser that also happens to use the mic.

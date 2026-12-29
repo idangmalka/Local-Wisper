@@ -471,6 +471,16 @@ def test_a_meeting_warning_does_not_come_after_the_meeting(pill, ending):
     assert pill.run(1).view == ("writing" if ending else "idle")
 
 
+def test_a_meeting_warning_goes_if_dictation_and_meeting_end_before_the_pill_draws(pill):
+    pill.o.recording()
+    pill.o.set_meeting(pill.now)
+    pill.o.error("Recording Desk microphone", meeting=True)
+    pill.run(1)
+    pill.o.idle()
+    pill.o.set_meeting(None)
+    assert pill.run(0.1).view == "idle"
+
+
 def test_a_meeting_warning_waits_for_a_dictation_and_other_errors_outlive_the_meeting(pill):
     pill.o.set_meeting(pill.now)
     for meeting in (True, False):

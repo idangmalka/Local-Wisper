@@ -314,6 +314,28 @@ def test_an_offer_changes_to_the_call_that_still_goes_on(m):
     assert m.offered() == "" and m.app.played.count("offer") == 2
 
 
+def test_an_open_offer_is_not_replaced_while_its_call_goes_on(m):
+    call(m)
+    call(m, CHROME)
+    m.microphone_use.wait(LIMIT)
+    assert m.offered() == "Zoom" and m.app.played.count("offer") == 1
+
+
+@pytest.mark.parametrize("browser", [False, True], ids=["alone", "with a browser in between"])
+@pytest.mark.parametrize("away, offered_again", [(LIMIT - LOOK, False), (LIMIT, True)])
+def test_a_call_that_was_turned_down_may_be_away_for_less_than_30_seconds(m, browser, away, offered_again):
+    call(m)
+    m.app._on_action("dismiss_offer")
+    m.microphone_use.stop(ZOOM)
+    m.microphone_use.wait(away - LOOK if browser else away)
+    if browser:
+        call(m, CHROME)
+        m.app._on_action("dismiss_offer")
+        m.microphone_use.stop(CHROME)
+    call(m)  # so it is seen again after 30 seconds, or 33
+    assert m.offered() == ("Zoom" if offered_again else "")
+
+
 def test_a_call_that_was_turned_down_does_not_hide_another_one(m):
     call(m, SLACK)
     m.app._on_action("dismiss_offer")

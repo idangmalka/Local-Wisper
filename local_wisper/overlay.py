@@ -486,8 +486,8 @@ class Overlay:
         self._post(apply)
 
     def error(self, message: str, retry: bool = False, detail: str = "", meeting: bool = False) -> None:
-        """A failure, shown a little longer and for as long as the mouse is on it. With `meeting` it is not shown any
-        more once the meeting is over, if it is still waiting for a dictation to end."""
+        """A failure, shown a little longer and for as long as the mouse is on it. With `meeting` it goes away when
+        the meeting is over, also if it is still waiting for a dictation to end."""
         segs = (("icon", "error", look.RED), ("text", message, look.TEXT))
         if detail:
             segs += (("detail", detail, look.MUTED),)
@@ -516,6 +516,8 @@ class Overlay:
             self._meeting_lost = ""
             if self._pending is not None and any(self._pending[1] is segs for segs in self._meeting_warnings):
                 self._pending = None
+            if self._state == "error" and any(self._message is segs for segs in self._meeting_warnings):
+                self._rest()
             self._meeting_warnings.clear()
             self._writing = writing
             if started is not None:
