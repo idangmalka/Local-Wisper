@@ -28,15 +28,17 @@ meetings are written down correctly or that real voices are told apart. The owne
 2. **Two meeting bugs.**
    - A second meeting started in the same minute as the first overwrites the first one's file.
    - If recording the microphone or the speakers fails, only the log says so.
-3. **Safer meetings.**
+3. **Keep failed dictations through a crash.** A recording that could not be written down is saved to disk only by **Quit**.
+   Today a crash or a forced stop loses it, and a Windows shutdown probably does too.
+4. **Safer meetings.**
    - Keep a piece of sound the speech engine could not write down, and try it again. Today it is lost. Only failed pieces
      are kept.
    - Write the notes again from a saved transcript, for when the Mac was off.
    - Use the microphone chosen in Settings. Today meetings always use the Windows default.
-4. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
+5. **Delete after 90 days:** history and failed recordings, including failed pieces of meetings. Meeting transcripts and
    notes stay. Today nothing is deleted by itself.
-5. **Real use.** Update the daily copy, then do the dictation check above.
-6. **Remove the old copy** in `Code\HP-Server\Local-Wisper` and any copy of the data made before the switch.
+6. **Real use.** Update the daily copy, then do the dictation check above.
+7. **Remove the old copy** in `Code\HP-Server\Local-Wisper` and any copy of the data made before the switch.
 
 Merging, updating the daily copy and removing the old one each need the owner's yes.
 
