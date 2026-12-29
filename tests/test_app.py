@@ -717,14 +717,14 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
     recorder.path.write_text("", encoding="utf-8")  # it exists, but what was said is not in it
     monkeypatch.setattr(module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)
-    whole = module._write_whole
+    whole = module.write_whole
 
     def write(path, text):
         if broken == "everything" or broken == "folder" and path == recorder.path:
             raise OSError("disk full")
         whole(path, text)
 
-    monkeypatch.setattr(module, "_write_whole", write)
+    monkeypatch.setattr(module, "write_whole", write)
     if broken == "everything":
         full_disk(monkeypatch)
     recorder._transcribe_and_finish()

@@ -25,7 +25,7 @@ from . import dictionary, lmstudio, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
-from .meeting import check_speaker_name, list_meetings, load_meeting, rename_speaker
+from .meeting import check_speaker_name, list_meetings, load_meeting
 from .meeting_qa import ask_all, ask_one
 
 if TYPE_CHECKING:
@@ -133,7 +133,8 @@ class Hub:
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),
-                "claude": self._app.cfg.claude_enabled, "lastFinished": self._app.last_meeting_id}
+                "claude": self._app.cfg.claude_enabled, "notesAgain": self._app.saved_meetings.job,
+                "lastFinished": self._app.last_meeting_id}
 
     @staticmethod
     def _history() -> list[dict]:
@@ -162,6 +163,8 @@ class Hub:
                 return 400, {"error": "Some settings need fixing.", "errors": errors}
             if self._app.meeting is not None:
                 return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save."}
+            if self._app.saved_meetings.writing:  # a restart would throw them away
+                return 409, {"error": "Meeting notes are being written. Wait until they are done, then save."}
             try:
                 changed = settings.write_values(values)
             except (OSError, ValueError) as exc:
@@ -183,6 +186,8 @@ class Hub:
                 return 400, {"error": problem}
             if self._app.meeting is not None:
                 return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save the key."}
+            if self._app.saved_meetings.writing:  # a restart would throw them away
+                return 409, {"error": "Meeting notes are being written. Wait until they are done, then save the key."}
             try:
                 settings.write_api_key(key, which)
             except OSError as exc:
@@ -241,11 +246,19 @@ class Hub:
             error = live.rename(old, new)
         else:
             try:
-                error = rename_speaker(self._app.cfg, meeting_id, old, new)
+                error = self._app.saved_meetings.rename(meeting_id, old, new)
             except OSError as exc:
                 log.exception("Could not rename a speaker")
                 error = f"Could not save the meeting file: {exc}"
         return ({"error": error}, 400) if error else ({"ok": True, "name": new.strip()}, 200)
+
+    def _write_notes(self, body) -> tuple[dict, int]:
+        """POST /api/meeting/notes {id}: start writing the notes of a saved meeting again. /api/state says how it goes."""
+        meeting_id, live = str(body.get("id", "")) if isinstance(body, dict) else "", self._app.meeting
+        if live is not None and live.id == meeting_id:
+            return {"error": "This meeting isn't finished yet. Its notes are written when it is."}, 409
+        error = self._app.saved_meetings.write_notes(meeting_id)
+        return ({"error": error}, 409) if error else ({"ok": True}, 200)
 
     # --- questions about meetings ---
 
@@ -342,6 +355,8 @@ class Hub:
                     return self._json(handled[1], handled[0])
                 if url.path == "/api/meeting/rename":
                     return self._json(*hub._rename(body))
+                if url.path == "/api/meeting/notes":
+                    return self._json(*hub._write_notes(body))
                 if url.path == "/api/meeting/start":
                     return self._json({"ok": hub._app.start_meeting()})
                 if url.path == "/api/meeting/stop":

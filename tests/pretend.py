@@ -483,6 +483,8 @@ class Mac:
 
     def __init__(self):
         self.on = True
+        self.gate = threading.Event()  # clear it to keep the app waiting for notes
+        self.gate.set()
         self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
         self.asked = []  # the text of every request for notes
         self.questions = []  # the text of every question about meetings
@@ -503,6 +505,7 @@ class Mac:
         system, user = [m["content"] for m in body["messages"]]
         if system == NOTES_SYSTEM:
             self.asked.append(user)
+            assert self.gate.wait(20)
         elif "<question>" in user:
             self.questions.append(user)
         text = self.notes if system == NOTES_SYSTEM else "ok"
@@ -660,6 +663,13 @@ class Meetings:
         reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/rename", trust_env=False,
                            headers={"X-Token": self.app.hub._token}, json={"id": meeting_id, "from": old, "to": new})
         assert reply.status_code == 200, reply.text
+
+    def write_again(self, meeting_id):
+        """The button "Write notes again" of a saved meeting. Returns why it can't be done, or ""."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/notes", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json={"id": meeting_id})
+        assert (reply.status_code == 200) != ("error" in reply.json())
+        return reply.json().get("error", "")
 
     def ask(self, which, **body):
         """Ask about meetings in the window: `which` is "meeting" (with its id) or "all". The answer is what the Mac

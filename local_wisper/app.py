@@ -28,6 +28,7 @@ from .hub import Hub
 from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
+from .saved_meetings import SavedMeetings
 from .stt import Closing, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class App:
         self._closing = False
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
+        self.saved_meetings = SavedMeetings(cfg, self._notes_written_again)
         self.detector = MeetingDetector(self._call_started, self._call_ended, self._meeting_recording) \
             if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
@@ -634,6 +636,10 @@ class App:
         if path is not None and not was_open:
             self.hub.open(path.name)
 
+    def _notes_written_again(self, message: str) -> None:
+        if not self.hub.is_open:  # else the window says it
+            self._notify(message)
+
     def _meeting_side_lost(self, label: str) -> None:
         """The microphone ("Me") or the speakers are not recorded any more (the thread that recorded them)."""
         with self._meeting_lock:
@@ -733,6 +739,7 @@ class App:
         if meeting is not None:  # do not lose a meeting in progress
             self.overlay.set_meeting(None, writing=True)
             meeting.stop(wait=True)
+        self.saved_meetings.stop()
         self.recorder.close()
         self.tray.stop()
         self.overlay.quit()
@@ -744,6 +751,8 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 return "A meeting is being recorded. Stop the meeting first, then save again."
+            if self.saved_meetings.writing:
+                return "Meeting notes are being written. Save again when they are done."
             try:
                 spawn_replacement()
             except OSError as exc:
