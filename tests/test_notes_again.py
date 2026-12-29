@@ -289,9 +289,15 @@ def test_a_title_typed_between_two_tries_to_save_stays(m, monkeypatch):
     assert path.read_text(encoding="utf-8") == meeting(title="My own title", notes=NEW_NOTES)
 
 
-def test_a_rename_between_two_tries_to_save_waits_its_turn(m, monkeypatch):
-    path = save(m)
-    renaming = threading.Thread(target=m.name, args=(OLD, "Dana", "Eve"))
+@pytest.mark.parametrize("old, new, title, notes", [
+    ("Ann", "Susan", "Susan needs a room", "Me agrees. Ann Lee books it."),
+    ("Me", "Tom", "Ann needs a room", "Tom agrees. Ann Lee books it."),
+])
+def test_a_rename_between_two_tries_to_save_is_in_the_new_notes(m, monkeypatch, old, new, title, notes):
+    text = meeting(transcript=TRANSCRIPT.replace("Speaker 1:", "Ann:").replace("Dana:", "Ann Lee:"))
+    path = save(m, text)
+    m.mac.notes = who_said_what
+    renaming = threading.Thread(target=m.name, args=(OLD, old, new))
 
     def start():
         renaming.start()
@@ -299,10 +305,19 @@ def test_a_rename_between_two_tries_to_save_waits_its_turn(m, monkeypatch):
 
     meddle(monkeypatch, path, start)
     m.write_again(OLD)
-    assert ended(m)["status"] == "done"
+    assert ended(m) == {"number": 1, "id": OLD, "status": "done", "message": ""}
     renaming.join(10)
     assert path.read_text(encoding="utf-8") == meeting(
-        title="Room for the launch", notes=NEW_NOTES.replace("Dana", "Eve"), transcript=TRANSCRIPT.replace("Dana:", "Eve:"))
+        title=title, notes=f"## Summary\n\n{notes}",
+        transcript=text.partition("## Transcript")[1] + text.partition("## Transcript")[2].replace(f"{old}:", f"{new}:"))
+
+
+def test_a_rename_that_fails_during_the_save_does_not_hold_it_up(m, monkeypatch):
+    save(m)
+    renaming = threading.Thread(target=m.app.saved_meetings.rename, args=(OLD, "Nobody", "Eve"))
+    meddle(monkeypatch, m.folder / OLD, lambda: (renaming.start(), time.sleep(0.2)))
+    m.write_again(OLD)
+    assert ended(m)["status"] == "done" and len(m.mac.asked) == 1
 
 
 @pytest.mark.parametrize("change", ["corrected", "deleted"])
@@ -325,7 +340,9 @@ FIRST_LINE, REST = TRANSCRIPT.split("\n\n", 2)[1:]
 @pytest.mark.parametrize("text", [
     meeting(transcript=f"## Transcript\n\n{FIRST_LINE}\n\n## Transcript\n\n{REST}"),
     meeting(transcript=f"{FIRST_LINE}\n\n## Transcript\n\n{REST}"),
-], ids=["a second heading", "the heading too low"])
+    *(meeting(transcript=f"## Transcript\n\n{edited}\n\n## Transcript\n\n{REST}") for edited in (
+        FIRST_LINE.replace(":** ", ":**\n"), FIRST_LINE.replace("**", ""), "Ann at 9:30: we need a room")),
+], ids=["a second heading", "the heading too low", "words below the time", "no bold", "written freely"])
 def test_speech_is_never_dropped_when_the_start_is_unclear(m, text):
     path = save(m, text)
     before = path.read_bytes()
@@ -680,6 +697,22 @@ def test_notes_cannot_be_started_while_settings_are_being_saved(m, monkeypatch, 
         assert reply.json() == {"ok": True, "restarting": True}
     else:
         assert m.write_again(OLD) == "" and ended(m)["status"] == "done"
+
+
+def test_a_meeting_does_not_begin_just_before_a_restart(m, monkeypatch):
+    clicks = []
+
+    def write(_values):
+        clicks.append(threading.Thread(target=m.app.start_meeting))
+        clicks[0].start()  # waits until the settings are saved
+        return True
+
+    monkeypatch.setattr(settings, "spawn_replacement", lambda: None)
+    monkeypatch.setattr(app_module.threading, "Timer", lambda *_args: threading.Thread())
+    assert m.app.save_and_restart(lambda: write({})) == (True, None)
+    clicks[0].join(10)
+    assert m.app.meeting is None and m.files() == []
+    assert m.errors() == ["Local Wisper is restarting. Try again in a moment"]
 
 
 # --- where the text goes ---

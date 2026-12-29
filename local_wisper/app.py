@@ -99,6 +99,7 @@ class App:
         self.detector = MeetingDetector(self._call_started, self._call_ended, self._meeting_recording) \
             if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
+        self._restarting = False  # another copy is starting: a meeting begun now would be stopped at once
         self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
         self._lock = threading.RLock()  # guards everything about the current recording, and _busy
@@ -598,6 +599,9 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 return self._meeting_recording()
+            if self._restarting:
+                self._fail("Local Wisper is restarting. Try again in a moment")
+                return False
             try:
                 meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
                                           self._meeting_side_lost, self._meeting_other_microphone)
@@ -785,6 +789,7 @@ class App:
             except OSError as exc:
                 log.exception("Could not restart")
                 return f"Could not restart: {exc}"
+            self._restarting = True
         log.info("Restarting to apply new settings")
         threading.Timer(0.5, self._quit).start()  # let the HTTP reply go out first
         return None

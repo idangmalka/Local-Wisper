@@ -162,8 +162,10 @@ def _parts(text: str) -> tuple[str, str]:
 
 
 def is_unclear(text: str) -> bool:
-    """Something was said above the transcript, or below more than one heading: then some of it may be notes."""
-    return sum(_sections(text)[1]) > 1 or any(map(_is_said, _parts(text)[0].splitlines()))
+    """Something was said above the transcript, or may have been said between two headings: any time there counts,
+    however the line was edited."""
+    starts, _said = _sections(text)
+    return bool(starts and re.search(r"\d:\d\d", text[starts[0]:starts[-1]])) or any(map(_is_said, _parts(text)[0].splitlines()))
 
 
 def load_meeting(cfg: Config, meeting_id: str) -> dict | None:
@@ -299,10 +301,12 @@ class FileChanged(OSError):
     """The file is not what the new text was made from any more."""
 
 
-def write_whole(path: Path, text: str, newline: str | None = None, instead_of: bytes | None = None) -> None:
+def write_whole(path: Path, text: str, newline: str | None = None, instead_of: bytes | None = None,
+                last_moment: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext) -> None:
     """All of it or nothing: if this fails, the file stays as it was. That is also so if the power goes.
     `instead_of` is what the file held when `text` was made from it. That is looked at again right before every try:
-    FileChanged if it holds something else by then, FileNotFoundError if it is gone."""
+    FileChanged if it holds something else by then, FileNotFoundError if it is gone.
+    Every try, with that look at the file, is made inside `last_moment()`."""
     tmp = path.with_suffix(".tmp")
     try:
         with tmp.open("w", encoding="utf-8", newline=newline) as file:
@@ -311,9 +315,10 @@ def write_whole(path: Path, text: str, newline: str | None = None, instead_of: b
             os.fsync(file.fileno())
         for attempt in range(20):
             try:
-                if instead_of is not None and path.read_bytes() != instead_of:
-                    raise FileChanged(path.name)
-                tmp.replace(path)
+                with last_moment():
+                    if instead_of is not None and path.read_bytes() != instead_of:
+                        raise FileChanged(path.name)
+                    tmp.replace(path)
                 return
             except PermissionError:  # the window, a virus scanner or a back-up is just reading it
                 if attempt == 19:

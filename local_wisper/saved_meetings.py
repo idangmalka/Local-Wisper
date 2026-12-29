@@ -3,11 +3,12 @@ Everything that changes a finished file goes through here, so two changes never 
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from . import lmstudio
 from .brain import NOTES_SECONDS, Brain
@@ -30,6 +31,10 @@ class Busy(Exception):
     """The app can't restart now: something would be lost."""
 
 
+class _RenameComing(OSError):
+    """A speaker is being renamed, so the notes have to be written with the new name."""
+
+
 class SavedMeetings:
     def __init__(self, cfg: Config, on_written: Callable[[str], None]) -> None:
         """on_written(message) is called when notes that were asked for again are there, or could not be written."""
@@ -38,6 +43,8 @@ class SavedMeetings:
         self._changing = threading.Lock()  # held while a file is read and changed, not while the model writes
         self._job: dict | None = None  # the last time notes were asked for again
         self._renames: list[tuple[str, str]] = []  # names given since the model was given the transcript
+        self._coming = 0  # renames in the meeting of the job that wait for the file
+        self._landed = threading.Condition(self._deciding)
         self._paused = self._closing = False
 
     @property
@@ -63,20 +70,34 @@ class SavedMeetings:
 
     def rename(self, meeting_id: str, old: str, new: str) -> str | None:
         """Rename a speaker. Returns an error or None."""
-        with self._changing:
-            error = rename_speaker(self._cfg, meeting_id, old, new)
-            if error is None and self.writing and self._job["id"] == meeting_id:
-                self._renames.append((old, new.strip()))  # the model was given the old name
-        return error
+        with self._deciding:  # told before it waits for the file, so that the job is not done without it
+            coming = self._writes(meeting_id)
+            self._coming += coming
+        try:
+            with self._changing:
+                error = rename_speaker(self._cfg, meeting_id, old, new)
+                if error is None and self._writes(meeting_id):
+                    self._renames.append((old, new.strip()))  # the model was given the old name
+            return error
+        finally:
+            with self._landed:
+                self._coming -= coming
+                self._landed.notify_all()
+
+    def _writes(self, meeting_id: str) -> bool:
+        job = self._job
+        return job is not None and job["status"] == "writing" and job["id"] == meeting_id
 
     def write_notes(self, meeting_id: str) -> str | None:
         """Start writing the notes of a meeting again. Returns why that can't be done, or None: then `job` says how
         it goes. Asking again while they are being written or saved changes nothing."""
-        with self._deciding:  # not the lock of the files: a click during the saving would wait, and then start another
+        if self._writes(meeting_id):  # without a lock: a click during the saving would wait, and then start another
+            return None
+        with self._deciding:
             if self._paused:
                 return "Local Wisper is about to restart. Try again in a moment."
             if self.writing:
-                if self._job["id"] == meeting_id:
+                if self._writes(meeting_id):
                     return None
                 return "The notes of another meeting are being written. Try again when they are done."
             if not self._cfg.claude_enabled:
@@ -124,7 +145,8 @@ class SavedMeetings:
         if self._closing:
             return
         message = f"The notes were not written. {problem} Nothing was changed." if problem else ""
-        self._job = {**self._job, "status": "failed" if problem else "done", "message": message}
+        if problem:  # else it is done already, and another one may have begun
+            self._job = {**self._job, "status": "failed", "message": message}
         log.info("Writing notes again: %s", problem or path.name)
         self._on_written(message or "The new meeting notes are ready")
 
@@ -135,8 +157,10 @@ class SavedMeetings:
             title, body, problem = self._ask(before)
             if problem:
                 return problem
-            with self._changing:
-                for _ in range(5):  # each time the file is changed at the very moment of saving
+            for _ in range(5):  # each time the file is changed, or a rename comes, at the very moment of saving
+                with self._landed:
+                    self._landed.wait_for(lambda: not self._coming, 10)
+                with self._changing:
                     if self._closing:
                         return "Local Wisper was closed."
                     try:
@@ -158,17 +182,28 @@ class SavedMeetings:
                         self._renames = []
                         break  # the model was given the old names, so it has to write once more
                     try:
-                        write_whole(path, with_notes(now, own_title or title, body), newline="", instead_of=raw)
+                        write_whole(path, with_notes(now, own_title or title, body), newline="", instead_of=raw,
+                                    last_moment=self._last_moment)
                         return ""
-                    except FileChanged:
+                    except (FileChanged, _RenameComing):
                         continue
                     except FileNotFoundError:
                         return "The meeting's file was deleted or moved."
                     except OSError:
                         log.exception("Could not save the notes that were written again")
                         return "The file can't be saved. Is the disk full, or the file open in another program?"
-                else:
-                    return CHANGED
+            else:
+                return CHANGED
+
+    @contextlib.contextmanager
+    def _last_moment(self) -> Iterator[None]:
+        """Around saving the notes: then the job is done. Not if a rename is coming, which would find the old name in
+        finished notes. One that comes later is about a meeting whose notes are done."""
+        with self._deciding:
+            if self._coming:
+                raise _RenameComing
+            yield
+            self._job = {**self._job, "status": "done"}
 
     def _ask(self, before: str) -> tuple[str, str, str]:
         """(title, notes, "") from the model, or why there are none. If a speaker was renamed meanwhile the notes are

@@ -26,13 +26,16 @@ class Browser:
              "--disable-background-networking", "--disable-sync", "--disable-extensions", "--disable-component-update",
              "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "about:blank"],
             env={**os.environ, **home}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-        ready, deadline = folder / "DevToolsActivePort", time.monotonic() + 30
-        while not (ready.exists() and "\n" in ready.read_text()):
-            if time.monotonic() > deadline or self._process.poll() is not None:
-                self._process.kill()
-                raise RuntimeError("Edge did not start")
-            time.sleep(0.05)
-        self._port = int(ready.read_text().splitlines()[0])
+        try:
+            ready, deadline = folder / "DevToolsActivePort", time.monotonic() + 30
+            while not (ready.exists() and "\n" in ready.read_text()):
+                if time.monotonic() > deadline or self._process.poll() is not None:
+                    raise RuntimeError("Edge did not start")
+                time.sleep(0.05)
+            self._port = int(ready.read_text().splitlines()[0])
+        except BaseException:
+            self.close()
+            raise
 
     def open(self, url, width=1180, height=780):
         request = urllib.request.Request(f"http://127.0.0.1:{self._port}/json/new?about:blank", method="PUT")
