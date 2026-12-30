@@ -153,27 +153,28 @@ another name stay.
 - Only files with exactly a name that the app gives are deleted. A copy with another name stays, also if the app offers it.
 - The app looks when it starts and then every hour that the PC is on, in the background. So after sleep it looks within
   an hour.
-- **A wrong clock:** when in doubt, everything is kept. A jump of the PC's clock starts a wait in which nothing is deleted.
-  - While the app runs, the clock is held against the time that really went by, at every look and also at the moment that a
-    history entry, a failed recording or a failed piece gets its date. If the two differ by more than 10 minutes, the wait
-    is 91 days. What was made while the clock was behind looks too old, and by then it really is.
-    A look that is under way stops.
-  - At a start, the clock is held against the last date. If it is earlier, the wait is 91 days too. It is also 91 days if the
-    clock went back before and is now more than 3 days later: it may just have been put right.
-  - Any other time with the app closed counts as time gone by, also for a wait. After more than 3 days of it, as after a
-    holiday, the app has to run for a day in all before it deletes anything. A restart does not count for that.
-  - The last date, the wait and whether the clock went back are in `clock.json`, in the data folder. Without that file, the
-    newest entry of the history is the last date. If the file is damaged, or there is no such entry, the wait is 91 days.
-    While it can't be written, nothing is deleted. A dictation is saved and pasted whatever goes wrong with it.
+- **A wrong clock:** time that the app can't account for never counts as age. Such a gap is saved with its size. For 90 days
+  and 26 hours after it, things must look older by the size of all those gaps before they go. By then, everything that was
+  made before the gap really is that old.
+  - **While the app runs,** the clock is held against the time that really went by, at every look and also at the moment that a
+    history entry, a failed recording or a failed piece gets its date. A difference of more than 10 minutes is a gap. A look
+    that is under way stops, before the next file and right before the history is replaced.
+  - **At a start,** before anything can get a date, the clock is held against the last date. If it is earlier, or more than 3
+    days later, the difference is a gap: a holiday looks the same as a clock that was put right. So after a holiday of 14
+    days, things stay up to 14 days longer. Being closed for less than 3 days counts as time gone by.
+  - The last date and the gaps are in `clock.json`, in the data folder. Without that file, the newest entry of the history is the
+    last date. If the file is damaged or can't be read, or there is no such entry, the last date is 1970: so nothing goes for
+    90 days and 26 hours. While the file can't be written, nothing is deleted. A dictation is saved and pasted all the same.
 - **Known limits:**
-  - A clock that is ahead at a start, by up to 3 days or for as long as the app runs for a day, is believed.
-  - A clock that is behind, but later than the last date, is only noticed when it is put right while the app runs.
-  - A clock that went back and is put right while the app is closed is not noticed if it is then at most 3 days later than the
-    last date, if the app was closed for more than 3 days in between while the clock was still behind, or if `clock.json`
-    could not be written before the app closed.
-  - If `clock.json` is missing, the clock is far ahead and the first try to write the file fails, all at the same time, the
-    wrong date can be believed.
-  - If the app is mostly closed for more than 3 days at a time and never runs for a day in all between, nothing is deleted.
+  - At a start, a clock that is wrong by at most 3 days is believed, and while the app runs, one that is off by 10 minutes. So
+    each time that such a clock is put right while the app is closed, things can go up to 3 days too early.
+  - Dates from before the first run of this version are taken as they are, and so is the newest entry of the history if
+    `clock.json` was deleted: the gaps that were in it are forgotten then.
+  - A clock that goes wrong is not noticed if `clock.json` can't be written from then until the app closes, and the date at the
+    next start is right again. The same goes if the file is missing at a start and can't be written then, with a wrong clock.
+  - If the app is mostly closed for more than 3 days at a time, that time never counts, so things stay much longer.
+  - While a look deletes entries of the history, a dictation can wait for a moment to add its own: 14 ms with 100,000
+    entries (35 MB), and about 2 ms more if another one was added just before.
   - Two copies of the app at the same time, and folders that were replaced by links, are not taken into account.
 - The new history is written beside the old one and replaces it in one step, so after a crash or on a full disk it is whole.
   An entry added meanwhile is in it.

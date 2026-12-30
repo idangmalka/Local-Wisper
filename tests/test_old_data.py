@@ -3,6 +3,7 @@ Nothing else is, ever. The whole app runs, with a clock that the test moves."""
 
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ import pytest
 from local_wisper import app as app_module
 from local_wisper import old_data, pieces, unfinished
 from local_wisper.audio import to_wav
+from local_wisper.stt import Transcriber
 from pretend import TONE, hold, me, settled, wait
 from test_failed_pieces import FIRST, LOST, failing, listed, marks
 from test_pieces_again import begin, dictate, ended, job
@@ -214,7 +216,7 @@ def test_history_that_cannot_be_read_stays_as_it_is_and_where_it_is(data):
                entry(-1).encode(), entry(-4000).encode(), b"[" * 200_000 + b"\n", b"\0" * 50 + b"\n",
                '{"time": "2026-03-01T10:00:00", "heard": "a\u2028b", "pasted": "é"}\r\n'.encode()]
     data.write(*(part for line in strange for part in (entry(100), line)), b'{"time": "2025-01-01T10:00:00", "he')
-    old_data.CLOCK_FILE.write_text(json.dumps({"last": NOW.timestamp(), "wait": 0, "behind": False}))
+    old_data.CLOCK_FILE.write_text(json.dumps({"last": NOW.timestamp(), "gaps": []}))
     data.start()
     assert data.history.read_bytes() == b"".join(strange) + b'{"time": "2025-01-01T10:00:00", "he'
 
@@ -376,30 +378,47 @@ def test_an_entry_from_an_even_later_wrong_date_does_not_prove_a_wrong_clock(rec
     assert all_there(recent)
 
 
-def test_a_new_date_is_believed_after_a_day(recent):
-    """After a holiday the same is true as with a wrong clock, so the app waits a day."""
+def test_days_away_do_not_count_for_what_was_made_before_them(recent):
+    """After a holiday the same is true as with a wrong clock."""
     recent.start()
     m = recent.later_start(20)
     assert all_there(recent)
-    m.clock.move(86400 - 60)
+    m.clock.move((LIMIT - 80 - 0.1) * 86400)
     recent.look()
     assert all_there(recent)
-    m.clock.move(120)
+    m.clock.move(0.2 * 86400)
     recent.look()
     assert recent.history.read_text() == entry(0) and names(unfinished.FOLDER) == names(pieces.FOLDER) == []
 
 
-def test_a_restart_does_not_prove_a_new_date_but_the_day_goes_on_after_it(recent):
+def test_a_restart_does_not_prove_a_new_date_but_a_short_time_off_counts(recent):
     recent.start()
     m = recent.later_start(20)
-    m.clock.move(86400 / 2)
-    recent.look()
-    for _ in range(2):
-        m = recent.later_start(1)
+    for _ in range(5):
+        m = recent.later_start(2.2)
         assert all_there(recent)
-    m.clock.move(86400 / 2 + 60)
+    m.clock.move(0.1 * 86400)
     recent.look()
     assert recent.history.read_text() == entry(0)
+
+
+def test_the_very_first_start_takes_the_newest_entry_for_the_last_date(data):
+    """As at the first start after the update. The days since then do not count."""
+    data.write(entry(LIMIT + 5.1), entry(LIMIT + 4.9), entry(5))
+    data.start()
+    assert data.history.read_text() == entry(LIMIT + 4.9) + entry(5)
+
+
+def test_days_away_no_longer_matter_once_what_was_before_them_must_be_old(data):
+    data.write(entry(0))
+    data.start()
+    m = data.later_start(20)
+    m.clock.move((LIMIT - 0.1) * 86400)
+    data.look()
+    assert data.history.read_text() == entry(0)
+    m.clock.move(0.2 * 86400)
+    data.look()
+    assert data.history.read_text() == ""
 
 
 @pytest.mark.parametrize("saved", [True, False], ids=["second change not seen", "second change not saved"])
@@ -489,16 +508,16 @@ def refuse_clock(patch):
     patch.setattr(old_data.os, "replace", replace)
 
 
-def test_the_wait_goes_on_if_its_file_cannot_be_written_but_nothing_is_deleted(recent, monkeypatch):
+def test_nothing_goes_while_a_gap_cannot_be_saved_but_its_time_goes_on(recent, monkeypatch):
     recent.start()
     with monkeypatch.context() as patch:
         refuse_clock(patch)
         m = recent.later_start(20)
-        m.clock.move(1.01 * 86400)
+        m.clock.move((LIMIT - 80 + 0.1) * 86400)
         recent.look()
         assert all_there(recent)
     recent.look()
-    assert recent.history.read_text() == entry(0)  # the day is over already
+    assert recent.history.read_text() == entry(0)
 
 
 def test_nothing_is_deleted_while_the_file_about_the_clock_cannot_be_written(data, monkeypatch):
@@ -536,13 +555,15 @@ def test_without_any_date_to_go_by_nothing_goes_until_it_must_be_old(data):
     assert names(unfinished.FOLDER) == []
 
 
-@pytest.mark.parametrize("content", ["", "{", "[]", '{"last": "x"}', '{"last": NaN, "wait": 0, "behind": false}', '{"last": 5}',
-                                     '{"last": 5, "wait": NaN, "behind": false}', '{"last": Infinity, "wait": 0, "behind": false}',
-                                     '{"last": 1e999, "wait": 0, "behind": false}', '{"last": 5, "wait": -1, "behind": false}',
-                                     '{"last": 1' + "0" * 400 + ', "wait": 0, "behind": false}', '{"last": 5, "wait": 0, "behind": 0}', "[" * 200_000, '{"last": true, "wait": 0, "behind": false}'])
+@pytest.mark.parametrize("content", [
+    "", "{", "[]", "[" * 200_000, '{"last": 5}', '{"gaps": []}', '{"last": "x", "gaps": []}', '{"last": true, "gaps": []}',
+    '{"last": NaN, "gaps": []}', '{"last": Infinity, "gaps": []}', '{"last": 1e999, "gaps": []}', '{"last": -1, "gaps": []}',
+    '{"last": 1' + "0" * 400 + ', "gaps": []}', '{"last": NOW, "gaps": 5}', '{"last": NOW, "gaps": [5]}',
+    '{"last": NOW, "gaps": [[5]]}', '{"last": NOW, "gaps": [[5, "x"]]}', '{"last": NOW, "gaps": [[NaN, 5]]}',
+    '{"last": NOW, "gaps": [[5, -5]]}'])
 def test_a_damaged_file_about_the_clock_is_as_good_as_a_wrong_clock(data, content):
     data.write(entry(100), entry(0))
-    old_data.CLOCK_FILE.write_text(content)
+    old_data.CLOCK_FILE.write_text(content.replace("NOW", str(NOW.timestamp())))
     data.start()
     waits_for_the_whole_time(data)
 
@@ -561,44 +582,31 @@ def pretend_days(starts_with):
 def test_a_year_with_long_weekends_and_a_holiday_costs_little(data, history):
     clock = old_data.time.time.__self__
     data.write(*([entry(days) for days in range(365, 2, -1)] if history != "empty" else []))
-    began, now, longest = clock.time(), None, 0
+    began, now, longest, made = clock.time(), None, 0, []
     for day, hour, starts in pretend_days(0):
         clock.move(began + day * 86400 + hour * 3600 - clock.time())
         if starts:
+            made.append(day)
             now = old_data.Clock(data.history)
             old_data.add_entry(data.history, {"time": f"{datetime.fromtimestamp(now.now()):%Y-%m-%dT%H:%M:%S}"})
         if before := now.limit():
             old_data.delete_entries(data.history, before, lambda: False)
         ages = [(clock.time() - old_data._entry_date(line)) / 86400 for line in data.history.read_bytes().splitlines()]
-        made = [d for d, h, first in pretend_days(0) if first and d <= day]
         young = [d for d in made if day - d <= 90]
         assert len([age for age in ages if age <= 90.5]) >= len(young)  # nothing goes too early
         if day > 100:
             longest = max(longest, max(ages))
-    assert longest < 91.1 + 14 + 7  # the holiday itself, and a few days on which the app runs for a day in all
+    # The holiday with its weekends, and the few long weekends of the same 90 days. The file may be a day behind.
+    assert longest < 91.1 + 17 + 3 * 3.7
 
 
-def test_an_absence_keeps_the_progress_of_a_long_wait_and_counts_as_time(data):
+def test_days_away_keep_the_progress_of_a_long_wait(data):
     recording(100)
     m = data.start()  # nothing says what day it was
     m.clock.move(40 * 86400)
     data.look()
     m = data.later_start(14)
-    m.clock.move((LIMIT - 54 - 0.1) * 86400)
-    data.look()
-    assert len(names(unfinished.FOLDER)) == 1
-    m.clock.move(0.2 * 86400)
-    data.look()
-    assert names(unfinished.FOLDER) == []
-
-
-def test_an_absence_at_the_end_of_a_long_wait_costs_a_day(data):
-    recording(100)
-    m = data.start()
-    m.clock.move((LIMIT - 5) * 86400)
-    data.look()
-    m = data.later_start(20)
-    m.clock.move(0.9 * 86400)
+    m.clock.move((LIMIT - 40 - 0.1) * 86400)
     data.look()
     assert len(names(unfinished.FOLDER)) == 1
     m.clock.move(0.2 * 86400)
@@ -607,60 +615,171 @@ def test_an_absence_at_the_end_of_a_long_wait_costs_a_day(data):
 
 
 @pytest.mark.parametrize("ran", [80, 200])
-def test_a_clock_put_right_while_the_app_is_closed_begins_the_whole_wait_again(data, ran):
+def test_a_clock_can_be_put_right_while_the_app_is_closed(data, ran):
     data.write(entry(0))
-    m = data.start()
-    m.clock.change(-365 * 86400, after=0)
+    data.start().clock.change(-365 * 86400, after=0)
     data.look()
-    m.clock.move(ran * 86400)
+    data.m.clock.move(ran * 86400)
     data.look()
-    data.remember("made just now")
-    m.app._quit()
-    m.clock.change(365 * 86400, after=0)
-    m = data.start()
-    m.clock.move(20 * 86400)
-    data.look()
-    assert "made just now" in data.history.read_text()
-    m = data.later_start(5)  # and after that an absence is an absence
-    m.clock.move((LIMIT - 25.1) * 86400)
-    data.look()
-    assert "made just now" in data.history.read_text()
-    m.clock.move(0.2 * 86400)
-    data.look()
-    assert data.history.read_text() == ""
+    put_right_while_closed(data, 365)
 
 
-def test_a_clock_that_is_a_day_behind_at_a_start_begins_the_whole_wait(data):
+def test_a_clock_that_is_a_day_behind_at_a_start_costs_a_day(data):
     data.write(entry(0))
+    data.start().app._quit()
+    data.m.clock.change(-86400, after=0)
     m = data.start()
-    m.app._quit()
-    m.clock.change(-86400, after=0)
-    m = data.start()
-    recording(100)
-    m.clock.move((LIMIT - 0.1) * 86400)
+    recording(91)
+    m.clock.move(1.9 * 86400)  # the clock says that it is 91.9 days old
     data.look()
     assert len(names(unfinished.FOLDER)) == 1
-    m.clock.move(0.2 * 86400)
+    m.clock.move(0.3 * 86400)
     data.look()
     assert names(unfinished.FOLDER) == []
 
 
-def test_a_small_step_forward_does_not_put_a_clock_right(data):
-    data.write(entry(0))
+def test_small_differences_add_up_to_a_jump(data):
+    """Each of them is too small to be noticed."""
+    clock = data.start().clock
+    data.m.app._over.set()
+    time.sleep(0.1)
+    data.m.app._clock.jumped()
+    for _ in range(3):
+        assert data.m.app._clock._look(clock.time(), clock.monotonic()) is False
+        clock.change(250, after=0)
+    assert data.m.app._clock._look(clock.time(), clock.monotonic()) is True
+
+
+def put_right_while_closed(data, days):
+    """What was made just before that must stay until it is really old."""
+    data.remember("made just now")
+    fail_one(data.m)
+    data.m.app._quit()
+    data.m.clock.change(days * 86400, after=0)
+    m = data.start()
+    for part in (1.1, 20, 69):
+        m.clock.move(part * 86400)
+        data.look()
+        assert "made just now" in data.history.read_text() and names(unfinished.FOLDER) != []
+    m.clock.move(2 * 86400)
+    data.look()
+    assert data.history.read_text() == "" and names(unfinished.FOLDER) == []
+
+
+@pytest.mark.parametrize("known", ["date known", "file damaged", "no history"])
+def test_a_clock_that_is_put_right_in_parts_costs_nothing(data, known):
+    if known != "no history":
+        data.write(entry(0))
+    if known == "file damaged":
+        old_data.CLOCK_FILE.write_text("{")
     m = data.start()
     m.clock.change(-365 * 86400, after=0)
     data.look()
-    m.clock.change(1200, after=0)
+    m.clock.move(3600)
+    m.clock.change(4 * 86400, after=0)
     data.look()
-    m.clock.move(200 * 86400)
+    put_right_while_closed(data, 361)
+
+
+@pytest.mark.parametrize("known", ["date known", "file damaged", "no history"])
+def test_a_clock_that_was_behind_from_the_first_start_can_be_put_right_while_closed(data, known):
+    if known == "date known":
+        data.write(entry(0))
+    if known == "file damaged":
+        old_data.CLOCK_FILE.write_text("{")
+    old_data.time.time.__self__.change(-365 * 86400, after=0)
+    data.start().clock.move(5 * 86400)
     data.look()
-    data.remember("made just now")
-    m.app._quit()
-    m.clock.change(365 * 86400, after=0)
-    m = data.start()
-    m.clock.move(20 * 86400)
+    put_right_while_closed(data, 365)
+
+
+@pytest.mark.parametrize("ran", [1, 100])
+def test_a_holiday_while_the_clock_is_behind_does_not_hide_that(data, ran):
+    data.write(entry(0))
+    data.start().clock.change(-365 * 86400, after=0)
     data.look()
-    assert "made just now" in data.history.read_text()
+    data.m.clock.move(ran * 86400)
+    data.look()
+    data.later_start(5).clock.move(86400)
+    data.look()
+    put_right_while_closed(data, 365)
+
+
+def during_the_first_scan(monkeypatch, do):
+    """do(app) as soon as the history was searched for the last date, if the app can be used by then."""
+    apps, init, real = [], app_module.App.__init__, old_data._lines
+    monkeypatch.setattr(app_module.App, "__init__", lambda self, cfg: (init(self, cfg), apps.append(self))[0])
+
+    def lines(history):
+        found = real(history)
+        if not old_data.CLOCK_FILE.exists():
+            do(*apps)
+        return found
+
+    monkeypatch.setattr(old_data, "_lines", lines)
+
+
+def test_a_dictation_during_the_very_first_look_does_not_hide_a_clock_that_is_behind(data, monkeypatch):
+    data.write(entry(0))
+    old_data.time.time.__self__.change(-365 * 86400, after=0)
+    with monkeypatch.context() as patch:
+        during_the_first_scan(patch, lambda app=None: app and app._remember(False, "Mac", "very early", "x"))
+        data.start()
+    data.remember("very early")
+    put_right_while_closed(data, 365)
+
+
+def test_an_app_that_ends_during_its_very_first_look_leaves_no_wrong_evidence(data, monkeypatch):
+    """The clock is a year ahead, and the only trace of that would be the date of a new entry."""
+    data.write(entry(1))
+    recording(1)
+    old_data.time.time.__self__.change(365 * 86400, after=0)
+
+    def crash(app=None):
+        if app:
+            app._remember(False, "Mac", "very early", "x")
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        during_the_first_scan(patch, crash)
+        try:
+            data._meetings()
+            time.sleep(0.2)
+        except SystemExit:
+            pass
+    data.start()
+    assert data.history.read_text().startswith(entry(1)) and len(names(unfinished.FOLDER)) == 1
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_whatever_the_clock_does_nothing_goes_before_it_is_really_old(data, seed):
+    """Two years of random jumps, holidays, restarts and damaged files, next to the time that really goes by."""
+    chance, clock = random.Random(seed), old_data.time.time.__self__
+    made, really, today = [], 0.0, old_data.Clock(data.history)
+    while really < 730:
+        days = chance.choice([0.04, 0.4, 1, 2.5, 10, 40])
+        what = chance.choice(["runs", "runs", "runs", "off", "off", "jumps", "jumps while off", "damaged"])
+        wrong = chance.choice([-400, -100, -20, -1, -0.1, 0.1, 1, 4, 20, 100, 400])
+        if what == "jumps while off" and -3 <= wrong <= 3:  # a known limit
+            wrong *= 5
+        clock.move(days * 86400)
+        really += days
+        if "jumps" in what:
+            clock.change(wrong * 86400, after=0)
+        if what == "damaged":
+            old_data.CLOCK_FILE.write_text("{")
+        if what in ("off", "jumps while off", "damaged"):
+            if what == "jumps while off" and 0 < days + wrong <= 3:
+                clock.change(4 * 86400, after=0)
+            today = old_data.Clock(data.history)
+        made.append((today.now(), really))
+        limit = today.limit()
+        assert all(really - when >= 90 for date, when in made if date < limit)
+        made = [(date, when) for date, when in made if date >= limit]
+    clock.move(1000 * 86400)
+    today.limit()
+    clock.move(1000 * 86400)
+    assert all(date < today.limit() for date, _ in made if date <= clock.time() - 1500 * 86400)
 
 
 def test_a_file_about_the_clock_that_cannot_be_read_deletes_nothing(data, monkeypatch):
@@ -811,11 +930,11 @@ def test_a_long_wait_is_not_made_shorter_by_the_file_that_could_not_be_read(data
     data.remember("made just now")
     old_data.CLOCK_FILE.rmdir()
     old_data.CLOCK_FILE.write_bytes(content)
-    assert m.app._clock.limit() is None
+    assert m.app._clock.limit() < 0
     m.clock.move((LIMIT - 1) * 86400)
-    assert m.app._clock.limit() is None
-    m.clock.move(86400)
-    assert m.app._clock.limit()
+    assert m.app._clock.limit() < 0
+    m.clock.move(1.01 * 86400)
+    assert m.app._clock.limit() > NOW.timestamp()
 
 
 def test_a_clock_file_that_cannot_be_read_at_that_moment_costs_nothing(data):
@@ -1076,6 +1195,28 @@ def test_a_deleted_recording_is_not_offered_any_more_and_does_not_come_back(data
     assert len(names(unfinished.FOLDER)) == 1
 
 
+@pytest.mark.parametrize("left", [2, 0])
+def test_the_message_at_the_start_counts_only_what_is_left(data, monkeypatch, left):
+    """The speech engine can be ready sooner than the first look."""
+    data.write(entry(0))
+    for days in [100, 101, 102, *range(1, left + 1)]:
+        recording(days)
+    real = app_module.App._delete_old
+
+    def slow(app):
+        time.sleep(0.5)
+        real(app)
+
+    monkeypatch.setattr(app_module.App, "_delete_old", slow)
+    watched = []
+    monkeypatch.setattr(Transcriber, "watch", lambda self: watched.append(bool(data.looks)))
+    m = data.start()
+    wait(lambda: m.app.overlay.state != "working")
+    assert watched == [False]  # the speech engine is not left alone meanwhile
+    said = [args[1] for name, args, _ in m.app.overlay.calls if name == "notice"]
+    assert said == ["2 recordings are waiting"] * bool(left)
+
+
 def test_one_that_is_only_in_memory_goes_too(data, monkeypatch):
     """The disk could not be written when it failed."""
     data.write(entry(0))
@@ -1250,6 +1391,92 @@ def test_quitting_stops_before_the_next_file(data, monkeypatch, kind):
         assert len(m.app._failed) == 2
 
 
+def stopped(m):
+    """No look is under way any more, and the next one is started by the test."""
+    m.app._over.set()
+    time.sleep(0.1)
+    m.app._over = threading.Event()
+
+
+@pytest.mark.parametrize("why", ["quit", "jump"])
+@pytest.mark.parametrize("offered", [True, False])
+def test_the_sound_itself_stays_if_the_app_must_stop_after_its_leftovers(data, monkeypatch, why, offered):
+    data.write(entry(0))
+    m = data.start()
+    stopped(m)
+    path = recording(100)
+    if offered:
+        m.app._load_unfinished()
+    path.with_suffix(".tmp").write_bytes(b"half")
+    real = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        if self.suffix == ".tmp" and self.parent == unfinished.FOLDER:
+            m.app._over.set() if why == "quit" else m.clock.change(-365 * 86400, after=0)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    m.app._delete_old()
+    assert names(unfinished.FOLDER) == [path.name]
+
+
+@pytest.mark.parametrize("why", ["quit", "jump"])
+def test_an_old_recording_in_use_is_not_deleted_after_the_app_had_to_stop(data, monkeypatch, why):
+    data.write(entry(0))
+    m = data.start()
+    stopped(m)
+    path = recording(100)
+    m.app._load_unfinished()
+    with path.open("rb"):
+        m.app._delete_old()
+        m.app._over.set() if why == "quit" else m.clock.change(-365 * 86400, after=0)
+        time.sleep(0.2)
+    time.sleep(0.3)
+    assert names(unfinished.FOLDER) == [path.name]  # and no mark, or the next start would delete it
+
+
+def test_quitting_does_not_stop_a_deletion_that_the_owner_asked_for(data):
+    data.write(entry(0))
+    recording(1)
+    m = data.start()
+    with next(unfinished.FOLDER.glob("*.wav")).open("rb"):
+        threading.Timer(0.3, m.app._over.set).start()
+        asked = threading.Thread(target=m.app._forget_failed)
+        asked.start()
+        time.sleep(0.6)
+    asked.join(10)
+    assert names(unfinished.FOLDER) == []
+
+
+FOREIGN = "".join(chr(0x660 + int(digit)) if digit.isdigit() else digit for digit in "20250101-100000-000000")
+
+
+@pytest.mark.parametrize("name", [f"{FOREIGN}-dictate.wav", f"{FOREIGN}-ask.tmp", f"{FOREIGN}-dictate.gone",
+                                  f"{FOREIGN}-me {FIRST}.wav", f"{FOREIGN}-me {FIRST}.tmp",
+                                  "20250101-100000-000000-me 2025-01-0\u0661 1000 meeting.md.wav",
+                                  "20250101-100000-000000-me 2025-01-01 1000 (1\u0661) meeting.md.tmp"])
+def test_a_name_with_other_digits_is_not_one_of_the_app(data, name):
+    data.write(entry(0))
+    folder = pieces.FOLDER if "meeting" in name else unfinished.FOLDER
+    folder.mkdir(parents=True)
+    (folder / name).write_bytes(b"of someone else")
+    data.start()
+    assert names(folder) == [name]
+
+
+def test_a_written_piece_whose_name_the_app_cannot_have_given_stays(data):
+    data.write(entry(0))
+    good = piece(1)
+    path = pieces.FOLDER / f"20250230-100000-000000-me {FIRST}.wav"
+    path.write_bytes((pieces.FOLDER / f"{good} {FIRST}.wav").read_bytes())
+    data.meeting()
+    with (data.notes / FIRST).open("a") as file:
+        for code in (good, path.name.split()[0]):
+            file.write(f"\n**[10:00:02] Me:** good evening <!-- piece {code} -->\n")
+    data.start()
+    assert names(pieces.FOLDER) == [path.name]
+
+
 def test_quitting_stops_right_before_the_history_is_replaced(data, monkeypatch):
     data.write(entry(100), entry(1))
     monkeypatch.setattr(old_data, "LOOK_EVERY", 3600)
@@ -1328,9 +1555,9 @@ def test_quitting_while_a_new_entry_is_copied_leaves_the_old_history(data, monke
 @pytest.mark.parametrize("problem", ["nested", "unexpected"])
 def test_no_problem_with_the_clock_file_costs_a_dictation(data, monkeypatch, problem):
     data.write(entry(0))
-    old_data.CLOCK_FILE.write_text("[" * 200_000 if problem == "nested" else "{}")
+    old_data.CLOCK_FILE.write_text("[" * 200_000 if problem == "nested" else '{"last": 5, "gaps": []}')
     if problem == "unexpected":
-        monkeypatch.setattr(old_data, "_read_clock", lambda *_args: 1 / 0)
+        monkeypatch.setattr(old_data, "_is_time", lambda *_args: 1 / 0)
     m = data._meetings()
     dictate(m, "hello there")
     assert m.errors() == [] and "hello there" in data.history.read_text()
@@ -1338,24 +1565,36 @@ def test_no_problem_with_the_clock_file_costs_a_dictation(data, monkeypatch, pro
     assert len(names(unfinished.FOLDER)) == 1
 
 
-def test_a_dictation_does_not_wait_while_the_history_is_searched_for_the_last_date(data, monkeypatch):
-    data.write(entry(100), entry(0))
-    busy, go_on, real = threading.Event(), threading.Event(), old_data._lines
+def test_the_last_date_is_saved_before_anything_can_get_a_new_one(data, monkeypatch):
+    """Also if nothing says what it was. No dictation has to wait for a long history then: the app has not started yet."""
+    data.write(entry(1))
+    saved = []
+    init = app_module.unfinished.load
+    monkeypatch.setattr(app_module.unfinished, "load", lambda: (saved.append(json.loads(old_data.CLOCK_FILE.read_text())), init())[1])
+    data.start()
+    assert saved == [{"last": NOW.timestamp(), "gaps": []}]
 
-    def slow(history):
-        busy.set()
-        assert go_on.wait(10)
-        return real(history)
 
-    monkeypatch.setattr(old_data, "_lines", slow)
-    m = data._meetings()
+def test_a_date_does_not_wait_while_the_file_about_the_clock_is_written(data, monkeypatch):
+    """The sound that comes in gets its date from the same clock."""
+    data.write(entry(0))
+    m = data.start()
+    busy, go_on, real = threading.Event(), threading.Event(), os.replace
+
+    def slow(source, target):
+        if Path(target) == old_data.CLOCK_FILE:
+            busy.set()
+            go_on.wait(10)
+        real(source, target)
+
+    monkeypatch.setattr(old_data.os, "replace", slow)
     assert busy.wait(5)
-    started = time.monotonic()
-    m.app._clock.now()
-    assert time.monotonic() - started < 0.5
+    asked = threading.Thread(target=m.app._clock.now, daemon=True)
+    asked.start()
+    asked.join(1)
+    waited = asked.is_alive()
     go_on.set()
-    wait(lambda: data.looks)
-    assert entry(100) in data.history.read_text()  # it had to go on without that date, so everything is kept
+    assert not waited
 
 
 def test_the_window_shows_the_history_around_damaged_lines(data):

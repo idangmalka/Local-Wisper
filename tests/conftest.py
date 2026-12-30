@@ -147,6 +147,7 @@ def meetings(app, monkeypatch, tmp_path):
 
     clock.install(monkeypatch, meeting_module)
     clock.install(monkeypatch, old_data)
+    old_data.CLOCK_FILE.unlink(missing_ok=True)  # of the app above, by the real clock
     microphone_use, voices = MicrophoneUse(), Voices()
     microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))

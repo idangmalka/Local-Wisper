@@ -22,31 +22,32 @@ from .config import DATA_DIR
 log = logging.getLogger(__name__)
 
 LOOK_EVERY = 3600.0  # seconds
-# {"last": the date of the last look, "wait": seconds in which nothing may be deleted yet, "behind": the clock went back}
+# {"last": the last date, "gaps": [[when, seconds that the app could not account for], ...]}
 CLOCK_FILE = DATA_DIR / "clock.json"
 history_lock = threading.Lock()  # held while an entry is added, and for the moment in which the new history replaces the old
 _DAY = 86400.0
 KEEP = 90 * _DAY + 26 * 3600  # what the app wrote has no time zone, and two of those differ by at most 26 hours
-_AHEAD = 3 * _DAY  # how long the app can have been closed without any doubt about the date
+_CLOSED = 3 * _DAY  # how long the app can have been closed for that time to count
 _SLACK = 600.0  # seconds that the PC's clock may differ from the time that really went by
-_NAME_DATE = re.compile(r"\d{8}-\d{6}-\d{6}(?=-)")
+_NAME_DATE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9]{6}(?=-)")
 
 
 class Clock:
-    """Says what is too old, unless the PC's clock may be wrong. Every jump of the clock starts a wait in which nothing is
-    deleted, and which goes on after a restart. If the clock was behind, what was made then looks older than it is: so the
-    wait is as long as things are kept, and by then it is really that old. Time in which the app was closed counts too. But
-    after days of that, as after a holiday, the app has to run for a day first: its clock may be ahead. And if the clock
-    went back before, those days can be the moment that it was put right, which is a jump as well."""
+    """Says what is too old, also if the PC's clock was wrong. Time that the app can't account for never counts as age: a jump
+    of the clock, or days in which the app was closed, as those look the same as a clock that was put right. So what was
+    made before such a gap has to look older by the size of the gap, until 90 days that do count have gone by since."""
 
     def __init__(self, history: Path) -> None:
-        self._history = history
-        self._lock = threading.Lock()  # for everything below. Sound that comes in waits for it, so it is never held for long
-        self._last = 0.0  # what the PC's clock said last (seconds since 1970)
-        self._gap: float | None = None  # the same less time.monotonic(): it changes when the clock jumps. None: not read yet
-        self._behind = False  # the clock went back, and was not put forward again since then
-        self._wait = 0.0  # seconds that the app still has to run before something may be deleted...
-        self._counted = 0.0  # ...at this moment of time.monotonic()
+        """Before anything gets a date: a first entry with a wrong date must not be all that says what the last date was."""
+        self._lock = threading.Lock()  # for everything below. Sound that comes in waits for it, so no file is used under it
+        self._saving = threading.Lock()  # taken before _lock, if both
+        last, self._gaps = _read_clock(history)  # gaps: (when, seconds), by what the PC's clock says now
+        self._last, running = time.time(), time.monotonic()  # what the PC's clock said last (seconds since 1970)...
+        self._ahead = self._last - running  # ...and how far it is ahead of time.monotonic(): it changes when the clock jumps
+        self._jumped = False  # since the last limit()
+        if not -_SLACK <= self._last - last <= _CLOSED:
+            self._add_gap(self._last - last)
+        self._save()
 
     def now(self) -> float:
         """The time (seconds since 1970) for something that gets a date now."""
@@ -55,77 +56,70 @@ class Clock:
         return now
 
     def check(self, date: float, running: float) -> None:
-        """Something gets this date, of when time.monotonic() was `running`. A jump of the clock is saved first. Whatever
-        goes wrong here, the words or the sound that get the date are not lost."""
+        """Something gets this date, of when time.monotonic() was `running`. A jump of the clock is saved first."""
         with self._lock:
-            try:
-                if self._jumped(date, running, None):
-                    self._save()
-            except Exception:  # the clock may be behind, and nobody can say so later
-                self._wait, self._counted = KEEP, running
-                log.warning("Could not find out whether the PC's clock is right", exc_info=True)
+            jumped = self._look(date, running)
+        if jumped:
+            self._save()
 
-    def in_doubt(self) -> bool:
+    def jumped(self) -> bool:
         """Whether the clock jumped since limit() said what is too old."""
         self.now()
-        return self._wait > 0
+        return self._jumped
 
     def limit(self) -> float | None:
-        """What was made before this moment (seconds since 1970) is too old. None if nothing may be deleted now. OSError if
-        that can't be found out."""
-        read = _read_clock(self._history) if self._gap is None else None  # not under the lock: a long history takes a while
+        """What was made before this moment (seconds since 1970) is too old. None if nothing may be deleted now."""
         with self._lock:
-            now, running = time.time(), time.monotonic()
-            self._jumped(now, running, read)
-            self._wait = max(0.0, self._wait - (running - self._counted))
-            self._counted = running
-            # If it can't be saved, the next start would know nothing of this.
-            return now - KEEP if self._save() and not self._wait else None
+            now = time.time()
+            self._look(now, time.monotonic())
+            self._jumped = False
+            self._gaps = [(when, seconds) for when, seconds in self._gaps if now - when < KEEP]
+            before = now - KEEP - sum(seconds for _, seconds in self._gaps)
+        return before if self._save() else None  # else the next start would know nothing of a gap
 
-    def _jumped(self, date: float, running: float, read: tuple[float, float, bool] | None) -> bool:
-        gap = date - running
-        if self._gap is None:
-            last, wait, self._behind = read or _read_clock(None) or (date, KEEP, False)
-            moved = date - last
-            jumped = moved < -_SLACK or moved > _AHEAD and self._behind
-            self._wait = max(self._wait, wait - moved, _DAY if moved > _AHEAD else min(wait, _DAY))
-            self._counted = running
-        else:
-            moved = gap - self._gap
-            jumped = abs(moved) > _SLACK
-        self._last, self._gap = date, gap
-        if jumped:
-            self._behind = moved < 0 or self._behind and moved <= _AHEAD
-            self._wait, self._counted = KEEP, running
-            log.info("The PC's clock jumped: nothing old is deleted for the next %d days", round(KEEP / _DAY))
-        return jumped
+    def _look(self, date: float, running: float) -> bool:
+        self._last, jump = date, date - running - self._ahead
+        if abs(jump) <= _SLACK:
+            return False
+        self._ahead += jump
+        self._add_gap(jump)
+        return True
+
+    def _add_gap(self, seconds: float) -> None:
+        """The others move along, so that this time does not count for them. It counts for nothing if the clock went back, but
+        to be safe that is a gap too."""
+        self._gaps = [(when + seconds, size) for when, size in self._gaps] + [(self._last, abs(seconds))]
+        self._jumped = True
+        log.info("%d days are not accounted for, so what is older than that is kept longer", round(abs(seconds) / _DAY))
 
     def _save(self) -> bool:
         partial = CLOCK_FILE.with_name(CLOCK_FILE.name + ".tmp")
+        with self._saving:
+            with self._lock:
+                content = json.dumps({"last": self._last, "gaps": self._gaps})
+            try:
+                partial.write_text(content, encoding="utf-8")
+                os.replace(partial, CLOCK_FILE)
+                return True
+            except OSError:
+                log.warning("Could not save the last date", exc_info=True)
+                return False
+
+
+def _read_clock(history: Path) -> tuple[float, list[tuple[float, float]]]:
+    """The last date and the gaps. If nothing says what the last date was, it is 1970: a gap larger than any age."""
+    try:
         try:
-            partial.write_text(json.dumps({"last": self._last, "wait": self._wait, "behind": self._behind}), encoding="utf-8")
-            os.replace(partial, CLOCK_FILE)
-            return True
-        except OSError:
-            log.warning("Could not save the date of this look", exc_info=True)
-            return False
-
-
-def _read_clock(history: Path | None) -> tuple[float, float, bool] | None:
-    """The last date, the wait, and whether the clock went back. None if nothing says so: then it may be behind just now."""
-    try:
-        content = CLOCK_FILE.read_bytes()
-    except FileNotFoundError:  # the very first look: the app was last used when the newest entry was made
-        dates = [made for line in _lines(history) if (made := _entry_date(line)) is not None] if history else []
-        return (max(dates), 0.0, False) if dates else None
-    try:
-        read = json.loads(content)
-        if _is_time(read["last"]) and _is_time(read["wait"]) and type(read["behind"]) is bool:
-            return read["last"], read["wait"], read["behind"]
-    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
-        pass
-    log.warning("The file about the clock is damaged")
-    return None
+            read = json.loads(CLOCK_FILE.read_bytes())
+        except FileNotFoundError:  # the very first start: the app was last used when the newest entry was made
+            return max([made for line in _lines(history) if (made := _entry_date(line)) is not None], default=0.0), []
+        gaps = [(when, seconds) for when, seconds in read["gaps"]]
+        if all(map(_is_time, [read["last"], *(number for gap in gaps for number in gap)])):
+            return read["last"], gaps
+        log.warning("The file about the clock is damaged")
+    except Exception:  # whatever it is, the app has to start
+        log.warning("Could not read what the last date was", exc_info=True)
+    return 0.0, []
 
 
 def _is_time(value: object) -> bool:

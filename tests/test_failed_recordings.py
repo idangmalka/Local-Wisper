@@ -35,6 +35,7 @@ def after_a_crash(app):
     new._load_unfinished()
     threading.Thread(target=new._worker, daemon=True).start()
     wait(lambda: new.stt.watched)
+    new._looked.set()  # nothing is old
     return new
 
 
@@ -98,6 +99,7 @@ def test_a_failed_recording_is_offered_again_after_a_crash(app, ask):
     new = after_a_crash(app)
     [job] = new._failed
     assert job.ask == ask and np.array_equal(job.samples, TONE)
+    wait(lambda: new.overlay.state == "notice")
     [notice] = [args for name, args, _ in new.overlay.calls if name == "notice"]
     assert notice[1:] == ("1 recording is waiting", "right-click the tray icon")
     new._retry(everything=True)

@@ -97,6 +97,7 @@ class App:
         self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
         self._over = threading.Event()  # set by Quit: nothing old is deleted after it
+        self._looked = threading.Event()  # what was too old at the start is gone
         self._clock = old_data.Clock(HISTORY_FILE)
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
@@ -427,10 +428,8 @@ class App:
         its own, shorter limit."""
         try:
             self.stt.prepare()
-            if self._failed:
-                count = len(self._failed)
-                self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
-                           "right-click the tray icon", seconds=6)
+            if self._failed:  # on its own thread: the watch below must not wait
+                threading.Thread(target=self._tell_waiting, name="recordings waiting", daemon=True).start()
             else:
                 self._show()
         except Closing:
@@ -444,6 +443,14 @@ class App:
         except Exception:
             log.exception("Speech engine check failed")
         self.stt.watch()
+
+    def _tell_waiting(self) -> None:
+        self._looked.wait(10)  # else it could count what is being deleted
+        if count := len(self._failed):
+            self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
+                       "right-click the tray icon", seconds=6)
+        else:
+            self._show()
 
     def _worker(self) -> None:
         threading.Thread(target=self._prepare, name="speech watch", daemon=True).start()
@@ -617,20 +624,17 @@ class App:
         """At the start, and then every hour that the PC is on: so also soon after it slept."""
         while True:
             self._delete_old()
+            self._looked.set()
             if self._over.wait(old_data.LOOK_EVERY):
                 return
 
     def _delete_old(self) -> None:
-        try:
-            before = self._clock.limit()
-        except Exception:
-            log.exception("Could not find out what is too old, so nothing is deleted")
-            return
+        before = self._clock.limit()
         if before is None:
             return
 
         def stop() -> bool:
-            return self._over.is_set() or self._clock.in_doubt()
+            return self._over.is_set() or self._clock.jumped()
 
         for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
                              ("failed recordings", self._delete_old_recordings),
@@ -660,8 +664,8 @@ class App:
                 if not self._failed:
                     self.overlay.forget_retry()
             with self._disk:  # the pipeline may be saving this very one
-                if job.file:
-                    unfinished.forget_when_free(job.file)
+                if job.file:  # if it is in use, the next look does it
+                    unfinished.forget(job.file, stop=stop)
             count += 1
             files = [path for path in files if not job.file or path.stem != job.file.stem]
         if count:
@@ -673,7 +677,7 @@ class App:
         for path in sorted({path.with_suffix(".wav") for path in files if path.stem not in in_use}):
             if stop():
                 break
-            count += unfinished.forget(path)
+            count += unfinished.forget(path, stop=stop)
         return count
 
     # --- meeting notes ---

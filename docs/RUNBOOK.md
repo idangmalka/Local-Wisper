@@ -73,10 +73,15 @@ that arrives.
 
 ### Updating
 
-**Tell the owner before the first update to a version that deletes old data (#18), and get their yes.** Its first run
-deletes everything that is already older than 90 days: entries of the history, failed recordings and failed pieces of
-meetings. That can't be undone in the app. Only the copy from step 2 still has them. [What is deleted, and by which
-date](HOW-IT-WORKS.md#what-is-deleted-after-90-days).
+**Tell the owner before the first update to a version that deletes old data (#18), and get their yes.** Its first run can
+delete old entries of the history, failed recordings and failed pieces of meetings within a second. That can't be undone in
+the app. Only the copy from step 2 still has them. [What is deleted, and by which
+date](HOW-IT-WORKS.md#what-is-deleted-after-90-days). How much goes at once depends on the newest entry of the history:
+
+- **At most 3 days old:** everything older than 90 days (and 26 hours) goes at once.
+- **Older, say 5 days:** those 5 days don't count yet. What is older than 95 days goes at once, and the rest as it gets
+  that old, or after 90 days at the latest.
+- **No history, or no date in it that can be read:** nothing goes for the first 90 days.
 
 1. Close the running copy as above. Dictation is away from here until step 4.
 2. Copy the program and the shared files, on this computer only, into new folders each time. This also prints the

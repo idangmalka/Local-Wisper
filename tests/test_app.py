@@ -119,6 +119,7 @@ def test_what_is_unfinished_at_quit_is_there_after_a_restart(app, monkeypatch):
     assert [job.ask for job in new._failed] == [False, False, True]
     assert all(np.array_equal(job.samples, TONE) for job in new._failed)
     threading.Thread(target=new._worker, daemon=True).start()
+    new._looked.set()  # nothing is old
     wait(lambda: new.overlay.state == "notice")
     new._retry(everything=True)
     wait(lambda: len(new.deliverer.done) == 3)

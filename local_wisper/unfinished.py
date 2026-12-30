@@ -16,6 +16,7 @@ import time
 import wave
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -26,7 +27,7 @@ from .config import DATA_DIR
 log = logging.getLogger(__name__)
 
 FOLDER = DATA_DIR / "unfinished"
-NAME = re.compile(r"\d{8}-\d{6}-\d{6}-(?:ask|dictate)\.(?:wav|tmp|gone)")  # of all files that the app makes there
+NAME = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9]{6}-(?:ask|dictate)\.(?:wav|tmp|gone)")  # of all files that the app makes there
 
 
 def file_for(ask: bool, made_at: float) -> Path:
@@ -112,12 +113,15 @@ def _read(path: Path) -> np.ndarray:
     return np.frombuffer(sound[:len(sound) // 2 * 2], dtype=np.int16)  # a cut-off file can end half way a sample
 
 
-def forget(path: Path, wait: float = 0.0) -> bool:
-    """Delete all there is of it, the marker last. False if that is not possible within `wait` seconds, mostly because another program has it open."""
+def forget(path: Path, wait: float = 0.0, stop: Callable[[], bool] = lambda: False) -> bool:
+    """Delete all there is of it, the marker last. False if that is not possible within `wait` seconds, mostly because
+    another program has it open, or if stop() says so before all is gone."""
     deadline = time.monotonic() + wait
     while True:
         try:
             for suffix in (".tmp", ".wav", ".gone"):
+                if stop():
+                    return False
                 path.with_suffix(suffix).unlink(missing_ok=True)
             return True
         except OSError:

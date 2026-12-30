@@ -28,10 +28,11 @@ from .config import DATA_DIR
 log = logging.getLogger(__name__)
 
 FOLDER = DATA_DIR / "unfinished-meetings"  # not in "unfinished": those are pasted where the cursor is
-CODE = r"\d{8}-\d{6}-\d{6}-(?:me|others)"
+CODE = r"[0-9]{8}-[0-9]{6}-[0-9]{6}-(?:me|others)"
 _NAME = re.compile(rf"({CODE}) (.+)\.wav")
 # Of all files that the app makes there: the second meeting of a minute has the number 2.
-NAME = re.compile(rf"{CODE} (\d{{4}}-\d\d-\d\d \d{{4}})(?: \((?:[2-9]|[1-9]\d+)\))? meeting\.md\.(?:wav|tmp)")
+NAME = re.compile(rf"{CODE} ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}} [0-9]{{4}})(?: \((?:[2-9]|[1-9][0-9]+)\))?"
+                  r" meeting\.md\.(?:wav|tmp)")
 _EMPTY = to_wav(np.zeros(0, dtype=np.int16))  # what every sound file begins with, but for the two sizes in it
 
 

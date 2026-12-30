@@ -306,7 +306,8 @@ class SavedMeetings:
     def _delete_written(self) -> None:
         """Delete the sounds whose words are in a transcript, as the files on the disk say."""
         for piece in failed_pieces(self._cfg, fresh=True).written:
-            pieces.forget(piece)
+            if pieces.is_ours(piece.path.name):
+                pieces.forget(piece)
 
     def delete_old_pieces(self, before: float, stop: Callable[[], bool]) -> int:
         """Delete the sound of pieces that began before this moment, also if no transcript says anything of them. None
