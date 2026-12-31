@@ -369,9 +369,12 @@ class Overlay:
         self._fresh_text = True  # the next live text belongs to a new recording
         self._meeting_started: float | None = None
         self._meeting_lost = ""  # the side of the meeting that is not being recorded
+        self._meeting_warnings: list[tuple] = []  # segments of the errors that only matter during this meeting
         self._writing = False  # the notes of the last meeting
         self._offer = ""  # the app in a call that is being offered
-        self._offer_until = 0.0
+        self._offer_expired: Callable[[], None] | None = None  # to call when nobody answered it
+        self._offer_seconds = 0.0
+        self._offer_until = math.inf  # it only runs out while it is on the screen
         self._heard = False  # any sound yet in this recording
 
         # What is on the screen now
@@ -483,12 +486,20 @@ class Overlay:
                 self._rest()
         self._post(apply)
 
-    def error(self, message: str, retry: bool = False) -> None:
-        """A failure, shown a little longer and for as long as the mouse is on it."""
+    def error(self, message: str, retry: bool = False, detail: str = "", meeting: bool = False) -> None:
+        """A failure, shown a little longer and for as long as the mouse is on it. With `meeting` it goes away when
+        the meeting is over, also if it is still waiting for a dictation to end."""
         segs = (("icon", "error", look.RED), ("text", message, look.TEXT))
+        if detail:
+            segs += (("detail", detail, look.MUTED),)
         if retry:
             segs += (("button", "retry", "", "Retry"),)
-        self._post(lambda: self._tell("error", segs, _ERROR_SECONDS))
+
+        def apply() -> None:
+            if meeting:
+                self._meeting_warnings.append(segs)
+            self._tell("error", segs, _ERROR_SECONDS)
+        self._post(apply)
 
     def idle(self) -> None:
         """Nothing is going on any more. A message that is being shown still gets its full time."""
@@ -504,6 +515,11 @@ class Overlay:
         def apply() -> None:
             self._meeting_started = started
             self._meeting_lost = ""
+            if self._pending is not None and any(self._pending[1] is segs for segs in self._meeting_warnings):
+                self._pending = None
+            if self._state == "error" and any(self._message is segs for segs in self._meeting_warnings):
+                self._rest()
+            self._meeting_warnings.clear()
             self._writing = writing
             if started is not None:
                 self._offer = ""
@@ -513,12 +529,14 @@ class Overlay:
         """Say beside the clock, until the meeting ends, which side is not being recorded."""
         self._post(lambda: setattr(self, "_meeting_lost", text))
 
-    def offer(self, app: str, seconds: float = 20.0) -> None:
-        """Offer to take notes for a call that was just detected; it hides itself after a while."""
+    def offer(self, app: str, seconds: float = 20.0, on_expired: Callable[[], None] | None = None) -> None:
+        """Offer to take notes for a call that was just detected; it hides itself after that many seconds on the
+        screen, not while a dictation or a message is shown instead. Then on_expired is called, which must be quick."""
         def apply() -> None:
             if self._state == "idle" and not self._offer:
                 self._come_forward()
-            self._offer, self._offer_until = app, self._now + seconds
+            self._offer, self._offer_seconds, self._offer_until = app, seconds, math.inf
+            self._offer_expired = on_expired
         self._post(apply)
 
     def clear_offer(self) -> None:
@@ -920,11 +938,17 @@ class Overlay:
                 self._until = self._now + 0.5
             else:
                 self._rest()
-        if self._offer and self._now >= self._offer_until:
-            if self._state == "idle" and self._hovering():
+        if self._current_view() != "offer":
+            self._offer_until = math.inf  # the owner can't see it: it gets its whole time after this
+        elif self._offer_until == math.inf:
+            self._offer_until = self._now + self._offer_seconds
+        elif self._now >= self._offer_until:
+            if self._hovering():
                 self._offer_until = self._now + 0.5
             else:
                 self._offer = ""
+                if self._offer_expired:
+                    self._offer_expired()
 
     def _check_mouse(self) -> None:
         """Forget the mouse when the window shrank away from under it, which Windows does not always report."""

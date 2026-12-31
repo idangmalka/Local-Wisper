@@ -4,6 +4,7 @@ the language model write the final notes when it ends."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import queue
@@ -12,11 +13,11 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Any, Callable, Iterator, TextIO
 
 import numpy as np
 
-from .audio import SAMPLE_RATE
+from .audio import SAMPLE_RATE, plain_name
 from .brain import Brain
 from .config import DATA_DIR, Config
 from .stt import SpeechError, Transcriber
@@ -39,7 +40,10 @@ _GAPS = {"Me": "Your microphone was not recorded from {}, so what you said after
          # Without the speakers the microphone is no longer ignored while they play, so it can hear them.
          "Others": "The speakers were not recorded from {}, so the other side may be missing after that, "
                    "or be written down as \"Me\"."}
-_GAP = re.compile("|".join(re.escape(f"_{gap}_").replace(re.escape("{}"), r"\d\d:\d\d:\d\d") for gap in _GAPS.values()))
+# The same for another microphone than the chosen one, with its name. It is told in the same places.
+_INSTEAD = '"{}" was recorded, because the microphone chosen in Settings could not be used.'
+_GAP = re.compile("|".join(re.escape(f"_{said}_").replace(re.escape("{}"), value) for said, value in
+                           [*((gap, r"\d\d:\d\d:\d\d") for gap in _GAPS.values()), (_INSTEAD, ".+")]))
 _DATE = re.compile(r"_\d{4}-\d\d-\d\d \d\d:\d\d( · \d+ min)?_")
 
 
@@ -205,13 +209,40 @@ def meeting_context(meeting: dict, max_chars: int | None = None) -> str:
     return notes + "<transcript>\n" + ("\n".join(lines) or "(empty)") + "\n</transcript>"
 
 
+class _ChosenMicrophone:
+    """The microphone chosen in Settings, and the Windows default if that one does not open."""
+
+    def __init__(self, chosen: Any, find_default: Callable[[], Any], on_instead: Callable[[Any, Exception], None]) -> None:
+        """`chosen` is None if it is not connected. on_instead(default, why) is called once the default is recorded."""
+        self._chosen, self._find_default, self._on_instead = chosen, find_default, on_instead
+
+    @contextlib.contextmanager
+    def recorder(self, **options) -> Iterator[Any]:
+        with contextlib.ExitStack() as opened:
+            try:
+                if self._chosen is None:
+                    raise RuntimeError("Not connected")
+                recorder = opened.enter_context(self._chosen.recorder(**options))
+            except Exception as exc:
+                default = self._find_default()
+                if self._chosen is not None and default.id == self._chosen.id:
+                    raise
+                recorder = opened.enter_context(default.recorder(**options))
+                self._on_instead(default, exc)
+            yield recorder
+
+
 class MeetingRecorder:
     def __init__(self, cfg: Config, stt: Transcriber, brain: Brain,
                  on_done: Callable[[Path | None, str], None],
-                 on_lost: Callable[[str], None] = lambda label: None) -> None:
+                 on_lost: Callable[[str], None] = lambda label: None,
+                 on_instead: Callable[[str], None] = lambda name: None) -> None:
         """on_done(path, message) is called once the notes file is written (path None on failure).
-        on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on."""
+        on_lost(label) is called when "Me" or "Others" stops being recorded before the end. The other goes on.
+        on_instead(name) is called when this microphone is recorded because the one chosen in Settings can't be."""
         self._cfg, self._stt, self._brain, self._on_done, self._on_lost = cfg, stt, brain, on_done, on_lost
+        self._on_instead = on_instead
+        self.instead = ""  # name of the microphone that is recorded instead of the chosen one
         self.lost: dict[str, float] = {}  # "Me" or "Others" -> since when it is not recorded (epoch seconds)
         self._file_lock = threading.Lock()  # for adding to the file while the meeting goes on
         self._stop = threading.Event()
@@ -247,7 +278,7 @@ class MeetingRecorder:
         import soundcard as sc  # imported here: it initialises COM for the importing thread
 
         devices = {}
-        for label, find in (("Me", sc.default_microphone),
+        for label, find in (("Me", lambda: self._microphone(sc)),
                             ("Others", lambda: sc.get_microphone(sc.default_speaker().id, include_loopback=True))):
             try:
                 devices[label] = find()
@@ -272,6 +303,26 @@ class MeetingRecorder:
         if self._cfg.claude_enabled:
             threading.Thread(target=self._summarise_live, daemon=True).start()
         log.info("Meeting recording started: %s", self.path)
+
+    def _microphone(self, sc) -> Any:
+        """The one chosen in Settings, found like dictation finds it, or the Windows default."""
+        wanted, chosen = plain_name(self._cfg.microphone), None
+        if not wanted:
+            return sc.default_microphone()
+        # Not the library's own search: it minds capitals, guesses, and takes the last of two with the same name.
+        try:
+            devices = sc.all_microphones()
+        except Exception:  # Windows is just changing its devices
+            log.exception("Could not list the microphones")
+            devices = []
+        for device in devices:
+            with contextlib.suppress(Exception):  # it was disconnected just now, so its name can't be read
+                if wanted in plain_name(device.name):
+                    chosen = device
+                    break
+        if chosen is None:
+            sc.default_microphone()  # fails if there is none: then nothing can be recorded instead
+        return _ChosenMicrophone(chosen, sc.default_microphone, self._other_microphone)
 
     def stop(self, wait: bool = False) -> None:
         self.status = "writing"
@@ -327,14 +378,33 @@ class MeetingRecorder:
                     self._side_lost(label)
                 log.error("Meeting capture failed for %s", label, exc_info=exc)  # last: the disk may be slow
 
+    def _other_microphone(self, device: Any, why: Exception) -> None:
+        try:
+            self.instead = " ".join(device.name.split()) or "the Windows default"
+        except Exception:
+            log.exception("Could not read the name of the microphone")
+            self.instead = "the Windows default"
+
+        def tell() -> None:
+            self._tell(self._on_instead, self.instead, _INSTEAD.format(self.instead))
+            log.warning("The microphone chosen in Settings could not be used: %s", why)
+
+        # Not on this thread, which has to take the sound. The end of the meeting waits for it.
+        thread = threading.Thread(target=tell, daemon=True)
+        thread.start()
+        self._threads.append(thread)
+
     def _side_lost(self, label: str) -> None:
         self.lost[label] = when = time.time()
+        self._tell(self._on_lost, label, self._gap(label, when))
+
+    def _tell(self, callback: Callable[[str], None], what: str, sentence: str) -> None:
         try:
-            self._on_lost(label)  # first: the disk may be slow
+            callback(what)  # first: the disk may be slow
         except Exception:
-            log.exception("Could not tell that a side is not recorded")
+            log.exception("Could not tell what is not recorded")
         try:
-            self._append(f"_{self._gap(label, when)}_")
+            self._append(f"_{sentence}_")
         except Exception:  # everything is written again at the end
             log.exception("Could not add to the meeting file")
 
@@ -344,8 +414,9 @@ class MeetingRecorder:
 
     @property
     def missing(self) -> list[str]:
-        """What is not in this meeting, in the owner's words."""
-        return [self._gap(label, when) for label, when in list(self.lost.items())]
+        """What is not in this meeting, or not as chosen, in the owner's words."""
+        return [*([_INSTEAD.format(self.instead)] if self.instead else []),
+                *(self._gap(label, when) for label, when in list(self.lost.items()))]
 
     def _append(self, text: str) -> None:
         """Saved as we go, in case of a crash."""
@@ -506,7 +577,7 @@ class MeetingRecorder:
     def _finish(self) -> tuple[Path | None, str]:
         if not self.entries:
             self.path.unlink(missing_ok=True)
-            return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.lost), *self.missing])
+            return None, " ".join(["Meeting ended: no speech was captured" + "." * bool(self.missing), *self.missing])
         transcript = self._transcript()
         minutes = max(1, round((datetime.now() - self.started).total_seconds() / 60))
         title, body, message = "", "", "Meeting notes are ready"
