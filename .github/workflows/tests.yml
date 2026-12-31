@@ -1,0 +1,47 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request stops the older run. Every commit on main is tested.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: All tests (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash  # stops at the first error, also inside a pipe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.15"
+
+      - name: Install the locked dependencies
+        run: uv sync --locked
+
+      - name: Run all tests
+        run: uv run --no-sync pytest -ra --no-fold-skipped --durations=10 | tee "$RUNNER_TEMP/tests.txt"
+
+      # A green run must not hide a test that did not run: each one becomes a warning on the pull request.
+      # Without a result file the tests never started, and an earlier step is already red.
+      - name: Name the tests that did not run
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/tests.txt" ]; then
+            sed -nE 's/^(SKIPPED|XFAIL) .*/::warning title=Test did not run::&/p' "$RUNNER_TEMP/tests.txt"
+          fi
