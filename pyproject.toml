@@ -2,6 +2,7 @@
 name = "local-wisper"
 version = "0.1.0"
 description = "Hold a hotkey, speak, and get clean text at the cursor. Whisper runs on this computer; a model on your own Mac tidies the text."
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=1.0",

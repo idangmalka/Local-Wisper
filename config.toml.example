@@ -1,4 +1,5 @@
-# Local Wisper settings. Easiest to change in the window (tray icon > Settings), which restarts
+# Local Wisper settings. This is the example: copy it to config.toml, which is never in git, and change that one.
+# Easiest to change in the window (tray icon > Settings), which restarts
 # the app for you. After editing this file by hand, restart the app (tray icon > Quit, then start it again).
 
 [hotkey]
@@ -24,7 +25,7 @@ hebrew_model = "Whisper-Large-v3-Turbo-ivrit"
 [mac]
 # The model that tidies dictation, answers requests and writes meeting notes: LM Studio on your
 # Mac, over Tailscale. If LM Studio asks for a key, add it under Settings > Mac key.
-server = "https://idans-mac-studio.tail801509.ts.net"
+server = "https://my-mac.example.ts.net"
 model = "qwen/qwen3.5-4b"
 
 [claude]

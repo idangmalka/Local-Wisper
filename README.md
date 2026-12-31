@@ -41,6 +41,7 @@ In the project folder:
 
 ```powershell
 uv sync                          # install
+Copy-Item config.toml.example config.toml    # first time only: then put your Mac's address in it, under [mac]
 uv run local-wisper check        # test the speech engine and the Mac, and name the default microphone
 uv run local-wisper              # run in this console
 powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1            # or: run now and at every sign-in
@@ -50,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1 -Remove    # stop
 `startup.ps1` ends a running copy by force, so quit it from the tray icon first, or a recording still being
 worked on is lost. It also makes its own folder the one that starts at sign-in: run it only from the copy you use every day.
 
-Settings are in `config.toml`, which explains each one, and in the window. Keys are in `.env`, which is never in git:
+Settings are in `config.toml`, which explains each one, and in the window. Keys are in `.env`. Neither file is in git:
 `LM_STUDIO_API_KEY` if LM Studio asks for one, and `ANTHROPIC_API_KEY` only if Claude is the back-up.
 
 ## More
@@ -59,3 +60,7 @@ Settings are in `config.toml`, which explains each one, and in the window. Keys 
 - [docs/RUNBOOK.md](docs/RUNBOOK.md): test, update, go back, solve problems
 - [docs/adr/](docs/adr/): why some things are the way they are
 - [CLAUDE.md](CLAUDE.md): rules for agents
+
+## Licence
+
+[MIT](LICENSE).

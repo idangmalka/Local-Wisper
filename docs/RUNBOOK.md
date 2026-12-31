@@ -46,8 +46,8 @@ some with Windows' own voices.
 ## Release: update the daily copy
 
 The app this computer uses every day is in `C:\Users\idang\Apps\Local-Wisper`. It runs the `main` branch. An update
-changes only the program: history, dictionary, sounds and pill position are in `%LOCALAPPDATA%\LocalWisper`, and keys
-are in the folder's own `.env`, which is not in the repository.
+changes only the program: history, dictionary, sounds and pill position are in `%LOCALAPPDATA%\LocalWisper`, and settings
+and keys are in the folder's own `config.toml` and `.env`, which are not in the repository.
 
 Only one copy can run at a time: a second one closes itself. So the running one must really be gone before the other
 is started.
@@ -110,6 +110,9 @@ date](HOW-IT-WORKS.md#what-is-deleted-after-90-days). How much goes at once depe
    & {
    $ErrorActionPreference = 'Stop'
    Set-Location C:\Users\idang\Apps\Local-Wisper
+   $settings = [IO.File]::ReadAllBytes("$PWD\config.toml")
+   try {
+   if (git ls-files config.toml) { git checkout -- config.toml }    # only in versions that still had it in git
    if (git status --porcelain) { throw 'Files were changed here. Look at them first: git status' }
    git fetch origin
    if ($LASTEXITCODE) { throw 'The download failed.' }
@@ -117,14 +120,15 @@ date](HOW-IT-WORKS.md#what-is-deleted-after-90-days). How much goes at once depe
    if ($LASTEXITCODE) { throw 'Could not switch to main.' }
    git merge --ff-only origin/main
    if ($LASTEXITCODE) { throw 'main here is not the same as on GitHub.' }
+   } finally { [IO.File]::WriteAllBytes("$PWD\config.toml", $settings) }
    uv sync --locked
    if ($LASTEXITCODE) { throw 'The installation failed.' }
    }
    ```
 
-   "Files were changed here" is mostly `config.toml`, because the Settings page writes to it. Those are your own
-   settings. Note them down, undo them in that file, and run this step again. Put them back **before step 4**, above all
-   `enabled = false` under `[claude]`: without it, your words go to the Mac.
+   The first update from a version with `config.toml` in git deletes that file, so these lines put your own back. Check
+   **before step 4** that it is there and has your Mac's address, and `enabled = false` under `[claude]` if you had that:
+   without it, your words go to the Mac.
 
 4. Start it, now and at every sign-in:
 
@@ -138,7 +142,7 @@ date](HOW-IT-WORKS.md#what-is-deleted-after-90-days). How much goes at once depe
    ```powershell
    Set-Location C:\Users\idang\Apps\Local-Wisper
    git rev-parse HEAD origin/main    # two times the same
-   git status --porcelain            # nothing, or only config.toml with your own settings
+   git status --porcelain            # nothing
    ```
 
    Run the check from step 4 of closing again: every line must be of one copy (Windows shows two lines for it, one of
@@ -155,7 +159,9 @@ If something is wrong, go back with the steps below.
 2. Put the version from step 2 of the update back, and start it:
 
    ```powershell
+   $settings = [IO.File]::ReadAllBytes('C:\Users\idang\Apps\Local-Wisper\config.toml')
    git -C C:\Users\idang\Apps\Local-Wisper switch --detach <the version you kept>
+   [IO.File]::WriteAllBytes('C:\Users\idang\Apps\Local-Wisper\config.toml', $settings)    # an older version brings its own
    uv sync --locked --directory C:\Users\idang\Apps\Local-Wisper
    powershell -ExecutionPolicy Bypass -File C:\Users\idang\Apps\Local-Wisper\scripts\startup.ps1
    ```
