@@ -1,17 +1,19 @@
 """Settings from the window: checked, written with comments kept, keys never returned."""
 
-from local_wisper import settings
+from local_wisper import config, settings
+
+EXAMPLE = config.PROJECT_DIR / "config.toml.example"
 
 
 def test_the_shipped_config_is_valid_and_english():
-    values = settings.read_values()
+    values = settings.read_values(EXAMPLE)
     assert settings.validate(values)[1] == {}
     assert values["language"] == "en" and values["claude_backup"] is False
 
 
 def test_changes_keep_comments_and_everything_else(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text(settings.config_path().read_text(encoding="utf-8"), encoding="utf-8")
+    path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     values = settings.read_values(path)
     values.update(mac_model="other/model", microphone="AirPods")
     assert settings.write_values(values, path) and not settings.write_values(values, path)
@@ -26,9 +28,9 @@ def test_a_config_from_before_the_mac_still_loads(tmp_path):
 
 
 def test_bad_values_are_refused():
-    values = settings.read_values() | {"mac_server": "not an address", "microphone": "x" * 200}
+    values = settings.read_values(EXAMPLE) | {"mac_server": "not an address", "microphone": "x" * 200}
     assert set(settings.validate(values)[1]) == {"mac_server", "microphone"}
-    values = settings.read_values() | {"mac_model": ""}
+    values = settings.read_values(EXAMPLE) | {"mac_model": ""}
     assert "mac_model" in settings.validate(values)[1]
 
 

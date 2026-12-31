@@ -1,4 +1,5 @@
 .env
+config.toml
 .claude/
 .venv/
 __pycache__/
