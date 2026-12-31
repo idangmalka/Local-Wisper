@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import anthropic
 import httpx2
@@ -124,6 +124,8 @@ DEADLINE = 2.0  # seconds a dictation waits for the clean-up, plus 1 s per 250 c
 SECOND_LOOK = 1.0  # seconds a second look at a missed correction may take, within the time above
 WAKE_SECONDS = 1.5  # a model that needs longer than this to wake up is still being loaded
 LOADING_DEADLINE = 0.8  # then a dictation only waits this long, plus 1 s per 500 characters
+NOTES_SECONDS = 300.0  # how long the Mac, and then Claude, may take for one request for notes
+CONTEXT_SECONDS = 5.0  # and the Mac to say how much text its model takes
 MAX_REPLY = 6000  # tokens
 MOST_TEXT = 300_000  # characters of meetings sent at once, however much the model could take
 CHARS_PER_TOKEN = 3  # on the low side for English, so a request never turns out too long
@@ -344,16 +346,24 @@ class Brain:
         """Characters of meeting text that fit in one request, leaving space for instructions and answer."""
         if self._mac is None or not self._cfg.claude_enabled:
             return MOST_TEXT
-        context = self._mac.context()
+        # With a limit of its own: looking up the address and an answer that trickles in have none.
+        context, _error = _within(CONTEXT_SECONDS, lambda: (self._mac.context(), ""))
+        context = context or self._mac.known_context
         return min(MOST_TEXT, CHARS_PER_TOKEN * (context - min(context // 2, 6000)))
 
-    def meeting_notes(self, transcript: str, in_progress: bool = False) -> str | None:
-        """Notes for a transcript. One too long for the model is noted in parts, which are then merged."""
+    def meeting_notes(self, transcript: str, in_progress: bool = False,
+                      go_on: Callable[[], bool] = lambda: True) -> str | None:
+        """Notes for a transcript. One too long for the model is noted in parts, which are then merged.
+        go_on() is asked before every request. If it says no, the answer is None without a last_error."""
+        def ask(user: str) -> str | None:
+            self.last_error = None
+            return self._notes(user) if go_on() else None
+
         chunks = _chunks(transcript, self.room())
         if len(chunks) > 1:
             parts = []
             for i, chunk in enumerate(chunks, 1):
-                notes = self._notes(f"<transcript>\n{chunk}\n</transcript>\n\nThis is part {i} of {len(chunks)} "
+                notes = ask(f"<transcript>\n{chunk}\n</transcript>\n\nThis is part {i} of {len(chunks)} "
                                     "of one meeting. Write the notes for this part, keeping every decision, name, "
                                     "number and action item.")
                 if notes is None:
@@ -364,7 +374,7 @@ class Brain:
                 merged = []
                 for i in range(0, len(parts), 2):
                     pair = parts[i:i + 2]
-                    notes = self._notes(_merge_request(pair)) if len(pair) == 2 else pair[0]
+                    notes = ask(_merge_request(pair)) if len(pair) == 2 else pair[0]
                     if notes is None:
                         return None
                     merged.append(notes)
@@ -375,10 +385,11 @@ class Brain:
         if in_progress:
             user += ("\n\nThe meeting is still going on and this is the transcript so far. "
                      "Write the notes as they stand now; they will be rewritten as the meeting continues.")
-        return self._notes(user)
+        return ask(user)
 
     def _notes(self, user: str) -> str | None:
-        return self._run(NOTES_SYSTEM, [{"role": "user", "content": user}], effort="medium", timeout=300.0, stream=True)
+        return self._run(NOTES_SYSTEM, [{"role": "user", "content": user}], effort="medium", timeout=NOTES_SECONDS,
+                         stream=True)
 
     def ask_meeting(self, meeting: str, question: str, thread: list[tuple[str, str]] = ()) -> str | None:
         """Answer a question about one meeting; thread holds earlier (question, answer) pairs."""
@@ -431,13 +442,13 @@ def _api_error(exc: Exception) -> str:
     if isinstance(exc, anthropic.RateLimitError):
         return "Claude is busy"
     if isinstance(exc, anthropic.APIStatusError):
-        log.warning("Claude API error %s: %s", exc.status_code, exc.message)
+        log.warning("Claude API error %s: %s", exc.status_code, type(exc).__name__)  # the message may repeat the text
         return "Claude had a problem"
     if isinstance(exc, anthropic.APIConnectionError):
         return "No connection to Claude"
     if isinstance(exc, (anthropic.AnthropicError, TypeError)):  # TypeError: no credentials
         return NO_KEY
-    log.exception("Unexpected error from Claude")
+    log.error("Unexpected error from Claude: %s", type(exc).__name__)
     return "Claude had a problem"
 
 

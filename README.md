@@ -47,8 +47,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1            # or: 
 powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1 -Remove    # stop it and remove it from sign-in
 ```
 
-`startup.ps1` ends a running copy by force, so quit it from the tray icon first, or a recording can be lost. It also makes
-its own folder the one that starts at sign-in: run it only from the copy you use every day.
+`startup.ps1` ends a running copy by force, so quit it from the tray icon first, or a recording still being
+worked on is lost. It also makes its own folder the one that starts at sign-in: run it only from the copy you use every day.
 
 Settings are in `config.toml`, which explains each one, and in the window. Keys are in `.env`, which is never in git:
 `LM_STUDIO_API_KEY` if LM Studio asks for one, and `ANTHROPIC_API_KEY` only if Claude is the back-up.

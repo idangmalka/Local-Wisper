@@ -48,14 +48,23 @@
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   header { padding: 22px 30px 16px; display: flex; align-items: flex-start; gap: 16px; }
-  header h1 { margin: 0; font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
+  header h1 { overflow-wrap: anywhere; margin: 0; font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
   header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
   header .grow { flex: 1; min-width: 0; }
   .ghost { border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; font-size: 14px; background: var(--panel); }
+  header .ghost { white-space: nowrap; }
   .ghost:hover { background: var(--hover); }
+  .gap { margin: 0 30px 16px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+         background: color-mix(in srgb, var(--red) 12%, transparent); }
+  .gap:empty { margin: 0; padding: 0; background: none; }  /* not hidden: a screen reader would miss the first message */
+  .pieces { margin: 0 30px 16px; padding: 8px 14px; border-radius: 10px; font-size: 14px; background: var(--accent-soft);
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .pieces:has(#piecesMsg:empty) { margin: 0; padding: 0; }  /* not hidden: a screen reader would miss the first message */
+  .pieces #piecesMsg { flex: 1 1 260px; color: inherit; }
+  .pieces:has(.bad) { background: color-mix(in srgb, var(--red) 12%, transparent); }
   .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 18px; padding: 0 30px 26px; }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
+  @media (max-width: 900px) { header { flex-wrap: wrap; gap: 10px; } header .grow { flex: 1 0 100%; } .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
             display: flex; flex-direction: column; min-height: 0; }
   section > h2 { margin: 0; padding: 14px 20px 10px; font-size: 13px; font-weight: 600; color: var(--muted);
@@ -77,6 +86,8 @@
   .line.new { animation: rise .35s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
+  .again { padding: 0 20px 10px; font-size: 14px; }
+  .again:empty { padding: 0; }  /* not hidden: a screen reader would miss the first message */
   .notes h3 { font-size: 15px; margin: 20px 0 6px; font-weight: 650; }
   .notes h3:first-child { margin-top: 6px; }
   .notes p { margin: 0 0 8px; }
@@ -143,7 +154,7 @@
   .msg.bad { color: var(--red); }
   .msg.good { color: #1f9d55; }
   .primary.small { padding: 7px 14px; font-size: 14px; }
-  .ghost:disabled, .primary:disabled { opacity: .55; cursor: default; }
+  .ghost:disabled, .ghost[aria-disabled=true], .primary:disabled { opacity: .55; cursor: default; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; border-radius: 999px; padding: 2px 10px; }
   .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .pill.ok { color: #1f9d55; background: rgba(31,157,85,.12); }
@@ -226,7 +237,11 @@ let shown = null;           // what the main pane currently renders
 
 const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = (epoch) => new Date(epoch * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const elapsed = (start) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - start)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+const elapsed = (seconds) => { const s = Math.floor(seconds); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+
+const countOf = (pieces) => `${pieces} piece${pieces === 1 ? "" : "s"}`;
+const notWritten = (pieces) => (pieces ? `${countOf(pieces)} of this meeting ${pieces === 1 ? "is" : "are"} not written down. The sound is kept.` : "");
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };   // else a screen reader says it again
 
 // Minimal Markdown for the notes: headings, bullets, checkboxes, bold.
 function markdown(md) {
@@ -293,12 +308,12 @@ function renderNav() {
   if (state.live) {
     html += `<div class="group">Now</div><button class="item${selected === "live" ? " on" : ""}" data-id="live">
       <b><span class="dot"></span>${esc(titleOf(state.live.notes) || "Live meeting")}</b>
-      <small>${state.live.status === "writing" ? "Writing notes…" : "Recording · " + elapsed(state.live.started)}</small></button>`;
+      <small>${state.live.status === "writing" ? "Writing notes…" : "Recording · " + elapsed(state.live.seconds)}</small></button>`;
   }
   const past = state.meetings.filter((m) => !state.live || m.id !== state.live.id);
   if (past.length) html += `<div class="group">Meetings</div>`;
   for (const m of past) {
-    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${day(m.when)}</small></button>`;
+    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${writingAgain(m.id) ? "Writing notes…" : tryingPieces(m.id) ? "Trying missing pieces…" : day(m.when) + (m.pieces ? ` · ${countOf(m.pieces)} missing` : "")}</small></button>`;
   }
   $("#nav").innerHTML = html;
   $("#historyBtn").classList.toggle("on", selected === "history");
@@ -312,9 +327,12 @@ function renderNav() {
 
 function meetingShell(title, sub, actions, id) {
   $("#main").innerHTML = `<header><div class="grow"><h1 id="title" dir="auto">${esc(title)}</h1><p id="sub">${sub}</p></div>${actions}</header>
+    <div class="gap" id="gap" role="status"></div>
+    <div class="pieces" id="pieces"><span class="msg" id="piecesMsg" role="status"></span>${id === (state.live || {}).id ? "" : '<button class="ghost" id="tryPieces" hidden></button>'}</div>
     <div class="cols">
       <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
       <section><h2>Notes <span id="notesState"></span></h2>
+        <div class="again msg" id="againMsg" role="status"></div>
         <div class="scroll" id="notesBox"><div class="notes" id="notes" dir="auto"></div><div id="thread"></div></div>
         <form class="askbar" id="askForm"><input id="askInput" placeholder="Ask about this meeting…" autocomplete="off" maxlength="2000">
           <button class="ghost">Ask</button></form></section>
@@ -427,7 +445,10 @@ function renderLive(fresh) {
   if (!liveEntries.length) $("#transcript").innerHTML = `<div class="empty">Listening… words appear here a few seconds after they are spoken.</div>`;
   else if ($("#transcript .empty")) $("#transcript").innerHTML = all();
   $("#title").textContent = titleOf(live.notes) || "Live meeting";
-  $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.started)}`;
+  $("#sub").innerHTML = live.status === "writing" ? "Writing the final notes…" : `<span class="dot"></span>Recording · ${elapsed(live.seconds)}`;
+  const gap = live.missing.length ? live.missing.join(" ") + (live.status === "recording" ? " To record it again, stop this meeting and start a new one." : "") : "";
+  if ($("#gap").textContent !== gap) $("#gap").textContent = gap;
+  setText($("#piecesMsg"), [notWritten(live.pieces), live.pieces && "You can try again when the meeting is over.", live.lost].filter(Boolean).join(" "));
   $("#count").textContent = liveEntries.length ? `${liveEntries.length} segments` : "";
   $("#notesState").textContent = live.status === "writing" ? "finalising…" : live.notes ? "updates as you go" : "";
   const notes = live.notes ? markdown(live.notes)
@@ -435,16 +456,117 @@ function renderLive(fresh) {
   if ($("#notes").dataset.src !== live.notes) { $("#notes").innerHTML = notes; $("#notes").dataset.src = live.notes; }
 }
 
+// --- writing the notes of a saved meeting again ---
+
+let again = {};   // the meeting on the page: { id, notes, saved: version of the file that is shown, linesOf: the same for the transcript, seen: job seen at work, asking, refused }
+let paint = 0;    // goes up with every meeting that is put on the page, so that a late answer never ends up on another one
+const jobOf = (id) => (state.notesAgain && state.notesAgain.id === id ? state.notesAgain : null);
+const writingAgain = (id) => (jobOf(id) || {}).status === "writing";
+
+function showSaved(m) {
+  if (again.saved !== undefined) $("#copy").textContent = "Copy notes";   // what was copied is not these
+  again.notes = m.notes; again.saved = m.saved; again.pieces = m.pieces;
+  $("#title").textContent = m.title;
+  $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
+  $("#gap").textContent = m.missing.join(" ");
+  if ($("#transcript .rename")) return;   // a name is being typed: the lines come after it
+  again.linesOf = m.saved;
+  const box = $("#transcript"), top = box.scrollTop;
+  box.innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
+  box.scrollTop = top;
+  $("#count").textContent = `${m.entries.length} segments`;
+}
+
+// The file, or how many pieces can be tried again, changed since it was read: by the app, another window or another program.
+async function refresh(id) {
+  const page = again, listed = state.meetings.find((m) => m.id === id);
+  if (!listed || page.reading || (listed.saved === page.saved && listed.pieces === page.pieces && (page.linesOf === page.saved || $("#transcript .rename")))) return;
+  page.reading = true;
+  const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`).catch(() => ({ error: true }));
+  page.reading = false;
+  if (again !== page || shown !== id || m.error) return;   // tried again with the next answer
+  showSaved(m);
+  showAgain(id);
+}
+
+// --- pieces that could not be written down ---
+
+const piecesOf = (id) => (state.piecesAgain && state.piecesAgain.id === id ? state.piecesAgain : null);
+const tryingPieces = (id) => (piecesOf(id) || {}).status === "trying";
+
+// The line and the button, from what the app last said. It goes on in the app, also with the window closed.
+function showPieces(id) {
+  const listed = state.meetings.find((m) => m.id === id), left = listed ? listed.pieces : again.pieces;
+  const job = piecesOf(id) || {}, busy = again.askingPieces || job.status === "trying";
+  if (job.status === "trying") again.seenPieces = job.number;
+  const result = job.status === "done" && again.seenPieces === job.number ? job.message : "";
+  const bad = !busy && (again.refusedPieces || (job.left ? result : ""));
+  const line = $("#piecesMsg"), button = $("#tryPieces");
+  line.className = `msg${bad ? " bad" : result && !busy ? " good" : ""}`;
+  setText(line, busy ? "Writing down the missing pieces. A dictation goes first." : bad || result || notWritten(left));
+  button.hidden = !busy && !left;
+  button.setAttribute("aria-disabled", !!busy);   // not "disabled": that takes the keyboard away from it
+  setText(button, !busy ? "Try again" : job.status === "trying" ? `Piece ${job.at} of ${job.total}…` : "Trying…");
+}
+
+async function tryPieces(id) {
+  const page = again;
+  if (page.askingPieces || tryingPieces(id)) return;
+  page.askingPieces = true; page.refusedPieces = "";
+  showPieces(id);
+  const r = await send("/api/meeting/pieces", { id }).catch(() => ({ status: 0, data: { error: "Could not reach Local Wisper." } }));
+  if (r.status !== 200) page.refusedPieces = r.data.error || "The pieces could not be tried again.";
+  else {
+    const next = await api("/api/state?since=1000000000").catch(() => null);   // it may be done already
+    if (next) state = { ...state, meetings: next.meetings, piecesAgain: next.piecesAgain };
+    page.seenPieces = (piecesOf(id) || {}).number;
+  }
+  page.askingPieces = false;
+  if (again === page && shown === id) { showPieces(id); refresh(id); }
+  renderNav();
+}
+
+// The button and the line about it, from what the app last said. It goes on in the app, also with the window closed.
+function showAgain(id) {
+  const job = jobOf(id) || {}, busy = again.asking || job.status === "writing";
+  if (job.status === "writing") again.seen = job.number;
+  const button = $("#again"), text = busy ? "Writing notes…" : again.notes ? "Write notes again" : "Write notes";
+  button.disabled = busy;
+  if (button.textContent !== text) button.textContent = text;
+  const bad = !busy && (again.refused || (job.status === "failed" ? job.message : ""));
+  const said = busy ? "Writing the notes from the transcript. This can take a few minutes." : bad || (job.status === "done" && again.seen === job.number ? "The new notes are ready." : "");
+  const line = $("#againMsg");
+  line.className = `again msg${bad ? " bad" : said && !busy ? " good" : ""}`;
+  if (line.textContent !== said) line.textContent = said;
+}
+
+async function writeAgain(id) {
+  const page = again;
+  if (page.asking || writingAgain(id)) return;
+  page.asking = true; page.refused = "";
+  showAgain(id);
+  const r = await send("/api/meeting/notes", { id }).catch(() => ({ status: 0, data: { error: "Could not reach Local Wisper." } }));
+  if (r.status !== 200) page.refused = r.data.error || "The notes could not be written.";
+  else state = { ...state, ...(await api("/api/state?since=1000000000").then((s) => ({ notesAgain: s.notesAgain })).catch(() => ({}))) };
+  page.asking = false;
+  if (again === page && shown === id) showAgain(id);
+  renderNav();
+}
+
 async function renderMeeting(id) {
   shown = id;
+  const turn = ++paint;
   const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`);
-  if (shown !== id) return;
+  if (shown !== id || turn !== paint) return;
   if (m.error) { selected = null; shown = null; return renderMain([]); }
-  meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
-  $("#transcript").innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
-  $("#count").textContent = `${m.entries.length} segments`;
-  $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
-  $("#copy").onclick = () => { navigator.clipboard.writeText(m.notes); $("#copy").textContent = "Copied"; };
+  meetingShell(m.title, day(m.when), `<button class="ghost" id="again" title="Replaces the title and the notes. The transcript stays as it is."></button><button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
+  again = { id };
+  showSaved(m);
+  showAgain(id);
+  showPieces(id);
+  $("#again").onclick = () => writeAgain(id);
+  $("#tryPieces").onclick = () => tryPieces(id);
+  $("#copy").onclick = () => { navigator.clipboard.writeText(again.notes); $("#copy").textContent = "Copied"; };
   $("#file").onclick = () => api(`/api/open?id=${encodeURIComponent(id)}`, "POST");
 }
 
@@ -455,7 +577,7 @@ async function renderHistory() {
   const cards = items.map((h, i) => `<div class="card"><div class="meta"><span>${esc(new Date(h.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</span>
       ${h.mode === "ask" ? '<span class="tag">Ask</span>' : ""}<button data-i="${i}">Copy</button></div>
       <div class="out" dir="auto">${esc(h.pasted)}</div>${h.heard !== h.pasted ? `<div class="said" dir="auto">You said: ${esc(h.heard)}</div>` : ""}</div>`).join("");
-  $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer.</p></div></header>
+  $("#main").innerHTML = `<header><div class="grow"><h1>Dictation history</h1><p>Stored only on this computer, for 90 days.</p></div></header>
     <div class="cols" style="grid-template-columns:1fr"><section><div class="scroll" id="hist">${cards || '<div class="empty">Nothing dictated yet. Hold your hotkey and speak.</div>'}</div></section></div>`;
   $("#hist").onclick = (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { navigator.clipboard.writeText(items[i].pasted); ev.target.textContent = "Copied"; } };
 }
@@ -469,7 +591,7 @@ function renderMain(fresh) {
   if (selected === "history") { if (shown !== "history") renderHistory(); return; }
   if (selected === "settings") { if (shown !== "settings") renderSettings(); return; }
   if (selected === "dictionary") { if (shown !== "dictionary") renderDictionary(); return; }
-  if (selected) { if (shown !== selected) renderMeeting(selected); return; }
+  if (selected) { if (shown !== selected) renderMeeting(selected); else if (again.id === selected && $("#again")) { showAgain(selected); showPieces(selected); refresh(selected); } return; }
   if (shown !== "welcome") {
     shown = "welcome";
     $("#main").innerHTML = `<div class="welcome"><h1>No meetings yet</h1><p>Start a meeting and the transcript and a running summary appear here while people talk. Your microphone and your speakers are both recorded.</p></div>`;

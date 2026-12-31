@@ -21,12 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
-from . import dictionary, lmstudio, settings
+from . import dictionary, lmstudio, old_data, settings
 from .brain import Brain
 from .config import HISTORY_FILE
 from .keys import KEY_NAMES
-from .meeting import check_speaker_name, list_meetings, load_meeting, rename_speaker
+from .meeting import check_speaker_name, list_meetings, load_meeting, lost_pieces
 from .meeting_qa import ask_all, ask_one
+from .saved_meetings import Busy
 
 if TYPE_CHECKING:
     from .app import App
@@ -106,6 +107,10 @@ class Hub:
         """True if a page has polled within the last few seconds."""
         return time.monotonic() - self._last_poll < 4.0
 
+    def asked_since(self, moment: float) -> bool:
+        """Whether a page asked how things are after this moment (of time.monotonic())."""
+        return self._last_poll > moment
+
     def open(self, meeting_id: str = "") -> None:
         url = f"http://127.0.0.1:{self.port}/" + (f"#{meeting_id}" if meeting_id else "")
         for edge in _EDGE:
@@ -119,32 +124,33 @@ class Hub:
     def _state(self, since: int) -> dict:
         self._last_poll = time.monotonic()
         meeting = self._app.meeting
+        saved = self._app.saved_meetings  # before the list: if a job is done, the list has what came of it
+        notes_again, pieces_again = saved.job, saved.pieces_job
         live = None
         if meeting is not None:
             entries = meeting.entries[since:]
             live = {
                 "id": meeting.id,
-                "started": meeting.started.timestamp(),
+                "seconds": meeting.seconds,
                 "status": meeting.status,
                 "total": since + len(entries),
-                "entries": [{"when": when, "who": who, "text": text} for when, who, text in entries],
+                "entries": [{"when": when.shown, "who": who, "text": text} for when, who, text in entries],
                 "notes": meeting.notes,
+                "missing": meeting.missing,
+                "pieces": meeting.kept_pieces,
+                "lost": lost_pieces(meeting.lost_pieces) if meeting.lost_pieces else "",
                 "aliases": dict(meeting.aliases),
             }
         return {"live": live, "meetings": list_meetings(self._app.cfg),
-                "claude": self._app.cfg.claude_enabled, "lastFinished": self._app.last_meeting_id}
+                "claude": self._app.cfg.claude_enabled, "notesAgain": notes_again, "piecesAgain": pieces_again,
+                "lastFinished": self._app.last_meeting_id}
 
     @staticmethod
     def _history() -> list[dict]:
         if not HISTORY_FILE.exists():
             return []
-        items = []
-        for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines()[-300:]:
-            try:
-                items.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-        return items[::-1]
+        items = [old_data.read_entry(line) for line in HISTORY_FILE.read_bytes().splitlines()[-300:]]
+        return [item for item in reversed(items) if item is not None]
 
     # --- settings and dictionary pages ---
 
@@ -159,16 +165,15 @@ class Hub:
             values, errors = settings.validate(body.get("values") if isinstance(body, dict) else None)
             if errors:
                 return 400, {"error": "Some settings need fixing.", "errors": errors}
-            if self._app.meeting is not None:
-                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save."}
             try:
-                changed = settings.write_values(values)
+                changed, error = self._app.save_and_restart(lambda: settings.write_values(values))
+            except Busy as busy:
+                return 409, {"error": f"{busy}, then save."}
             except (OSError, ValueError) as exc:
                 log.exception("Could not save config.toml")
                 return 500, {"error": f"Could not save config.toml: {exc}"}
             if not changed:
                 return 200, {"ok": True, "restarting": False}
-            error = self._app.restart()
             if error:
                 return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
             return 200, {"ok": True, "restarting": True}
@@ -180,13 +185,12 @@ class Hub:
             problem = settings.validate_api_key(key, which)
             if problem:
                 return 400, {"error": problem}
-            if self._app.meeting is not None:
-                return 409, {"error": "A meeting is being recorded. Stop the meeting first, then save the key."}
             try:
-                settings.write_api_key(key, which)
+                _changed, error = self._app.save_and_restart(lambda: settings.write_api_key(key, which) or True)
+            except Busy as busy:
+                return 409, {"error": f"{busy}, then save the key."}
             except OSError as exc:
                 return 500, {"error": f"Could not write .env: {exc}"}
-            error = self._app.restart()
             if error:
                 return 500, {"error": f"Saved, but {error[0].lower()}{error[1:]}"}
             return 200, {"ok": True, "restarting": True}
@@ -240,11 +244,25 @@ class Hub:
             error = live.rename(old, new)
         else:
             try:
-                error = rename_speaker(self._app.cfg, meeting_id, old, new)
+                error = self._app.saved_meetings.rename(meeting_id, old, new)
             except OSError as exc:
                 log.exception("Could not rename a speaker")
                 error = f"Could not save the meeting file: {exc}"
         return ({"error": error}, 400) if error else ({"ok": True, "name": new.strip()}, 200)
+
+    def _write_notes(self, body) -> tuple[dict, int]:
+        """POST /api/meeting/notes {id}: start writing the notes of a saved meeting again. /api/state says how it goes."""
+        meeting_id, live = str(body.get("id", "")) if isinstance(body, dict) else "", self._app.meeting
+        if live is not None and live.id == meeting_id:
+            return {"error": "This meeting isn't finished yet. Its notes are written when it is."}, 409
+        error = self._app.saved_meetings.write_notes(meeting_id)
+        return ({"error": error}, 409) if error else ({"ok": True}, 200)
+
+    def _try_pieces(self, body) -> tuple[dict, int]:
+        """POST /api/meeting/pieces {id}: start writing down the failed pieces of a saved meeting. /api/state says how
+        it goes."""
+        error = self._app.saved_meetings.try_pieces(str(body.get("id", "")) if isinstance(body, dict) else "")
+        return ({"error": error}, 409) if error else ({"ok": True}, 200)
 
     # --- questions about meetings ---
 
@@ -341,6 +359,10 @@ class Hub:
                     return self._json(handled[1], handled[0])
                 if url.path == "/api/meeting/rename":
                     return self._json(*hub._rename(body))
+                if url.path == "/api/meeting/notes":
+                    return self._json(*hub._write_notes(body))
+                if url.path == "/api/meeting/pieces":
+                    return self._json(*hub._try_pieces(body))
                 if url.path == "/api/meeting/start":
                     return self._json({"ok": hub._app.start_meeting()})
                 if url.path == "/api/meeting/stop":

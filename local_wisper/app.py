@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import functools
-import json
 import logging
 import os
 import queue
@@ -13,12 +12,13 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pystray
 from PIL import Image, ImageDraw
 
-from . import clipboard, context, dictionary, keys, lmstudio, sounds, unfinished
+from . import clipboard, context, dictionary, keys, lmstudio, old_data, sounds, unfinished
 from .audio import SAMPLE_RATE, Recorder, is_silent
 from .brain import Brain
 from .config import DATA_DIR, HISTORY_FILE, LOG_FILE, PROJECT_DIR, Config
@@ -28,6 +28,7 @@ from .hub import Hub
 from .live import LiveTranscript
 from .meeting import MeetingRecorder, notes_folder
 from .overlay import Overlay
+from .saved_meetings import Busy, SavedMeetings
 from .stt import Closing, SpeechError, Transcriber
 
 log = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ DOUBLE_TAP_GAP = 0.4  # a second tap within this time after the first locks dict
 MEANT_SECONDS = 1.0  # say "nothing heard" only after holding this long: shorter ones are mostly accidents
 QUIT_WAIT = 15.0  # on quit, how long dictations already spoken may take to be pasted; the rest are kept for later
 DELIVERY_STOP_WAIT = 8.0  # ...and how long one that is being typed may take to stop
+FORGET_WAIT = 1.0  # how long another program may keep a recording open before "Forget" says it could not delete it
 MAX_CLIPBOARD_CHARS = 50_000
 MAX_SELECTION_CHARS = 20_000
 _COLORS = {"idle": "#8a8f98", "recording": "#e5484d", "working": "#f5a524", "error": "#7d1d20"}
@@ -68,11 +70,12 @@ class Job:
     recorded_at: float  # monotonic, when the last sound had arrived
     made_at: float  # seconds since 1970, to keep recordings in order across a restart
     fresh: bool = True  # failed since the last dictation that worked: the pill's Retry means these
-    saved: Path | None = None  # its sound file, if it outlived a restart
+    file: Path | None = None  # its sound file, from the moment it failed. Perhaps only a part of it is on disk...
+    saved: bool = False  # ...unless this says that all of it is
     retried: bool = False
     delivering: bool = False  # its text is on its way to the cursor
     uncertain: bool = False  # part of its text may have arrived: only tried again when asked for explicitly
-    settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping: the sound can go
+    settled: bool = False  # pasted, left on the clipboard, or nothing worth keeping, or forgotten: the sound can go
 
 
 class App:
@@ -87,14 +90,22 @@ class App:
         self.hub = Hub(self)
         self.jobs: queue.Queue[Job] = queue.Queue()
         self._busy = 0  # recordings released but not yet pasted
+        self._quitting = False  # sooner than _closing: what was said is still being pasted
         self._offline = ""  # why the last dictation went without the language model, which the pill has said
         self._failed: list[Job] = []  # recordings that could not be transcribed, kept until they are or are forgotten
         self._pending: list[Job] = []  # released recordings that have not ended yet, wherever they are
+        self._disk = threading.Lock()  # held while a recording is saved or deleted. Taken after _lock, if both
         self._closing = False
+        self._over = threading.Event()  # set by Quit: nothing old is deleted after it
+        self._looked = threading.Event()  # what was too old at the start is gone
+        self._clock = old_data.Clock(HISTORY_FILE)
         self.meeting: MeetingRecorder | None = None  # set from start until the notes are written
         self.last_meeting_id = ""
-        self.detector = MeetingDetector(self._call_started, self._call_ended) if cfg.meeting_auto_detect else None
+        self.saved_meetings = SavedMeetings(cfg, self._notes_written_again, self.stt, self._before_pieces)
+        self.detector = MeetingDetector(self._call_started, self._call_ended, self._meeting_recording) \
+            if cfg.meeting_auto_detect else None
         self._offered_call: Call | None = None  # detected call the pill is offering to take notes for
+        self._restarting = False  # another copy is starting: a meeting begun now would be stopped at once
         self._auto_call: Call | None = None  # call whose recording was started from the offer
         self.last_text = ""
         self._lock = threading.RLock()  # guards everything about the current recording, and _busy
@@ -189,10 +200,12 @@ class App:
                 self.overlay.idle()  # leaves a result that was just shown alone
                 self._tray_state("idle")
 
-    def _fail(self, message: str, retry: bool = False) -> None:
-        log.error("Shown to the user: %s", message)
+    def _fail(self, message: str, retry: bool = False, **more) -> None:
+        """`more` is what the pill gets besides: a `detail`, or `meeting=True`."""
         self._sound("error")
-        self._show("error", message, retry=retry)
+        self._show("error", message, retry=retry, **more)
+        message = f"{message}, {more['detail']}" if "detail" in more else message
+        log.error("Shown to the user: %s", message)  # after it: the disk may be slow
         if self.cfg.overlay == "off":  # on its own thread: Windows can take half a second, and a recording may start
             threading.Thread(target=self._notify, args=(message,), daemon=True).start()
 
@@ -261,7 +274,7 @@ class App:
 
         def recorded(samples: np.ndarray) -> None:
             job = Job(recording, samples, ask, live, pressed_in, target, held, released_at, time.monotonic(),
-                      time.time() - held)
+                      self._clock.now() - held)
             with self._lock:
                 closing = self._closing
                 self._pending.append(job)
@@ -328,7 +341,9 @@ class App:
         if slow:  # opens sound devices or a window, so without the lock
             slow()
         elif action == "dismiss_offer":
-            self._offered_call = None
+            call, self._offered_call = self._offered_call, None
+            if call:
+                call.passed = True
             self.overlay.clear_offer()
 
     def _retry(self, everything: bool = False) -> None:
@@ -355,10 +370,20 @@ class App:
     def _forget_failed(self) -> None:
         with self._lock:
             jobs, self._failed = self._failed, []
+            for job in jobs:
+                job.settled = True
             self.overlay.forget_retry()
+        left = []
         for job in jobs:
-            if job.saved:
-                unfinished.forget(job.saved)
+            with self._disk:  # the pipeline may be saving this very one
+                if job.file and not unfinished.forget(job.file, wait=FORGET_WAIT):
+                    left.append(job)
+        if left:  # do not say it is gone while it is not
+            with self._lock:
+                for job in left:
+                    job.settled = False
+                self._failed = sorted([*self._failed, *left], key=lambda j: j.made_at)
+            self._fail("Couldn't delete a recording. Try again")
         self._tray_state("menu")
 
     def _load_unfinished(self) -> None:
@@ -368,7 +393,7 @@ class App:
                 self._next_id += 1
                 live = LiveTranscript(self.stt, lambda: samples[:0])
                 self._failed.append(Job(self._next_id, samples, ask, live, None, None, samples.size / SAMPLE_RATE,
-                                        0.0, 0.0, made_at, fresh=False, uncertain=True, saved=path))
+                                        0.0, 0.0, made_at, fresh=False, uncertain=True, file=path, saved=True))
 
     def _stop_working(self) -> None:
         """On quit: nothing new is pasted, and what was not written down yet is kept for the next start."""
@@ -384,15 +409,17 @@ class App:
             with self._lock:
                 self._keep_on_disk(delivering)  # also one that failed just now; what arrived is settled
 
-    @staticmethod
-    def _keep_on_disk(jobs: list[Job]) -> None:
+    def _keep_on_disk(self, jobs: list[Job]) -> None:
         for job in jobs:
-            if job.saved is None and not job.settled and not is_silent(job.samples):
-                try:
-                    job.saved = unfinished.save(job.samples, job.ask, job.made_at)
-                    log.info("An unfinished recording is kept for the next start")
-                except OSError:
-                    log.exception("Could not keep an unfinished recording")
+            with self._disk:
+                if not job.saved and not job.settled and not is_silent(job.samples):
+                    try:
+                        job.file = unfinished.file_for(job.ask, job.made_at)
+                        unfinished.save(job.samples, job.ask, job.made_at)
+                        job.saved = True
+                        log.info("A failed recording is kept on disk")
+                    except Exception:  # it stays in memory, and dictation goes on
+                        log.exception("Could not keep a failed recording on disk")
 
     # --- pipeline (worker thread) ---
 
@@ -401,10 +428,8 @@ class App:
         its own, shorter limit."""
         try:
             self.stt.prepare()
-            if self._failed:
-                count = len(self._failed)
-                self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
-                           "right-click the tray icon", seconds=6)
+            if self._failed:  # on its own thread: the watch below must not wait
+                threading.Thread(target=self._tell_waiting, name="recordings waiting", daemon=True).start()
             else:
                 self._show()
         except Closing:
@@ -419,6 +444,14 @@ class App:
             log.exception("Speech engine check failed")
         self.stt.watch()
 
+    def _tell_waiting(self) -> None:
+        self._looked.wait(10)  # else it could count what is being deleted
+        if count := len(self._failed):
+            self._show("notice", "info", "1 recording is waiting" if count == 1 else f"{count} recordings are waiting",
+                       "right-click the tray icon", seconds=6)
+        else:
+            self._show()
+
     def _worker(self) -> None:
         threading.Thread(target=self._prepare, name="speech watch", daemon=True).start()
         while True:
@@ -431,12 +464,16 @@ class App:
                 job.uncertain = job.delivering and not job.settled
                 message = "Couldn't paste. It's in Copy last result" if job.uncertain else "Something went wrong"
                 finish = functools.partial(self._fail, message, retry=not job.delivering)
+            if not job.settled:  # before the pill says so; and once more those that could not be saved earlier
+                self._keep_on_disk([job, *self._failed])
+            else:
+                with self._disk:  # quitting may be saving this very one
+                    if job.file:
+                        unfinished.forget_when_free(job.file)
             with self._lock:
                 self._busy -= 1
                 self._pending.remove(job)
                 if job.settled:
-                    if job.saved:
-                        unfinished.forget(job.saved)
                     if job.delivering:  # one worked, so the pill's Retry no longer means the older ones
                         for older in self._failed:
                             older.fresh = False
@@ -573,15 +610,75 @@ class App:
             return ""
         return text
 
-    @staticmethod
-    def _remember(ask: bool, provider: str, transcript: str, result: str) -> None:
+    def _remember(self, ask: bool, provider: str, transcript: str, result: str) -> None:
         try:
-            with HISTORY_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
-                                     "mode": "ask" if ask else "dictate", "model": provider,
-                                     "heard": transcript, "pasted": result}, ensure_ascii=False) + "\n")
+            old_data.add_entry(HISTORY_FILE, {"time": datetime.fromtimestamp(self._clock.now()).isoformat(timespec="seconds"),
+                                              "mode": "ask" if ask else "dictate", "model": provider,
+                                              "heard": transcript, "pasted": result})
         except OSError:
             log.warning("Could not write the history", exc_info=True)
+
+    # --- private data older than 90 days ---
+
+    def _delete_old_data(self) -> None:
+        """At the start, and then every hour that the PC is on: so also soon after it slept."""
+        while True:
+            self._delete_old()
+            self._looked.set()
+            if self._over.wait(old_data.LOOK_EVERY):
+                return
+
+    def _delete_old(self) -> None:
+        before = self._clock.limit()
+        if before is None:
+            return
+
+        def stop() -> bool:
+            return self._over.is_set() or self._clock.jumped()
+
+        for what, delete in (("history", functools.partial(old_data.delete_entries, HISTORY_FILE)),
+                             ("failed recordings", self._delete_old_recordings),
+                             ("failed pieces of meetings", self.saved_meetings.delete_old_pieces)):
+            if stop():
+                return
+            try:
+                if count := delete(before, stop):
+                    log.info("Deleted after 90 days: %d of the %s", count, what)
+            except Exception:
+                log.exception("Could not delete what is too old of the %s", what)
+
+    def _delete_old_recordings(self, before: float, stop: Callable[[], bool]) -> int:
+        """All but those that are waiting to be tried again just now, or being tried."""
+        files = old_data.files(unfinished.FOLDER, unfinished.NAME, before)  # first: one that fails after this isn't in it
+        count = 0
+        for job in list(self._failed):
+            if job.made_at >= before or job.file and not unfinished.NAME.fullmatch(job.file.name):
+                continue
+            with self._lock:
+                if stop():
+                    return count
+                if job not in self._failed:  # it is being tried again since just now
+                    continue
+                self._failed = [other for other in self._failed if other is not job]
+                job.settled = True
+                if not self._failed:
+                    self.overlay.forget_retry()
+            with self._disk:  # the pipeline may be saving this very one
+                if job.file:  # if it is in use, the next look does it
+                    unfinished.forget(job.file, stop=stop)
+            count += 1
+            files = [path for path in files if not job.file or path.stem != job.file.stem]
+        if count:
+            self._tray_state("menu")
+        with self._lock:
+            in_use = {(job.file or unfinished.file_for(job.ask, job.made_at)).stem
+                      for job in [*self._pending, *self._failed]}
+        # What the app does not offer: leftovers, damaged files, and what another program had open at the last look.
+        for path in sorted({path.with_suffix(".wav") for path in files if path.stem not in in_use}):
+            if stop():
+                break
+            count += unfinished.forget(path, stop=stop)
+        return count
 
     # --- meeting notes ---
 
@@ -592,16 +689,22 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 return self._meeting_recording()
+            if self._restarting:
+                self._fail("Local Wisper is restarting. Try again in a moment")
+                return False
             try:
-                meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done)
+                meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
+                                          self._meeting_side_lost, self._meeting_other_microphone, self._meeting_piece_lost,
+                                          self._clock.check)
                 meeting.start()
             except Exception:
                 log.exception("Could not start meeting recording")
                 self._fail("Couldn't start the meeting recording")
                 return False
             self.meeting = meeting
-        self.overlay.set_meeting(time.monotonic())
-        self._sound("start")
+            # With the lock: a side that failed already is told after this.
+            self.overlay.set_meeting(time.monotonic())
+            self._sound("start")
         self._tray_state("menu")
         return True
 
@@ -630,6 +733,62 @@ class App:
         if path is not None and not was_open:
             self.hub.open(path.name)
 
+    def _before_pieces(self) -> str:
+        """What needs the speech engine before failed pieces of a meeting are tried again."""
+        if self.meeting is not None:
+            return "meeting"
+        return "dictation" if self._recording_id or self._busy or self._quitting else ""
+
+    def _notes_written_again(self, message: str) -> None:
+        """Windows says it, unless a window has got to know it. One that was closed just now still counts as open."""
+        ended = time.monotonic()
+        while self.hub.is_open:
+            if self.hub.asked_since(ended):
+                return
+            time.sleep(0.1)
+        self._notify(message)
+
+    def _meeting_side_lost(self, label: str) -> None:
+        """The microphone ("Me") or the speakers are not recorded any more (the thread that recorded them)."""
+        with self._meeting_lock:
+            meeting = self.meeting
+            if not self._meeting_recording():
+                return
+            nothing_left = len(meeting.lost) == 2
+            if nothing_left:
+                self._auto_call = None
+                self.stop_meeting()
+                self._fail("The recording stopped: no microphone or speakers")
+            elif label == "Me":
+                self.overlay.meeting_lost(self._beside_the_clock(meeting))
+                self._fail("Your microphone isn't being recorded", meeting=True)
+            else:
+                self.overlay.meeting_lost(self._beside_the_clock(meeting))
+                self._fail("The speakers aren't being recorded", meeting=True)
+        if nothing_left and self.cfg.overlay != "off":  # the call may go on, so not only on the pill
+            self._notify("Neither your microphone nor the speakers can be recorded, so the recording stopped. "
+                         "Writing the notes now.")
+
+    def _meeting_other_microphone(self, name: str) -> None:
+        """This microphone is recorded, because the one chosen in Settings can't be."""
+        with self._meeting_lock:
+            if not self._meeting_recording() or "Me" in self.meeting.lost:  # that one is gone too, which was told
+                return
+            self.overlay.meeting_lost(self._beside_the_clock(self.meeting))
+            self._fail(f"Recording {name}", detail="not the one you chose", meeting=True)
+
+    def _meeting_piece_lost(self) -> None:
+        """Told once in a meeting. The window says how many there are, and so does the message at the end."""
+        self._fail("A piece of the meeting is lost", detail="its sound can't be saved", meeting=True)
+
+    @staticmethod
+    def _beside_the_clock(meeting: MeetingRecorder) -> str:
+        if "Me" in meeting.lost:
+            return "No microphone"
+        if "Others" in meeting.lost:
+            return "No speakers, other microphone" if meeting.instead else "No speakers"
+        return "Other microphone"
+
     def _open_notes_folder(self) -> None:
         folder = notes_folder(self.cfg)
         folder.mkdir(parents=True, exist_ok=True)
@@ -637,26 +796,37 @@ class App:
 
     # --- call detection (detector thread or pill clicks) ---
 
-    def _call_started(self, call: Call) -> None:
-        if self.meeting is not None:
-            return
+    def _call_started(self, call: Call) -> bool:
+        """Offer to take notes. False if the last meeting's notes are being written: no other can start until then."""
+        meeting = self.meeting
+        if meeting is not None:
+            return meeting.status == "recording"  # then this call is in it
         self._offered_call = call
-        self.overlay.offer(call.app)
+
+        def ignored() -> None:
+            call.passed = True
+
+        self.overlay.offer(call.app, on_expired=ignored)
         self._sound("offer")
+        return True
 
     def _take_notes(self) -> None:
         call, self._offered_call = self._offered_call, None
         self.overlay.clear_offer()
-        if self.start_meeting():
-            self._auto_call = call
+        with self._meeting_lock:  # if nothing can be recorded, the meeting may only end after this
+            started = self.start_meeting()
+            if started:
+                self._auto_call = call
+        if started:
             self.hub.open()
 
-    def _call_ended(self, call: Call) -> None:
+    def _call_ended(self, call: Call, over: bool) -> None:
+        """`over` is False if another call app still uses the microphone: a recording goes on for that."""
         if self._offered_call is call:
             self._offered_call = None
             self.overlay.clear_offer()
         with self._meeting_lock:
-            if self._auto_call is not call or not self._meeting_recording():
+            if not over or self._auto_call is None or not self._meeting_recording():
                 return
             self._auto_call = None
             self.stop_meeting()
@@ -672,6 +842,8 @@ class App:
                 self._fail("The clipboard is busy. Try again")
 
     def _quit(self) -> None:
+        self._quitting = True
+        self._over.set()
         self.stt.stop_background()
         self.hotkey.stop()
         with self._lock:
@@ -686,9 +858,29 @@ class App:
         if meeting is not None:  # do not lose a meeting in progress
             self.overlay.set_meeting(None, writing=True)
             meeting.stop(wait=True)
+        self.saved_meetings.stop()
         self.recorder.close()
         self.tray.stop()
         self.overlay.quit()
+
+    def save_and_restart(self, save: Callable[[], bool]) -> tuple[bool, str | None]:
+        """Call save() and restart if it says that something changed. (changed, why the restart failed).
+        Raises Busy, before saving, if a restart would lose something; until it is over nothing like that can start."""
+        with self._meeting_lock:
+            if self.meeting is not None:
+                raise Busy("A meeting is being recorded. Stop the meeting first")
+            if doing := self.saved_meetings.pause():
+                raise Busy(f"{doing}. Wait until that is done")
+            restarting = False
+            try:
+                if not save():
+                    return False, None
+                error = self.restart()
+                restarting = error is None
+                return True, error
+            finally:
+                if not restarting:
+                    self.saved_meetings.resume()
 
     def restart(self) -> str | None:
         """Start a fresh copy (which waits for this one to exit) and quit. Returns an error, or None."""
@@ -697,11 +889,14 @@ class App:
         with self._meeting_lock:
             if self.meeting is not None:
                 return "A meeting is being recorded. Stop the meeting first, then save again."
+            if doing := self.saved_meetings.doing:
+                return f"{doing}. Save again when that is done."
             try:
                 spawn_replacement()
             except OSError as exc:
                 log.exception("Could not restart")
                 return f"Could not restart: {exc}"
+            self._restarting = True
         log.info("Restarting to apply new settings")
         threading.Timer(0.5, self._quit).start()  # let the HTTP reply go out first
         return None
@@ -709,6 +904,7 @@ class App:
     def run(self) -> None:
         self.overlay.working("Getting ready")
         self._load_unfinished()
+        self.saved_meetings.clear_up()
         self.tray.run_detached()
         threading.Thread(target=self._tray_loop, name="tray", daemon=True).start()
         self._tray_state("working")
@@ -722,6 +918,7 @@ class App:
         self.hotkey.start()
         if self.detector is not None:
             self.detector.start()
+        threading.Thread(target=self._delete_old_data, name="old data", daemon=True).start()
         log.info("Local Wisper running: dictate=%s ask=+%s model=%s language=%s clean-up=%s",
                  self.cfg.dictate_hotkey, self.cfg.ask_modifier, self.cfg.stt_model, self.cfg.language,
                  self.cfg.mac_model if self.cfg.claude_enabled else "off")

@@ -14,158 +14,9 @@ from local_wisper import app as app_module
 from local_wisper import stt as stt_module
 from local_wisper.config import Config
 from local_wisper.deliver import Outcome
+from local_wisper.echo import Moment
 from local_wisper.stt import SpeechError, Transcriber
-
-TONE = (np.sin(np.arange(32000) / 8) * 9000).astype(np.int16)
-SILENCE = np.zeros(32000, dtype=np.int16)
-
-
-class Pill:
-    """Records what is shown, and follows the real overlay's rule that idle() leaves a message alone."""
-
-    def __init__(self, *args):
-        self.calls, self.state = [], "idle"
-
-    def __getattr__(self, name):
-        def call(*args, **kwargs):
-            self.calls.append((name, args, kwargs))
-            if name in ("arming", "recording", "working", "done", "notice", "error"):
-                self.state = name
-            elif name == "idle" and self.state in ("arming", "recording", "working"):
-                self.state = "idle"
-        return call
-
-    def names(self):
-        return [c[0] for c in self.calls]
-
-
-class Mic:
-    def __init__(self, **kwargs):
-        self.level, self.mic_name, self.open_seconds, self.heard = 0.0, "Test mic", 0.1, True
-        self.samples, self.cancelled, self.opens = TONE, 0, True
-
-    def start(self, on_live, on_error):
-        self.on_error = on_error
-        if self.opens:
-            on_live()
-
-    def stop(self, on_done):
-        on_done(self.samples)
-
-    def cancel(self):
-        self.cancelled += 1
-
-    def snapshot(self):
-        return self.samples[:0]
-
-    def close(self):
-        pass
-
-
-class Speech:
-    def __init__(self, cfg):
-        self.text, self.fail, self.gate = "um hello there", 0, threading.Event()
-        self.gate.set()
-        self.woken, self.watched, self.stopped = 0, False, False
-
-    def wake(self):
-        self.woken += 1
-
-    def watch(self):
-        self.watched = True
-
-    def stop_background(self):
-        self.stopped = True
-
-    def prepare(self): ...
-
-    def transcribe(self, samples, **_):
-        return self.text
-
-    def transcribe_final(self, samples, deadline=None, hebrew_late=False):
-        assert self.gate.wait(5)
-        if self.fail:
-            self.fail -= 1
-            raise SpeechError("Speech engine isn't answering", "detail")
-        return self.text
-
-
-class Model:
-    def __init__(self, cfg):
-        self.last_error, self.last_provider, self.answer, self.asked = None, "Mac", "An answer", []
-
-    def warm(self): ...
-
-    def clean(self, transcript, app, words, snippets):
-        return transcript.replace("um ", "").capitalize() + "."
-
-    def ask(self, request, clipboard="", selection="", app=""):
-        self.asked.append((request, clipboard, selection, app))
-        return self.answer
-
-
-class Paste:
-    def __init__(self, restore):
-        self.done, self.outcome, self.slow = [], Outcome("pasted"), False
-        self.started, self.stopped = threading.Event(), threading.Event()
-
-    def flush(self): ...
-
-    def stop(self):
-        self.stopped.set()
-
-    def deliver(self, text, target, hotkey_held):
-        self.started.set()
-        if self.slow:
-            assert self.stopped.wait(5)
-        self.done.append((text, target))
-        return self.outcome
-
-
-@pytest.fixture
-def app(monkeypatch, tmp_path):
-    for name, fake in dict(Recorder=Mic, Transcriber=Speech, Brain=Model, Deliverer=Paste, Overlay=Pill).items():
-        monkeypatch.setattr(app_module, name, fake)
-    monkeypatch.setattr(app_module, "Hub", lambda a: SimpleNamespace(is_open=True, open=lambda *x: None))
-    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, stop=lambda: None))
-    monkeypatch.setattr(app_module.pystray, "Icon", lambda *a, **k: SimpleNamespace(
-        notify=lambda *x: None, update_menu=lambda: None, stop=lambda: None))
-    monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
-    monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
-    monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
-    monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
-    played = []
-    monkeypatch.setattr(app_module.sounds, "play", lambda name, folder=None: played.append(name))
-    monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Notepad"))
-    monkeypatch.setattr(app_module.context, "in_front", lambda a: True)
-    monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "")
-    made = app_module.App(dataclasses.replace(Config(), meeting_auto_detect=False))
-    made.played, made.history = played, tmp_path / "history.jsonl"
-    threading.Thread(target=made._worker, daemon=True).start()
-    return made
-
-
-def wait(condition, seconds=3.0):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if condition():
-            return
-        time.sleep(0.005)
-    raise AssertionError("did not happen in time")
-
-
-def hold(app, seconds=1.2, ask=False, cancelled=False):
-    app._on_start()
-    app._pressed_at -= seconds
-    if ask:
-        app._on_ask()
-    app._on_stop(ask, cancelled)
-
-
-def settled(app):
-    wait(lambda: app.jobs.empty() and not app._busy)
-    time.sleep(0.03)
-
+from pretend import SILENCE, TONE, Speech, full_disk, hold, settled, wait
 
 def test_a_dictation_is_cleaned_pasted_and_remembered(app):
     hold(app)
@@ -268,6 +119,7 @@ def test_what_is_unfinished_at_quit_is_there_after_a_restart(app, monkeypatch):
     assert [job.ask for job in new._failed] == [False, False, True]
     assert all(np.array_equal(job.samples, TONE) for job in new._failed)
     threading.Thread(target=new._worker, daemon=True).start()
+    new._looked.set()  # nothing is old
     wait(lambda: new.overlay.state == "notice")
     new._retry(everything=True)
     wait(lambda: len(new.deliverer.done) == 3)
@@ -808,7 +660,7 @@ def test_one_bad_piece_does_not_end_a_meeting(app, monkeypatch, tmp_path):
 
     app.stt.transcribe_meeting = transcribe
     for _ in range(2):
-        recorder._chunks.put((time.time(), "Me", TONE))
+        recorder._chunks.put((Moment(time.monotonic(), time.time()), "Me", TONE))
     recorder._transcribe_and_finish()
     assert len(ended) == 1 and "we start on Monday" in ended[0][0].read_text(encoding="utf-8")
 
@@ -863,18 +715,20 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
     recorder = module.MeetingRecorder(
         dataclasses.replace(Config(), meeting_folder=str(tmp_path / "notes"), meeting_speakers=False),
         app.stt, app.brain, lambda path, message: ended.append((path, message)))
-    recorder.entries.append((1000.0, "Me", "we start on Monday"))
+    recorder.entries.append((Moment(1000.0, 1000.0), "Me", "we start on Monday"))
     recorder.path.write_text("", encoding="utf-8")  # it exists, but what was said is not in it
     monkeypatch.setattr(module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(recorder, "_write_up", lambda: 1 / 0)
-    whole = module._write_whole
+    whole = module.write_whole
 
     def write(path, text):
         if broken == "everything" or broken == "folder" and path == recorder.path:
             raise OSError("disk full")
         whole(path, text)
 
-    monkeypatch.setattr(module, "_write_whole", write)
+    monkeypatch.setattr(module, "write_whole", write)
+    if broken == "everything":
+        full_disk(monkeypatch)
     recorder._transcribe_and_finish()
     [(path, message)] = ended
     if broken == "nothing":
@@ -884,3 +738,4 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
         assert path is None and str(kept) in message and "we start on Monday" in kept.read_text(encoding="utf-8")
     else:
         assert path is None and "could not be saved" in message
+        assert not list((tmp_path / "data").iterdir())  # nor an empty file

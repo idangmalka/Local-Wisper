@@ -69,6 +69,11 @@ class LmStudio:
         if not was_down:
             log.warning("LM Studio: %s; not asking again for %.0f s", reason, DOWN_SECONDS)
 
+    @property
+    def known_context(self) -> int:
+        """What context() found the last time, without asking."""
+        return self._context
+
     def context(self) -> int:
         """Tokens the loaded model can take at once, question and answer together."""
         if time.monotonic() - self._context_at > 60.0 and not self.down and time.monotonic() >= self._refused_until:

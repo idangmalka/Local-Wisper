@@ -9,7 +9,7 @@ from datetime import datetime
 
 from .brain import Brain
 from .config import Config
-from .meeting import list_meetings, load_meeting, meeting_context
+from .meeting import failed_pieces, list_meetings, load_meeting, meeting_context
 
 log = logging.getLogger(__name__)
 
@@ -51,13 +51,14 @@ def ask_all(cfg: Config, question: str) -> dict:
     """Answer across saved meetings, newest first, as many as the model can take at once."""
     if not cfg.claude_enabled:
         return {"error": "The language model is turned off in Settings"}
-    summaries = list_meetings(cfg)
+    failed = failed_pieces(cfg)
+    summaries = list_meetings(cfg, failed)
     brain = Brain(cfg)
     room = brain.room() - min(len(question), MAX_QUESTION) - 500
     blocks, included, total = [], [], 0
     stopped_at = len(summaries)
     for i, summary in enumerate(summaries):
-        meeting = load_meeting(cfg, summary["id"])
+        meeting = load_meeting(cfg, summary["id"], failed)
         if meeting is None:
             continue
         number = len(included) + 1

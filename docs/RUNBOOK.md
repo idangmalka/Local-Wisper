@@ -6,8 +6,21 @@
 uv run pytest
 ```
 
-This takes about a minute and a half. The tests use stand-ins for the microphone, the speech engine and the Mac, and a
-private clipboard. So they do not show how well speech is written down.
+This takes about two minutes. The tests use stand-ins for the microphone, the speakers, the speech engine, the Mac,
+Windows' list of apps that use the microphone, and people's voices, and a private clipboard. So they do not show how well
+speech is written down or real voices are told apart. They run in a pretend home folder.
+The tests of the window's page (`tests/test_window.py`) use Microsoft Edge without a visible window and with an empty profile.
+Without Edge they are skipped, and pytest says so.
+
+A guard (`tests/conftest.py`) also stops a test and fails it when its Python code:
+
+- opens, lists, moves or deletes something in `%LOCALAPPDATA%\LocalWisper` or `Documents\Meeting Notes`, or a `.env` the
+  test did not make itself;
+- connects to another computer, or to the usual port of your speech engine or the running app;
+- loads the library that records meetings.
+
+It does not see calls straight into Windows, what other programs do that a test starts, connections to other ports on this
+PC, or a notes folder you chose yourself in Settings.
 
 To try the real speech engine and Mac on a sound file (16 kHz, 16-bit, mono WAV), without pasting anything:
 
@@ -33,11 +46,12 @@ is started.
 ### Closing the running copy properly
 
 Do this before updating and before going back. `startup.ps1` stops a running copy by force, which loses a
-recording that is still being worked on or waiting to be tried again.
+recording that is still being worked on. An older copy, which saves failed recordings only on Quit, loses
+those too.
 
 1. Finish any dictation. Stop any meeting recording and wait for its notes.
 2. Look in the tray menu for "Try failed recordings again (2)" and remember the number. Do not choose it now: it pastes
-   them wherever the cursor is. Quit saves them for the next start.
+   them wherever the cursor is. They are on disk, or Quit saves them, for the next start.
 3. Right-click the tray icon and choose **Quit**.
 4. Check that nothing is left. This must print nothing (closing can take a while):
 
@@ -58,6 +72,16 @@ To try saved recordings later: click into an empty note first, then choose it in
 that arrives.
 
 ### Updating
+
+**Tell the owner before the first update to a version that deletes old data (#18), and get their yes.** Its first run can
+delete old entries of the history, failed recordings and failed pieces of meetings within a second. That can't be undone in
+the app. Only the copy from step 2 still has them. [What is deleted, and by which
+date](HOW-IT-WORKS.md#what-is-deleted-after-90-days). How much goes at once depends on the newest entry of the history:
+
+- **At most 3 days old:** everything older than 90 days (and 26 hours) goes at once.
+- **Older, say 5 days:** those 5 days don't count yet. What is older than 95 days goes at once, and the rest as it gets
+  that old, or after 90 days at the latest.
+- **No history, or no date in it that can be read:** nothing goes for the first 90 days.
 
 1. Close the running copy as above. Dictation is away from here until step 4.
 2. Copy the program and the shared files, on this computer only, into new folders each time. This also prints the
@@ -149,9 +173,23 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "The rest is copied" | You switched windows while text was being typed. Go back and press Ctrl+V |
 | "Couldn't paste" or "Only part was typed" | The whole text is under "Copy last result" in the tray menu |
 | "That selection is too long to edit" | Select less than 20,000 characters |
-| "Speech engine isn't answering", with Retry | The recording is kept while the app runs, and saved when you quit. Press Retry, or use the tray menu later |
+| "Speech engine isn't answering", with Retry | The recording is kept. Once it is on disk, a crash does not lose it either; if the disk could not be written (the log says so), it is only in memory. Press Retry, or use the tray menu later |
+| "Couldn't delete a recording" | Mostly another program, such as a virus scanner, has the sound file open for a moment: choose "Forget failed recordings" again. If it keeps coming back, something else is wrong, such as the rights to the folder: the log names the reason |
 | "Speech engine isn't installed" | Lemonade is not in `%LOCALAPPDATA%\lemonade_server` |
-| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
+| "Your microphone isn't being recorded" or "The speakers aren't being recorded" | That device failed or was unplugged during a meeting. The other side goes on. Connect it, stop the meeting, wait for its notes and start a new one |
+| "Recording ..., not the one you chose" | The microphone in Settings wasn't connected or didn't open when the meeting began, so this one, the Windows default, is recorded. To use yours, connect it, stop the meeting, wait for its notes and start a new one |
+| "The recording stopped: no microphone or speakers" | Both failed. What was said is saved. Connect them and start a new meeting |
+| "2 pieces of this meeting are not written down" | The speech engine failed on them. Their sound is kept. Press "Try again" beside it. Then have the notes written again |
+| "... still not written down" | It was tried again, and it says why. Nothing is lost. Solve that, then press "Try again" |
+| "... of what was said is lost" | There is no sound of that piece: it could not be saved, or a crash came in between. The transcript says when it was |
+| "... not written down, and its sound is gone" | The piece is older than 90 days, so its sound is not kept any more. This is not an error. The transcript says when it was |
+| "The sound of 2 pieces was saved for a meeting with this file name" | The line about them is not in the transcript any more, or this is another file under the old name. Nothing is filled in and the sound is kept. Put the line, or the file, back to try them again |
+| "... their sound can't be reached just now" | Windows does not let the app read `%LOCALAPPDATA%\LocalWisper\unfinished-meetings`. Nothing is called lost. The line goes when the folder can be read again |
+| "The line about it is not in the transcript exactly once, or its words were filled in before" | The line with that code was copied, or deleted during the try, or the words are there with `<!-- piece ... -->` and the same code below them. In that last case delete the line, or to have the words written down again, the words and the comment. Leave the line once, below "## Transcript", and press "Try again" |
+| "A piece of the meeting is lost, its sound can't be saved" | The speech engine failed on a piece and the disk could not be written. The meeting goes on. Free some space |
+| "The meeting could not be saved whole" | The disk filled up. The first part of the transcript is in the file it names. Copy that file, and free some space |
+| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one. Switch the Mac on, open the meeting in the window and choose "Write notes again" (or "Write notes") |
+| "The notes were not written" | You asked for them again, and it says why. The meeting is as it was. Solve that, then press the button again |
 
 - **Lemonade keeps coming back** after you close it: quit Local Wisper first.
 - **Your own words are missing from a meeting** where you talked over someone: with headphones, turn off "Mute the mic while
