@@ -190,9 +190,9 @@ class App:
                 self._tray_state("idle")
 
     def _fail(self, message: str, retry: bool = False) -> None:
-        log.error("Shown to the user: %s", message)
         self._sound("error")
         self._show("error", message, retry=retry)
+        log.error("Shown to the user: %s", message)  # after it: the disk may be slow
         if self.cfg.overlay == "off":  # on its own thread: Windows can take half a second, and a recording may start
             threading.Thread(target=self._notify, args=(message,), daemon=True).start()
 
@@ -593,15 +593,17 @@ class App:
             if self.meeting is not None:
                 return self._meeting_recording()
             try:
-                meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done)
+                meeting = MeetingRecorder(self.cfg, self.stt, self.meeting_brain, self._meeting_done,
+                                          self._meeting_side_lost)
                 meeting.start()
             except Exception:
                 log.exception("Could not start meeting recording")
                 self._fail("Couldn't start the meeting recording")
                 return False
             self.meeting = meeting
-        self.overlay.set_meeting(time.monotonic())
-        self._sound("start")
+            # With the lock: a side that failed already is told after this.
+            self.overlay.set_meeting(time.monotonic())
+            self._sound("start")
         self._tray_state("menu")
         return True
 
@@ -630,6 +632,27 @@ class App:
         if path is not None and not was_open:
             self.hub.open(path.name)
 
+    def _meeting_side_lost(self, label: str) -> None:
+        """The microphone ("Me") or the speakers are not recorded any more (the thread that recorded them)."""
+        with self._meeting_lock:
+            meeting = self.meeting
+            if not self._meeting_recording():
+                return
+            nothing_left = len(meeting.lost) == 2
+            if nothing_left:
+                self._auto_call = None
+                self.stop_meeting()
+                self._fail("The recording stopped: no microphone or speakers")
+            elif label == "Me":
+                self.overlay.meeting_lost("No microphone")
+                self._fail("Your microphone isn't being recorded")
+            else:
+                self.overlay.meeting_lost("No speakers")
+                self._fail("The speakers aren't being recorded")
+        if nothing_left and self.cfg.overlay != "off":  # the call may go on, so not only on the pill
+            self._notify("Neither your microphone nor the speakers can be recorded, so the recording stopped. "
+                         "Writing the notes now.")
+
     def _open_notes_folder(self) -> None:
         folder = notes_folder(self.cfg)
         folder.mkdir(parents=True, exist_ok=True)
@@ -647,8 +670,11 @@ class App:
     def _take_notes(self) -> None:
         call, self._offered_call = self._offered_call, None
         self.overlay.clear_offer()
-        if self.start_meeting():
-            self._auto_call = call
+        with self._meeting_lock:  # if nothing can be recorded, the meeting may only end after this
+            started = self.start_meeting()
+            if started:
+                self._auto_call = call
+        if started:
             self.hub.open()
 
     def _call_ended(self, call: Call) -> None:

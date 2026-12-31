@@ -35,6 +35,13 @@ not protected: add it. A selection of over 20,000 characters is refused.
   more at the end.
 - While sound plays through the speakers, the microphone is ignored, so nobody is written down twice. With headphones,
   turn that off in Settings.
+- If the microphone or the speakers can't be recorded, also right at the start, the pill says which with a sound and keeps
+  showing it beside the clock. The other side goes on. The window and the saved file say what is missing and from when.
+  Without the speakers, the microphone may still hear the other side, whose words are then written down as "Me".
+  It is not tried again: stop, and start a new meeting. If both fail, the meeting ends and its notes are written. A
+  microphone that is only muted, or that Windows no longer uses by default, is not noticed.
+- Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
+  `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
 - `diarize.py` tells the other voices apart on the PC. It is a best guess. Its 40 MB model is downloaded once.
 - `meeting_qa.py` answers questions about one meeting or all of them, newest first, as many as fit.
 

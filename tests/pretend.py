@@ -11,6 +11,7 @@ import wave
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -168,6 +169,25 @@ def settled(app):
 
 # --- meetings ---
 
+
+def full_disk(monkeypatch, room=0):
+    """From now on a new file can be made, but only this many characters can be written in it."""
+    real = Path.open
+
+    def open_(self, mode="r", *args, **kwargs):
+        file = real(self, mode, *args, **kwargs)
+        if mode == "x":
+            write = file.write
+
+            def until_full(text):
+                write(text[:room])
+                raise OSError("disk full")
+
+            file.write = until_full
+        return file
+
+    monkeypatch.setattr(Path, "open", open_)
+
 WORD = 0.3  # seconds a pretend word lasts: also the size of the pieces of sound the meeting recorder asks for
 STEP = 40  # Hz between two words
 
@@ -248,6 +268,7 @@ class Room:
         self.clock = clock
         self.headphones = False  # else the microphone hears the speakers too
         self.speakers_first = True
+        self.unplugged = set()  # sides that can't be recorded: opening or recording one fails, as in the library
         self.words = []  # position -> word; the position decides the tone
         self._changed = threading.Condition()
         self._tape = np.zeros((2, 0), dtype=np.float32)  # still to be played: speakers, microphone
@@ -286,7 +307,7 @@ class Room:
         if not self.headphones:
             tape[1] += tape[0] * 0.3
         with self._changed:
-            self._until(lambda: self._heard >= {"microphone", "speakers"} and not self._tape.size)
+            self._until(lambda: self._heard >= {"microphone", "speakers"} - self.unplugged and not self._tape.size)
             began = self.clock.time()
             self._tape = tape
             self._changed.notify_all()
@@ -294,6 +315,13 @@ class Room:
             last = self._next
             self._until(lambda: all(wanted >= last for wanted in self._asking.values()))
         return [f"{datetime.fromtimestamp(began + start / SAMPLE_RATE):%H:%M:%S}" for start, _side, _wave in placed]
+
+    def unplug(self, *sides):
+        """These devices disappear. The app has been refused when this returns."""
+        with self._changed:
+            self.unplugged |= set(sides)
+            self._changed.notify_all()
+            self._until(lambda: not self.unplugged & set(self._asking))
 
     def _until(self, condition):
         assert self._changed.wait_for(condition, 10), "the meeting does not listen"
@@ -319,8 +347,13 @@ class Room:
 
     def _open(self, side):
         with self._changed:
+            self._refuse_unplugged(side)
             self._asking[side] = self._next - 1
             self._changed.notify_all()
+
+    def _refuse_unplugged(self, side):
+        if side in self.unplugged:
+            raise RuntimeError("Error 0x88890004")  # what the library says when the device is gone
 
     def _close(self, side):
         with self._changed:
@@ -330,6 +363,7 @@ class Room:
 
     def _record(self, side, frames):
         with self._changed:
+            self._refuse_unplugged(side)
             wanted = self._asking[side] = self._asking[side] + 1
             self._changed.notify_all()
             second = (side == "microphone") == self.speakers_first  # waits until the app has dealt with the first
@@ -441,6 +475,7 @@ class Mac:
         self.on = True
         self.notes = "# Launch planning\n\n## Summary\n\nThe launch is on Monday."
         self.asked = []  # the text of every request for notes
+        self.questions = []  # the text of every question about meetings
         self.wrong = []  # requests the real one would refuse; the fixture fails the test for them
         self.transport = httpx.MockTransport(self._handle)
 
@@ -458,6 +493,8 @@ class Mac:
         system, user = [m["content"] for m in body["messages"]]
         if system == NOTES_SYSTEM:
             self.asked.append(user)
+        elif "<question>" in user:
+            self.questions.append(user)
         text = self.notes if system == NOTES_SYSTEM else "ok"
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
@@ -614,6 +651,14 @@ class Meetings:
                            headers={"X-Token": self.app.hub._token}, json={"id": meeting_id, "from": old, "to": new})
         assert reply.status_code == 200, reply.text
 
+    def ask(self, which, **body):
+        """Ask about meetings in the window: `which` is "meeting" (with its id) or "all". The answer is what the Mac
+        was sent."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/ask/{which}", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json=body)
+        assert reply.status_code == 200, reply.text
+        return self.mac.questions[-1]
+
     def files(self):
         return sorted(self.folder.iterdir()) if self.folder.exists() else []
 
@@ -630,6 +675,10 @@ class Meetings:
         """What the pill showed about meetings, in order."""
         return ["writing" if kwargs.get("writing") else "recording" if args[0] is not None else "over"
                 for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
+
+    def errors(self):
+        """The error messages on the pill."""
+        return [args[0] for name, args, _kwargs in self.app.overlay.calls if name == "error"]
 
     def offered(self):
         """The app whose call the pill was told to offer notes of, or "" once the app took that back or a meeting

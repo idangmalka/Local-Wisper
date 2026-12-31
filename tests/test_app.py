@@ -15,7 +15,7 @@ from local_wisper import stt as stt_module
 from local_wisper.config import Config
 from local_wisper.deliver import Outcome
 from local_wisper.stt import SpeechError, Transcriber
-from pretend import SILENCE, TONE, Speech, hold, settled, wait
+from pretend import SILENCE, TONE, Speech, full_disk, hold, settled, wait
 
 def test_a_dictation_is_cleaned_pasted_and_remembered(app):
     hold(app)
@@ -725,6 +725,8 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
         whole(path, text)
 
     monkeypatch.setattr(module, "_write_whole", write)
+    if broken == "everything":
+        full_disk(monkeypatch)
     recorder._transcribe_and_finish()
     [(path, message)] = ended
     if broken == "nothing":
@@ -734,3 +736,4 @@ def test_a_meeting_that_cannot_be_written_up_says_where_the_transcript_is(app, m
         assert path is None and str(kept) in message and "we start on Monday" in kept.read_text(encoding="utf-8")
     else:
         assert path is None and "could not be saved" in message
+        assert not list((tmp_path / "data").iterdir())  # nor an empty file
