@@ -4,7 +4,6 @@ import contextlib
 import dataclasses
 import functools
 import os
-import queue
 import shutil
 import sys
 import tempfile
@@ -75,15 +74,14 @@ def pytest_unconfigure():
 
 
 from local_wisper import app as app_module  # noqa: E402
-from local_wisper import diarize, lmstudio  # noqa: E402
+from local_wisper import detect, diarize, lmstudio  # noqa: E402
 from local_wisper import hub as hub_module  # noqa: E402
 from local_wisper import meeting as meeting_module  # noqa: E402
 from local_wisper.brain import Brain  # noqa: E402
 from local_wisper.config import Config  # noqa: E402
 from local_wisper.stt import Transcriber  # noqa: E402
-from pretend import Jobs  # noqa: E402
-from pretend import (Clock, Mac, Meetings, Mic, Model, Paste, Pill, Room, Speech, SpeechEngine,  # noqa: E402
-                     one_voice, wait)
+from pretend import (Clock, Jobs, Mac, Meetings, Mic, MicrophoneUse, Model, Paste, Pill, Room,  # noqa: E402
+                     Speech, SpeechEngine, Voices, wait)
 
 
 @pytest.fixture
@@ -91,25 +89,33 @@ def app(monkeypatch, tmp_path):
     for name, fake in dict(Recorder=Mic, Transcriber=Speech, Brain=Model, Deliverer=Paste, Overlay=Pill).items():
         monkeypatch.setattr(app_module, name, fake)
     monkeypatch.setattr(app_module, "Hub", lambda a: SimpleNamespace(is_open=True, open=lambda *x: None))
-    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, stop=lambda: None))
+    monkeypatch.setattr(app_module.keys, "PushToTalk", lambda *a: SimpleNamespace(held=False, start=lambda: None,
+                                                                              stop=lambda: None))
     monkeypatch.setattr(app_module.pystray, "Icon", lambda *a, **k: SimpleNamespace(
-        notify=lambda *x: None, update_menu=lambda: None, stop=lambda: None))
+        notify=lambda *x: None, run_detached=lambda: None, update_menu=lambda: None, stop=lambda: None))
     monkeypatch.setattr(app_module, "HISTORY_FILE", tmp_path / "history.jsonl")
     monkeypatch.setattr(app_module.unfinished, "FOLDER", tmp_path / "unfinished")
     monkeypatch.setattr(app_module, "DOUBLE_TAP_GAP", 0.1)
     queues = []
-    monkeypatch.setattr(app_module, "queue", SimpleNamespace(Queue=lambda: queues.append(Jobs()) or queues[-1],
-                                                             SimpleQueue=queue.SimpleQueue))
-    worker = app_module.App._worker
 
-    def work_until_the_end(self):
-        with contextlib.suppress(Jobs.Ended):
-            worker(self)
+    def make_queue():
+        queues.append(Jobs())
+        return queues[-1]
 
-    monkeypatch.setattr(app_module.App, "_worker", work_until_the_end)
+    def until_the_end(loop):
+        def run(self):
+            with contextlib.suppress(Jobs.Ended):
+                loop(self)
+        return run
+
+    monkeypatch.setattr(app_module, "queue", SimpleNamespace(Queue=make_queue, SimpleQueue=make_queue))
+    for name in ("_worker", "_tray_loop"):
+        monkeypatch.setattr(app_module.App, name, until_the_end(getattr(app_module.App, name)))
     monkeypatch.setattr(app_module.dictionary, "load", lambda: {"words": [], "snippets": []})
     played = []
     monkeypatch.setattr(app_module.sounds, "play", lambda name, folder=None: played.append(name))
+    monkeypatch.setattr(app_module.sounds, "prepare", lambda folder: None)
+    monkeypatch.setattr(app_module.context, "warm_up", lambda: None)
     monkeypatch.setattr(app_module.context, "foreground_app", lambda: SimpleNamespace(name="Notepad"))
     monkeypatch.setattr(app_module.context, "in_front", lambda a: True)
     monkeypatch.setattr(app_module.context, "selected_text", lambda a, limit: "")
@@ -137,6 +143,8 @@ def meetings(app, monkeypatch, tmp_path):
         return transcriber
 
     clock.install(monkeypatch, meeting_module)
+    microphone_use, voices = MicrophoneUse(), Voices()
+    microphone_use.install(monkeypatch, detect)
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(meeting_module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(hub_module, "HISTORY_FILE", app.history)
@@ -144,7 +152,7 @@ def meetings(app, monkeypatch, tmp_path):
     monkeypatch.setattr(hub_module._Server, "serve_forever", functools.partialmethod(
         hub_module._Server.serve_forever, poll_interval=0.02))  # else closing it takes half a second
     monkeypatch.setitem(sys.modules, "soundcard", room)
-    monkeypatch.setitem(sys.modules, "sherpa_onnx", one_voice())
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", voices)
     monkeypatch.setattr(diarize, "ensure_model", lambda: tmp_path / "voices.onnx")
     monkeypatch.setattr(lmstudio, "shared", functools.cache(
         lambda server, model: lmstudio.LmStudio(server, model, mac.transport)))
@@ -154,16 +162,18 @@ def meetings(app, monkeypatch, tmp_path):
 
     def start(**settings):
         whole = app_module.App(dataclasses.replace(app.cfg, **settings))
-        meetings = Meetings(whole, clock, room, engine, mac, folder)
+        meetings = Meetings(whole, clock, room, engine, mac, folder, microphone_use, voices)
         whole.hub.open = lambda meeting_id="": meetings.opened.append(meeting_id)
-        whole.hub.start()
-        threading.Thread(target=whole._worker, daemon=True).start()
+        whole.played = app.played
         made.append(whole)
+        whole.run()  # as when the owner starts it; it returns because the pretend pill has nothing to draw
         return meetings
 
     yield start
     for whole in made:
-        if whole.meeting is not None:  # the test failed half way
+        if whole.detector is not None:
+            whole.detector.stop()
+        if whole.meeting is not None:  # still going on, or the test failed
             whole.stop_meeting()
             wait(lambda: whole.meeting is None, 10)
         whole.stt.stop_background()

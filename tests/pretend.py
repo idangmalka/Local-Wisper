@@ -69,7 +69,8 @@ class Mic:
 
 
 class Jobs(queue.Queue):
-    """The app's queue of recordings. Its worker never ends by itself; END ends it after the test."""
+    """The app's queue of recordings, or of changes to the tray icon. The thread that reads it never ends by itself;
+    END ends it after the test."""
 
     END = object()
 
@@ -205,14 +206,25 @@ class Sound:
     words: str = ""
     noise: float = 0.0  # seconds of a noise without words
     at: float | None = None  # seconds after the start of play(); None: after the sound before it
+    voice: tuple = ()  # who is speaking, for sound from the speakers
 
 
 def me(words, at=None):
     return Sound("microphone", words, at=at)
 
 
-def others(words, at=None):
-    return Sound("speakers", words, at=at)
+VOICE_TONES = (100, 200, 300)  # Hz, below those of the words
+
+
+def voice(degrees=0):
+    """How somebody sounds: the strength of each of the low tones under their words. The closer the degrees, the more
+    two voices are alike. 90 degrees apart they have nothing in common, and (0, 0, 1) has that with all of them."""
+    angle = np.radians(degrees)
+    return float(np.cos(angle)), float(np.sin(angle)), 0.0
+
+
+def others(words, at=None, voice=voice()):  # noqa: B008 - never changed
+    return Sound("speakers", words, at=at, voice=voice)
 
 
 def noise(seconds, at=None):
@@ -258,16 +270,17 @@ class Room:
 
     # What the tests use
 
-    def play(self, *sounds):
-        """Play these to a running recording, and return when both sides have had all of it. The answer is the
-        time each of them started, as the transcript writes it."""
+    def play(self, *sounds, rest=0.0):
+        """Play these to a running recording, then `rest` seconds of quiet, and return when both sides have had all of
+        it. The answer is the time each of them started, as the transcript writes it."""
         placed, end = [], 0
         for sound in sounds:
             start = end if sound.at is None else round(sound.at / WORD) * round(WORD * SAMPLE_RATE)
-            wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words)
+            wave_ = self._noise(sound.noise) if sound.noise else self._speech(sound.words, sound.voice)
             placed.append((start, sound.side, wave_))
             end = start + wave_.size + round(self.PAUSE * SAMPLE_RATE)
-        tape = np.zeros((2, max(start + w.size for start, _side, w in placed)), dtype=np.float32)
+        length = max(start + w.size for start, _side, w in placed) + round(rest * SAMPLE_RATE)
+        tape = np.zeros((2, length), dtype=np.float32)
         for start, side, wave_ in placed:
             tape[0 if side == "speakers" else 1, start:start + wave_.size] += wave_
         if not self.headphones:
@@ -285,14 +298,17 @@ class Room:
     def _until(self, condition):
         assert self._changed.wait_for(condition, 10), "the meeting does not listen"
 
-    def _speech(self, text):
+    def _speech(self, text, voice):
         tones = []
+        moment = np.arange(round(WORD * SAMPLE_RATE)) / SAMPLE_RATE
+        sound_of_voice = sum(0.1 * strength * np.sin(2 * np.pi * hertz * moment)
+                             for strength, hertz in zip(voice, VOICE_TONES))
         for word in text.split():
             if word not in self.words:
                 self.words.append(word)
             hertz = 400 + STEP * self.words.index(word)
             assert hertz < SAMPLE_RATE / 2, "too many different words for one test"
-            tones.append(0.3 * np.sin(2 * np.pi * hertz * np.arange(round(WORD * SAMPLE_RATE)) / SAMPLE_RATE))
+            tones.append(0.3 * np.sin(2 * np.pi * hertz * moment) + sound_of_voice)
         return np.concatenate(tones).astype(np.float32)
 
     @staticmethod
@@ -446,24 +462,128 @@ class Mac:
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
 
 
-def one_voice():
-    """In place of the library that tells voices apart: everybody sounds the same."""
-    def accept(sample_rate, waveform):
-        assert sample_rate == SAMPLE_RATE and waveform.dtype == np.float32 and np.abs(waveform).max() > 0.1
+class Voices:
+    """In place of the `sherpa_onnx` library, which measures how a voice sounds: finds the strengths of `voice()` in
+    the sound again. Which voices are the same is still decided by the app."""
 
-    stream = SimpleNamespace(accept_waveform=accept, input_finished=lambda: None)
-    return SimpleNamespace(
-        SpeakerEmbeddingExtractorConfig=lambda model, num_threads, provider: SimpleNamespace(
-            validate=lambda: model.endswith(".onnx") and provider == "cpu"),
-        SpeakerEmbeddingExtractor=lambda config: SimpleNamespace(create_stream=lambda: stream,
-                                                                 compute=lambda stream: [1.0, 0.0]))
+    def __init__(self):
+        self.fail = False
+
+    def SpeakerEmbeddingExtractorConfig(self, model, num_threads, provider):  # noqa: N802 - the library's names
+        return SimpleNamespace(validate=lambda: model.endswith(".onnx") and provider == "cpu")
+
+    def SpeakerEmbeddingExtractor(self, config):  # noqa: N802
+        return SimpleNamespace(create_stream=_Stream, compute=self._compute)
+
+    def _compute(self, stream):
+        if self.fail:
+            raise RuntimeError("the library can't do it")
+        moment = np.arange(stream.sound.size) / stream.rate
+        return [abs(np.mean(stream.sound * np.exp(-2j * np.pi * hertz * moment))) for hertz in VOICE_TONES]
+
+
+class _Stream:
+    def accept_waveform(self, sample_rate, waveform):
+        assert sample_rate == SAMPLE_RATE and waveform.dtype == np.float32 and np.abs(waveform).max() > 0.1
+        self.rate, self.sound = sample_rate, waveform
+
+    def input_finished(self): ...
+
+
+class MicrophoneUse:
+    """Windows' list of which app uses the microphone, in place of the `winreg` library, and the time between two
+    looks at it. That time only passes in `wait`. It is apart from the clock of the meeting, which goes on by itself
+    while a meeting is recorded: the 30-second limit can then be tested to the second."""
+
+    HKEY_CURRENT_USER = "the owner"
+    PATH = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+
+    def __init__(self):
+        self._clock = Clock()
+        self._desktop, self._store = {}, {}  # app -> when it last started and stopped; 0: it has not stopped
+        self._changed = threading.Condition()
+        self._due = None  # when the app looks again; None while it is looking
+        self._over = False
+
+    def install(self, monkeypatch, module):
+        monkeypatch.setattr(module, "winreg", self)
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=self._clock.monotonic))
+        monkeypatch.setattr(module, "threading", SimpleNamespace(
+            Thread=threading.Thread, Event=lambda: SimpleNamespace(wait=self._sleep, set=self._end)))
+
+    # What the tests use
+
+    def start(self, app):
+        """`app` is the path of a program, or the name of an app from the Microsoft Store."""
+        self._set(app, {"LastUsedTimeStart": 2, "LastUsedTimeStop": 0})
+
+    def stop(self, app):
+        self._set(app, {"LastUsedTimeStart": 2, "LastUsedTimeStop": 3})
+
+    def wait(self, seconds):
+        """Let this time pass. The app has dealt with every look that was due when this returns."""
+        with self._changed:
+            end = self._clock.monotonic() + seconds
+            while True:
+                assert self._changed.wait_for(lambda: self._due is not None, 10), "the app does not look for calls"
+                if self._due > end:
+                    break
+                self._clock.move(self._due - self._clock.monotonic())
+                self._due = None
+                self._changed.notify_all()
+            self._clock.move(end - self._clock.monotonic())
+
+    def _set(self, app, times):
+        if "\\" in app:
+            self._desktop[app.replace("\\", "#")] = times
+        else:
+            self._store[app] = times
+
+    # What the app uses
+
+    def _sleep(self, seconds):
+        with self._changed:
+            self._due = self._clock.monotonic() + seconds
+            self._changed.notify_all()
+            self._changed.wait_for(lambda: self._due is None or self._over)
+            return self._over
+
+    def _end(self):
+        with self._changed:
+            self._over = True
+            self._changed.notify_all()
+
+    def OpenKey(self, key, name):  # noqa: N802 - the library's names
+        if key == self.HKEY_CURRENT_USER and name == self.PATH:
+            return _Key({**self._store, "NonPackaged": self._desktop})
+        return _Key(key.inside[name])
+
+    def EnumKey(self, key, index):  # noqa: N802
+        names = list(key.inside)
+        if index >= len(names):
+            raise OSError("no more data")
+        return names[index]
+
+    def QueryValueEx(self, key, name):  # noqa: N802
+        return key.inside[name], 11
+
+
+class _Key:
+    def __init__(self, inside):
+        self.inside = inside
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error): ...
 
 
 class Meetings:
     """The app with everything a meeting needs, used the way the owner does: buttons on the pill, and the window."""
 
-    def __init__(self, app, clock, room, engine, mac, folder):
+    def __init__(self, app, clock, room, engine, mac, folder, microphone_use, voices):
         self.app, self.clock, self.room, self.engine, self.mac, self.folder = app, clock, room, engine, mac, folder
+        self.microphone_use, self.voices = microphone_use, voices
         self.told = []  # Windows notifications
         self.opened = []  # what the window was opened with
         app.tray.notify = lambda message, title: self.told.append(message)
@@ -488,6 +608,12 @@ class Meetings:
         assert reply.status_code == 200, reply.text
         return reply.json()
 
+    def name(self, meeting_id, old, new):
+        """Give a speaker another name in the window."""
+        reply = httpx.post(f"http://127.0.0.1:{self.app.hub.port}/api/meeting/rename", trust_env=False,
+                           headers={"X-Token": self.app.hub._token}, json={"id": meeting_id, "from": old, "to": new})
+        assert reply.status_code == 200, reply.text
+
     def files(self):
         return sorted(self.folder.iterdir()) if self.folder.exists() else []
 
@@ -504,3 +630,15 @@ class Meetings:
         """What the pill showed about meetings, in order."""
         return ["writing" if kwargs.get("writing") else "recording" if args[0] is not None else "over"
                 for name, args, kwargs in self.app.overlay.calls if name == "set_meeting"]
+
+    def offered(self):
+        """The app whose call the pill was told to offer notes of, or "" once the app took that back or a meeting
+        started. The owner can see it for less long: the real pill also hides an offer by itself after 20 seconds,
+        unless the mouse is on it."""
+        app = ""
+        for name, args, _kwargs in self.app.overlay.calls:
+            if name == "offer":
+                app = args[0]
+            elif name == "clear_offer" or name == "set_meeting" and args[0] is not None:
+                app = ""
+        return app
