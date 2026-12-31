@@ -48,17 +48,18 @@
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   header { padding: 22px 30px 16px; display: flex; align-items: flex-start; gap: 16px; }
-  header h1 { margin: 0; font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
+  header h1 { overflow-wrap: anywhere; margin: 0; font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
   header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
   header .grow { flex: 1; min-width: 0; }
   .ghost { border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px; font-size: 14px; background: var(--panel); }
+  header .ghost { white-space: nowrap; }
   .ghost:hover { background: var(--hover); }
   .gap { margin: 0 30px 16px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
          background: color-mix(in srgb, var(--red) 12%, transparent); }
   .gap:empty { margin: 0; padding: 0; background: none; }  /* not hidden: a screen reader would miss the first message */
   .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 18px; padding: 0 30px 26px; }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
+  @media (max-width: 900px) { header { flex-wrap: wrap; gap: 10px; } header .grow { flex: 1 0 100%; } .cols { grid-template-columns: 1fr; overflow-y: auto; } aside { width: 220px; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
             display: flex; flex-direction: column; min-height: 0; }
   section > h2 { margin: 0; padding: 14px 20px 10px; font-size: 13px; font-weight: 600; color: var(--muted);
@@ -80,6 +81,8 @@
   .line.new { animation: rise .35s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
+  .again { padding: 0 20px 10px; font-size: 14px; }
+  .again:empty { padding: 0; }  /* not hidden: a screen reader would miss the first message */
   .notes h3 { font-size: 15px; margin: 20px 0 6px; font-weight: 650; }
   .notes h3:first-child { margin-top: 6px; }
   .notes p { margin: 0 0 8px; }
@@ -301,7 +304,7 @@ function renderNav() {
   const past = state.meetings.filter((m) => !state.live || m.id !== state.live.id);
   if (past.length) html += `<div class="group">Meetings</div>`;
   for (const m of past) {
-    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${day(m.when)}</small></button>`;
+    html += `<button class="item${selected === m.id ? " on" : ""}" data-id="${esc(m.id)}"><b>${esc(m.title)}</b><small>${writingAgain(m.id) ? "Writing notes…" : day(m.when)}</small></button>`;
   }
   $("#nav").innerHTML = html;
   $("#historyBtn").classList.toggle("on", selected === "history");
@@ -319,6 +322,7 @@ function meetingShell(title, sub, actions, id) {
     <div class="cols">
       <section><h2>Transcript <span id="count"></span></h2><div class="scroll" id="transcript"></div></section>
       <section><h2>Notes <span id="notesState"></span></h2>
+        <div class="again msg" id="againMsg" role="status"></div>
         <div class="scroll" id="notesBox"><div class="notes" id="notes" dir="auto"></div><div id="thread"></div></div>
         <form class="askbar" id="askForm"><input id="askInput" placeholder="Ask about this meeting…" autocomplete="off" maxlength="2000">
           <button class="ghost">Ask</button></form></section>
@@ -441,17 +445,78 @@ function renderLive(fresh) {
   if ($("#notes").dataset.src !== live.notes) { $("#notes").innerHTML = notes; $("#notes").dataset.src = live.notes; }
 }
 
+// --- writing the notes of a saved meeting again ---
+
+let again = {};   // the meeting on the page: { id, notes, saved: version of the file that is shown, linesOf: the same for the transcript, seen: job seen at work, asking, refused }
+let paint = 0;    // goes up with every meeting that is put on the page, so that a late answer never ends up on another one
+const jobOf = (id) => (state.notesAgain && state.notesAgain.id === id ? state.notesAgain : null);
+const writingAgain = (id) => (jobOf(id) || {}).status === "writing";
+
+function showSaved(m) {
+  if (again.saved !== undefined) $("#copy").textContent = "Copy notes";   // what was copied is not these
+  again.notes = m.notes; again.saved = m.saved;
+  $("#title").textContent = m.title;
+  $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
+  $("#gap").textContent = m.missing.join(" ");
+  if ($("#transcript .rename")) return;   // a name is being typed: the lines come after it
+  again.linesOf = m.saved;
+  const box = $("#transcript"), top = box.scrollTop;
+  box.innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
+  box.scrollTop = top;
+  $("#count").textContent = `${m.entries.length} segments`;
+}
+
+// The file was saved since it was read: by the notes that were written again, another window or another program.
+async function refresh(id) {
+  const page = again, listed = state.meetings.find((m) => m.id === id);
+  if (!listed || page.reading || (listed.saved === page.saved && (page.linesOf === page.saved || $("#transcript .rename")))) return;
+  page.reading = true;
+  const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`).catch(() => ({ error: true }));
+  page.reading = false;
+  if (again !== page || shown !== id || m.error) return;   // tried again with the next answer
+  showSaved(m);
+  showAgain(id);
+}
+
+// The button and the line about it, from what the app last said. It goes on in the app, also with the window closed.
+function showAgain(id) {
+  const job = jobOf(id) || {}, busy = again.asking || job.status === "writing";
+  if (job.status === "writing") again.seen = job.number;
+  const button = $("#again"), text = busy ? "Writing notes…" : again.notes ? "Write notes again" : "Write notes";
+  button.disabled = busy;
+  if (button.textContent !== text) button.textContent = text;
+  const bad = !busy && (again.refused || (job.status === "failed" ? job.message : ""));
+  const said = busy ? "Writing the notes from the transcript. This can take a few minutes." : bad || (job.status === "done" && again.seen === job.number ? "The new notes are ready." : "");
+  const line = $("#againMsg");
+  line.className = `again msg${bad ? " bad" : said && !busy ? " good" : ""}`;
+  if (line.textContent !== said) line.textContent = said;
+}
+
+async function writeAgain(id) {
+  const page = again;
+  if (page.asking || writingAgain(id)) return;
+  page.asking = true; page.refused = "";
+  showAgain(id);
+  const r = await send("/api/meeting/notes", { id }).catch(() => ({ status: 0, data: { error: "Could not reach Local Wisper." } }));
+  if (r.status !== 200) page.refused = r.data.error || "The notes could not be written.";
+  else state = { ...state, ...(await api("/api/state?since=1000000000").then((s) => ({ notesAgain: s.notesAgain })).catch(() => ({}))) };
+  page.asking = false;
+  if (again === page && shown === id) showAgain(id);
+  renderNav();
+}
+
 async function renderMeeting(id) {
   shown = id;
+  const turn = ++paint;
   const m = await api(`/api/meeting?id=${encodeURIComponent(id)}`);
-  if (shown !== id) return;
+  if (shown !== id || turn !== paint) return;
   if (m.error) { selected = null; shown = null; return renderMain([]); }
-  meetingShell(m.title, day(m.when), `<button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
-  $("#transcript").innerHTML = m.entries.map((e) => lineHtml(e, false)).join("") || `<div class="empty">No transcript.</div>`;
-  $("#gap").textContent = m.missing.join(" ");
-  $("#count").textContent = `${m.entries.length} segments`;
-  $("#notes").innerHTML = m.notes ? markdown(m.notes) : `<div class="empty">No notes were written for this meeting.</div>`;
-  $("#copy").onclick = () => { navigator.clipboard.writeText(m.notes); $("#copy").textContent = "Copied"; };
+  meetingShell(m.title, day(m.when), `<button class="ghost" id="again" title="Replaces the title and the notes. The transcript stays as it is."></button><button class="ghost" id="copy">Copy notes</button><button class="ghost" id="file">Open file</button>`, id);
+  again = { id };
+  showSaved(m);
+  showAgain(id);
+  $("#again").onclick = () => writeAgain(id);
+  $("#copy").onclick = () => { navigator.clipboard.writeText(again.notes); $("#copy").textContent = "Copied"; };
   $("#file").onclick = () => api(`/api/open?id=${encodeURIComponent(id)}`, "POST");
 }
 
@@ -476,7 +541,7 @@ function renderMain(fresh) {
   if (selected === "history") { if (shown !== "history") renderHistory(); return; }
   if (selected === "settings") { if (shown !== "settings") renderSettings(); return; }
   if (selected === "dictionary") { if (shown !== "dictionary") renderDictionary(); return; }
-  if (selected) { if (shown !== selected) renderMeeting(selected); return; }
+  if (selected) { if (shown !== selected) renderMeeting(selected); else if (again.id === selected && $("#again")) { showAgain(selected); refresh(selected); } return; }
   if (shown !== "welcome") {
     shown = "welcome";
     $("#main").innerHTML = `<div class="welcome"><h1>No meetings yet</h1><p>Start a meeting and the transcript and a running summary appear here while people talk. Your microphone and your speakers are both recorded.</p></div>`;

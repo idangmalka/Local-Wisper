@@ -9,6 +9,8 @@ uv run pytest
 This takes about two minutes. The tests use stand-ins for the microphone, the speakers, the speech engine, the Mac,
 Windows' list of apps that use the microphone, and people's voices, and a private clipboard. So they do not show how well
 speech is written down or real voices are told apart. They run in a pretend home folder.
+The tests of the window's page (`tests/test_window.py`) use Microsoft Edge without a visible window and with an empty profile.
+Without Edge they are skipped, and pytest says so.
 
 A guard (`tests/conftest.py`) also stops a test and fails it when its Python code:
 
@@ -166,7 +168,8 @@ The copies hold private dictations and keys. Delete them once the new version is
 | "Recording ..., not the one you chose" | The microphone in Settings wasn't connected or didn't open when the meeting began, so this one, the Windows default, is recorded. To use yours, connect it, stop the meeting, wait for its notes and start a new one |
 | "The recording stopped: no microphone or speakers" | Both failed. What was said is saved. Connect them and start a new meeting |
 | "The meeting could not be saved whole" | The disk filled up. The first part of the transcript is in the file it names. Copy that file, and free some space |
-| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one |
+| "Transcript saved, but the notes failed" | The Mac was off or slow. The last running summary is kept, if there was one. Switch the Mac on, open the meeting in the window and choose "Write notes again" (or "Write notes") |
+| "The notes were not written" | You asked for them again, and it says why. The meeting is as it was. Solve that, then press the button again |
 
 - **Lemonade keeps coming back** after you close it: quit Local Wisper first.
 - **Your own words are missing from a meeting** where you talked over someone: with headphones, turn off "Mute the mic while

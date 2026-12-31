@@ -54,13 +54,21 @@ not protected: add it. A selection of over 20,000 characters is refused.
   microphone that is only muted, or that Windows no longer uses by default, is not noticed.
 - Every meeting gets a file of its own, named after the minute it began. A second one in that minute is
   `2026-03-02 1000 (2) meeting.md`. An existing file is never written over.
+- **Write notes again**, on a saved meeting in the window, has the notes and the title written anew from the transcript, for
+  example when the Mac was off (`saved_meetings.py`). The button says "Write notes" if there are none. The transcript, times,
+  speaker names and what the file says about the recording stay. Only finished notes go into the file, all at once, so after a
+  failure or a crash it is as it was. This is done for one meeting at a time, and goes on with the window closed; Windows then
+  says how it ended. **Quit** does not wait for it: the old notes stay. If a speaker is renamed meanwhile, the notes are written once more with
+  the new name. A title typed in the file meanwhile stays. If anything else in the file was changed, or the file is gone, the
+  new notes are not saved. Nor are they written if the file was edited so that it isn't clear where the transcript starts. It
+  is given up if the Mac and Claude leave one request unanswered for 11 minutes.
 - `diarize.py` tells the other voices apart on the PC. It is a best guess. Its 40 MB model is downloaded once.
 - `meeting_qa.py` answers questions about one meeting or all of them, newest first, as many as fit.
 
 ## The window and the pill
 
 - `hub.py` and `hub.html` are the window: a page served only to this PC, with a new secret for every run. Saving changed
-  settings restarts the app, and is refused during a meeting. It shows the latest 300 entries of the history.
+  settings restarts the app, and is refused during a meeting and while notes are being written. It shows the latest 300 entries of the history.
 - `overlay.py` and `pill_draw.py` are the pill. It never takes the focus from the app you type in.
 
 ## What leaves the PC

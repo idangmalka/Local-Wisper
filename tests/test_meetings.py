@@ -173,6 +173,8 @@ def test_two_meetings_in_the_same_minute_both_stay(meetings):
     assert (m.folder / FIRST).read_text(encoding="utf-8") == before
 
     state = m.window("state")
+    for listed in state["meetings"]:
+        assert listed.pop("saved")
     assert state["meetings"] == [{"id": SECOND, "title": "Budget", "when": TEN},
                                  {"id": FIRST, "title": "Launch planning", "when": TEN}]
     assert state["lastFinished"] == SECOND
@@ -278,6 +280,7 @@ def test_meetings_from_before_keep_working(meetings):
     assert [path.read_text(encoding="utf-8") for path in m.files() if path.name != SECOND] == [OLD] * 3
     listed = m.window("state")["meetings"]
     assert [meeting["id"] for meeting in listed] == [SECOND, FIRST, newer, old]
+    assert listed[-1].pop("saved")
     assert listed[-1] == {"id": old, "title": "Old plans", "when": datetime(2025, 11, 5, 9, 30).timestamp()}
     assert "we need a room" in m.ask("meeting", id=old, question="What was said?")
     assert m.ask("all", question="What was said?").count("we need a room") == 3
